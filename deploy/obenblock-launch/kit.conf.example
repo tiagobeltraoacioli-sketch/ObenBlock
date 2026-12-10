@@ -104,3 +104,19 @@ DNS_SEED="none"
 # shown on the site (empty: the release id and tarball SHA-256 only).
 SITE_OUT=""
 RELEASE_URL=""
+
+# Release signatures (docs/RELEASE-SIGNING.md, tools/relsig).
+#   RELSIG_KEYSET: the pinned key-set file (written once with `relsig keyset`:
+#     the owner's minisign public key, the SLH-DSA-SHAKE-256s public keys of
+#     the signers and the threshold). With a path here, deploy installs a
+#     release only if `relsig verify` accepts it: the minisign signature AND
+#     the threshold of SLH-DSA signatures over the release manifest in
+#     state/dist/<release>.relsig/ (./obb-launch.sh release-manifest,
+#     release-verify). Keep the file OUTSIDE state/ and outside the checkout.
+#     Empty: no key is pinned; deploy says so in one line and installs the
+#     release as it always did (tarball checksum only, no signature).
+#   RELSIG_BIN: the relsig binary on this Mac. Empty: the release build in
+#     the checkout, SRC_DIR/tools/relsig/target/release/relsig
+#     (cargo build --release --locked --manifest-path tools/relsig/Cargo.toml).
+RELSIG_KEYSET=""
+RELSIG_BIN=""

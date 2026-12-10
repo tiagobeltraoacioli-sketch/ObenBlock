@@ -648,6 +648,313 @@ class SiteLaunch(unittest.TestCase):
         self.assertNotEqual(bad.returncode, 0, "a missing V2 key is refused")
 
 
+FAKE_REMOTE = r"""#!/usr/bin/env python3
+# Stands in for ssh and scp in the kit tests: records its arguments.
+import json, os, sys
+with open(os.environ["KIT_TEST_REMOTE_LOG"], "a") as fh:
+    fh.write(json.dumps([os.path.basename(sys.argv[0])] + sys.argv[1:]) + "\n")
+print("fake remote: ok")
+"""
+
+STUB_RELSIG = r"""#!/usr/bin/env python3
+# Stands in for the relsig binary in the kit tests: records its arguments and
+# what the release directory held, then accepts or refuses as told. The real
+# binary is driven through the kit by tools/relsig/tests/launch_kit.rs.
+import json, os, sys
+args = sys.argv[1:]
+opt = {args[i]: args[i + 1] for i in range(1, len(args) - 1) if args[i].startswith("--")}
+rec = {"args": args, "dir": sorted(os.listdir(opt["--dir"])) if "--dir" in opt else None,
+       "sigs": [args[i + 1] for i in range(1, len(args) - 1) if args[i] == "--sig"]}
+for key in ("--keyset", "--manifest", "--minisig"):
+    if key in opt:
+        with open(opt[key], "rb") as fh:
+            rec[key] = fh.read().decode()
+with open(os.environ["KIT_TEST_RELSIG_LOG"], "a") as fh:
+    fh.write(json.dumps(rec) + "\n")
+mode = os.environ.get("KIT_TEST_RELSIG_MODE", "accept")
+if args[0] == "manifest":
+    if mode != "accept":
+        sys.exit("relsig: refused [io]: stub refusal")
+    with open(opt["--out"], "x") as fh:
+        fh.write("stub manifest of %s\n" % opt["--release"])
+    sys.exit(0)
+if mode != "accept":
+    print("relsig: refused [slh-dsa]: 0 valid SLH-DSA signature(s) from pinned keys, 1 of 1 are required", file=sys.stderr)
+    sys.exit(16)
+print("relsig: OK project=obenblock release=%s stub" % opt["--release"])
+"""
+
+
+class ReleaseSignatures(unittest.TestCase):
+    """The release signature gate of the deploy step (docs/RELEASE-SIGNING.md).
+
+    ssh and scp are fakes that record their arguments; nothing leaves this
+    machine. These tests use a stub in place of relsig (they prove what the
+    kit does with its answer); tools/relsig/tests/launch_kit.rs runs the same
+    step with the real binary and real signatures.
+    """
+    COMMIT = "0123456789ab" + "cdef" * 7
+    ID = "0123456789ab-g065ff1bb-c1a2b3c4d"
+    NAME = "obenblock-release-" + ID
+    HOSTS = ["10.0.0.1", "10.0.0.2"]
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.bin = os.path.join(self.tmp, "bin")
+        os.mkdir(self.bin)
+        for tool in ("ssh", "scp"):
+            wr(os.path.join(self.bin, tool), FAKE_REMOTE)
+            os.chmod(os.path.join(self.bin, tool), 0o755)
+        self.stub = os.path.join(self.tmp, "relsig-stub")
+        wr(self.stub, STUB_RELSIG)
+        os.chmod(self.stub, 0o755)
+        self.state = os.path.join(self.tmp, "state")
+        self.dist = os.path.join(self.state, "dist")
+        os.makedirs(self.dist)
+        self.tarball = os.path.join(self.dist, self.NAME + ".tar.gz")
+        with open(self.tarball, "wb") as fh:
+            fh.write(gzip.compress(b"kit test release " + self.ID.encode(), mtime=0))
+        self.bundle = os.path.join(self.dist, self.NAME + ".relsig")
+        self.keyset = os.path.join(self.tmp, "pinned.keyset")
+        self.remote_log = os.path.join(self.tmp, "remote.log")
+        self.relsig_log = os.path.join(self.tmp, "relsig.log")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def conf(self, keyset="", relsig_bin=""):
+        path = os.path.join(self.tmp, "kit.conf")
+        wr(path, "\n".join([
+            f'OWNER_ADDRESS="{OWNER}"', f'HOSTS="{" ".join(self.HOSTS)}"', f'KEY_HOSTS="{" ".join(self.HOSTS)}"',
+            'PW_HOSTS=""', 'SSH_USER="ubuntu"', f'SSH_KEY="{self.tmp}/id_test"', f'SRC_DIR="{REPO}"',
+            f'STATE_DIR="{self.state}"', f'RELSIG_KEYSET="{keyset}"', f'RELSIG_BIN="{relsig_bin}"', ""]))
+        return path
+
+    def kit(self, conf, *args, mode="accept"):
+        env = {"PATH": self.bin + os.pathsep + os.environ["PATH"], "HOME": self.tmp, "KIT_CONF": conf,
+               "KIT_TEST_REMOTE_LOG": self.remote_log, "KIT_TEST_RELSIG_LOG": self.relsig_log,
+               "KIT_TEST_RELSIG_MODE": mode}
+        return subprocess.run(["bash", os.path.join(KIT, "obb-launch.sh"), *args], env=env, capture_output=True,
+                              text=True, timeout=120)
+
+    def log(self, path):
+        if not os.path.exists(path):
+            return []
+        return [json.loads(line) for line in rd(path).splitlines()]
+
+    def manifest_text(self, name=None, data=None):
+        """A manifest in the canonical form of tools/relsig for the tarball."""
+        if data is None:
+            with open(self.tarball, "rb") as fh:
+                data = fh.read()
+        line = " ".join([hashlib.sha256(data).hexdigest(), hashlib.sha3_256(data).hexdigest(),
+                         hashlib.sha512(data).hexdigest(), str(len(data)), name or self.NAME + ".tar.gz"])
+        return (f"relsig manifest v1\nproject: obenblock\nrelease: {self.ID}\ncommit: {self.COMMIT}\n"
+                f"created: 2026-12-10T00:00:00Z\nartifacts: 1\n{line}\nend\n")
+
+    def write_bundle(self, signers=("owner",), minisig=True):
+        os.makedirs(self.bundle)
+        wr(os.path.join(self.bundle, "manifest"), self.manifest_text())
+        if minisig:
+            wr(os.path.join(self.bundle, "manifest.minisig"), "stub minisig\n")
+        for label in signers:
+            wr(os.path.join(self.bundle, label + ".slhsig"), "stub signature of " + label)
+        wr(self.keyset, "stub key set\n")
+
+    def install_command(self, host, precheck=""):
+        """The remote install command of the deploy step, written out here so
+        that a change to it must be made twice."""
+        peers = " ".join(f"/ip4/{h}/tcp/18110" for h in self.HOSTS if h != host)
+        n = self.NAME
+        return (f"cd /tmp/obenblock-kit && {precheck}tar -xzf {n}.tar.gz && sudo bash {n}/host/install.sh "
+                f"--release /tmp/obenblock-kit/{n} --owner {OWNER} --peers '{peers}' "
+                f"--miner-label cpu-{host.replace('.', '-')} --miner-threads auto --stratum-v1-port 3333 "
+                "--stratum-v2-port 3334 --witness on --share-threads 1 --node-mine off --stratum-proxy off "
+                "--stratum-proxy-port 3335 --explorer letsencrypt --explorer-port 2087 "
+                "--explorer-key /tmp/obenblock-kit/explorer-api.key --explorer-auth hmac+static --dns-seed none; "
+                "rc=$?; rm -f /tmp/obenblock-kit/explorer-api.key; exit $rc")
+
+    def assert_deployed(self, precheck=""):
+        """Every host got the five calls of a deploy, with this install command."""
+        calls = self.log(self.remote_log)
+        self.assertEqual(len(calls), 5 * len(self.HOSTS), calls)
+        ssh_head = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30", "-i",
+                    self.tmp + "/id_test"]
+        scp_head = ["scp", "-q"] + ssh_head[1:]
+        for i, host in enumerate(self.HOSTS):
+            c = calls[5 * i:5 * i + 5]
+            to = "ubuntu@" + host
+            self.assertEqual(c[0], ssh_head + [to, "rm -rf /tmp/obenblock-kit && mkdir -m 700 /tmp/obenblock-kit"])
+            self.assertEqual(c[1], scp_head + [self.tarball, to + ":/tmp/obenblock-kit/"])
+            self.assertEqual(c[2], scp_head + [os.path.join(self.state, "secrets/explorer-api.key"),
+                                               to + ":/tmp/obenblock-kit/explorer-api.key"])
+            self.assertEqual(c[3], ssh_head + [to, self.install_command(host, precheck)])
+            self.assertEqual(c[4][:-1], ssh_head + [to])
+            self.assertIn("systemctl is-active --quiet obenblock-node", c[4][-1])
+
+    def assert_nothing_left(self):
+        self.assertEqual([f for f in os.listdir(self.dist) if f.startswith(".relsig-check")], [],
+                         "the scratch copy is removed")
+
+    @unittest.skipUnless(have("bash"), "bash not installed")
+    def test_no_key_pinned_behaves_as_before_and_says_so_in_one_line(self):
+        self.write_bundle()  # a bundle that is present is not looked at either
+        p = self.kit(self.conf(keyset="", relsig_bin=self.stub), "deploy")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        said = [line for line in p.stderr.splitlines() if "release signatures" in line]
+        self.assertEqual(len(said), 1, p.stderr)
+        self.assertIn("no key set pinned (RELSIG_KEYSET is empty in kit.conf)", said[0])
+        self.assertIn(f"{self.NAME} is NOT signature-checked, as before", said[0])
+        self.assert_deployed(precheck="")
+        self.assertEqual(self.log(self.relsig_log), [], "relsig is not run without a pinned key set")
+        self.assert_nothing_left()
+        # The same holds when the variables are absent from an older kit.conf.
+        os.remove(self.remote_log)
+        conf = self.conf()
+        wr(conf, "".join(line + "\n" for line in rd(conf).splitlines() if not line.startswith("RELSIG_")))
+        p = self.kit(conf, "deploy")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(len([line for line in p.stderr.splitlines() if "release signatures" in line]), 1)
+        self.assert_deployed(precheck="")
+
+    @unittest.skipUnless(have("bash"), "bash not installed")
+    def test_a_refused_release_reaches_no_host(self):
+        self.write_bundle()
+        p = self.kit(self.conf(self.keyset, self.stub), "deploy", mode="refuse")
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("relsig: refused [slh-dsa]: 0 valid SLH-DSA signature(s)", p.stderr)
+        self.assertIn(f"release signatures: relsig refused {self.NAME} (exit 16; 1 SLH-DSA signature file(s)", p.stderr)
+        self.assertIn("nothing was installed", p.stderr)
+        self.assertEqual(self.log(self.remote_log), [], "no ssh and no scp after a refusal")
+        self.assertEqual(len(self.log(self.relsig_log)), 1)
+        self.assert_nothing_left()
+        # release-verify makes the same check and fails the same way.
+        p = self.kit(self.conf(self.keyset, self.stub), "release-verify", mode="refuse")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("relsig refused", p.stderr)
+        self.assertEqual(self.log(self.remote_log), [])
+
+    @unittest.skipUnless(have("bash"), "bash not installed")
+    def test_a_pinned_key_set_never_falls_back_to_unchecked(self):
+        # No manifest for this release.
+        wr(self.keyset, "stub key set\n")
+        p = self.kit(self.conf(self.keyset, self.stub), "deploy")
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn(f"no manifest in {self.bundle}", p.stderr)
+        # The pinned key-set file is missing.
+        self.write_bundle()
+        os.remove(self.keyset)
+        p = self.kit(self.conf(self.keyset, self.stub), "deploy")
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn(f"the pinned key set RELSIG_KEYSET={self.keyset} does not exist", p.stderr)
+        # No relsig binary.
+        wr(self.keyset, "stub key set\n")
+        p = self.kit(self.conf(self.keyset, os.path.join(self.tmp, "absent-relsig")), "deploy")
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("no relsig binary at", p.stderr)
+        # relsig accepts, but its manifest does not list this tarball (it
+        # cannot happen with the real tool, which checks the directory).
+        wr(os.path.join(self.bundle, "manifest"), self.manifest_text(name="another-file.tar.gz"))
+        p = self.kit(self.conf(self.keyset, self.stub), "deploy")
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn(f"the verified manifest does not list {self.NAME}.tar.gz", p.stderr)
+        self.assertEqual(self.log(self.remote_log), [], "none of the four reached a host")
+        self.assert_nothing_left()
+
+    @unittest.skipUnless(have("bash"), "bash not installed")
+    def test_an_accepted_release_is_installed_with_the_signed_digests(self):
+        self.write_bundle(signers=("alice", "bruno", "carla"))
+        p = self.kit(self.conf(self.keyset, self.stub), "deploy")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(self.tarball, "rb") as fh:
+            data = fh.read()
+        precheck = (f"echo '{hashlib.sha256(data).hexdigest()}  {self.NAME}.tar.gz' | sha256sum -c --quiet - && "
+                    f"echo '{hashlib.sha512(data).hexdigest()}  {self.NAME}.tar.gz' | sha512sum -c --quiet - && ")
+        self.assert_deployed(precheck=precheck)
+        self.assertIn(f"release signatures: relsig: OK project=obenblock release={self.ID}", p.stderr)
+        self.assertNotIn("NOT signature-checked", p.stderr)
+        (rec,) = self.log(self.relsig_log)
+        a = rec["args"]
+        scratch = os.path.dirname(a[a.index("--keyset") + 1])
+        self.assertTrue(os.path.basename(scratch).startswith(".relsig-check."), scratch)
+        self.assertEqual(os.path.dirname(scratch), self.dist)
+        self.assertEqual(a, ["verify", "--keyset", scratch + "/keyset", "--dir", scratch + "/release",
+                             "--manifest", scratch + "/manifest", "--release", self.ID,
+                             "--minisig", scratch + "/manifest.minisig",
+                             "--sig", scratch + "/sigs/alice.slhsig", "--sig", scratch + "/sigs/bruno.slhsig",
+                             "--sig", scratch + "/sigs/carla.slhsig"])
+        self.assertEqual(rec["dir"], [self.NAME + ".tar.gz"], "the tarball alone is in the checked directory")
+        self.assertEqual(rec["--keyset"], "stub key set\n")
+        self.assertEqual(rec["--manifest"], self.manifest_text())
+        self.assert_nothing_left()
+
+    @unittest.skipUnless(have("bash"), "bash not installed")
+    def test_a_missing_half_is_left_for_relsig_to_refuse(self):
+        # The kit passes what is in the bundle and nothing else: it has no
+        # option that tells relsig to go without a half.
+        self.write_bundle(signers=(), minisig=False)
+        p = self.kit(self.conf(self.keyset, self.stub), "release-verify")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        (rec,) = self.log(self.relsig_log)
+        self.assertNotIn("--minisig", rec["args"])
+        self.assertNotIn("--sig", rec["args"])
+        self.assertEqual(rec["args"][0], "verify")
+        kit_text = rd(os.path.join(KIT, "obb-launch.sh")) + rd(os.path.join(KIT, "lib/common.sh"))
+        for word in ("--skip", "--no-verify", "--insecure", "--allow-unsigned", "RELSIG_SKIP", "RELSIG_OPTIONAL"):
+            self.assertNotIn(word, kit_text)
+        self.assertEqual(self.log(self.remote_log), [], "release-verify is read-only")
+
+    @unittest.skipUnless(have("bash"), "bash not installed")
+    def test_release_verify_needs_a_pinned_key_set(self):
+        p = self.kit(self.conf(), "release-verify")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("no key set is pinned", p.stderr)
+
+    @unittest.skipUnless(have("bash"), "bash not installed")
+    def test_release_manifest_step(self):
+        conf = self.conf(relsig_bin=self.stub)
+        p = self.kit(conf, "release-manifest", "--commit", self.COMMIT)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        (rec,) = self.log(self.relsig_log)
+        a = rec["args"]
+        self.assertEqual(a[:9], ["manifest", "--dir", self.bundle + "/artifacts", "--project", "obenblock",
+                                 "--release", self.ID, "--commit", self.COMMIT])
+        self.assertEqual(a[9], "--created")
+        self.assertRegex(a[10], r"^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(a[11:], ["--out", self.bundle + "/manifest"])
+        self.assertEqual(rec["dir"], [self.NAME + ".tar.gz"])
+        self.assertIn("this step signs nothing and holds no key", p.stdout)
+        self.assertIn(f"-x {self.bundle}/manifest.minisig", p.stdout)
+        self.assertIn(f"sign --key <signer key file> --manifest {self.bundle}/manifest", p.stdout)
+        self.assertEqual(self.log(self.remote_log), [], "no host is contacted")
+        # A manifest is written once.
+        p = self.kit(conf, "release-manifest", "--commit", self.COMMIT)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("a manifest is written once", p.stderr)
+        # The commit must be the one the release id names.
+        shutil.rmtree(self.bundle)
+        p = self.kit(conf, "release-manifest", "--commit", "f" * 40)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("was built from commit 0123456789ab, not from " + "f" * 40, p.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.bundle, "manifest")))
+        p = self.kit(conf, "release-manifest", "--bogus")
+        self.assertEqual(p.returncode, 2)
+        # A dirty test build is not signed.
+        os.rename(self.tarball, os.path.join(self.dist, "obenblock-release-0123456789ab-dirty-g065ff1bb-c1a2b3c4d.tar.gz"))
+        p = self.kit(conf, "release-manifest", "--commit", self.COMMIT)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("is a dirty test build", p.stderr)
+        self.assertEqual(len(self.log(self.relsig_log)), 1, "relsig ran once, for the first manifest only")
+
+    def test_configuration_example_pins_nothing(self):
+        conf = rd(os.path.join(KIT, "kit.conf.example"))
+        self.assertIn('\nRELSIG_KEYSET=""\n', conf)
+        self.assertIn('\nRELSIG_BIN=""\n', conf)
+        usage = rd(os.path.join(KIT, "obb-launch.sh"))
+        self.assertIn("obb-launch.sh release-manifest", usage)
+        self.assertIn("obb-launch.sh release-verify", usage)
+
+
 class TimingModel(unittest.TestCase):
     def test_on_schedule_at_the_launch_hashrate_and_slower_below(self):
         first_blocks.random.seed(7)

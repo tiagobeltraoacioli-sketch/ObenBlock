@@ -48,6 +48,10 @@ kit_load_conf() {
   fi
   SITE_OUT=${SITE_OUT:-$STATE_DIR/site-deploy}
   RELEASE_URL=${RELEASE_URL:-}
+  # Release signatures (docs/RELEASE-SIGNING.md). Empty RELSIG_KEYSET: no key
+  # is pinned and a release is installed as before, without a signature check.
+  RELSIG_KEYSET=${RELSIG_KEYSET:-}
+  RELSIG_BIN=${RELSIG_BIN:-}
   mkdir -p "$STATE_DIR/logs" "$STATE_DIR/secrets" "$STATE_DIR/dist"
   chmod 700 "$STATE_DIR/secrets"
 }
@@ -157,4 +161,84 @@ kit_select_hosts() {
     kit_is_known_host "$h" || kit_die "$h is not in HOSTS"
     SEL="${SEL:+$SEL }$h"
   done
+}
+
+# ── Release signatures (tools/relsig, docs/RELEASE-SIGNING.md) ──────────────
+# A release tarball state/dist/<name>.tar.gz has its signature bundle next to
+# it, state/dist/<name>.relsig/:
+#   manifest            the canonical manifest of the tarball (release-manifest)
+#   manifest.minisig    the owner's minisign (Ed25519) signature of the manifest
+#   <label>.slhsig      one SLH-DSA-SHAKE-256s signature file per signer
+#   artifacts/          the tarball alone, for `relsig sign --dir`
+# With RELSIG_KEYSET pinned in kit.conf, a release is installed on a host only
+# if `relsig verify` accepts it against that key set: the minisign signature
+# AND the threshold of SLH-DSA signatures, over a manifest that lists exactly
+# this tarball. There is no switch that skips part of the check.
+
+kit_relsig_bundle() { printf '%s.relsig' "${1%.tar.gz}"; }
+
+# The relsig binary into $RELSIG_EXE: RELSIG_BIN, or the release build of
+# tools/relsig in SRC_DIR. Dies when there is none (a pinned key set never
+# falls back to "not checked").
+kit_relsig_exe() {
+  RELSIG_EXE=${RELSIG_BIN:-$SRC_DIR/tools/relsig/target/release/relsig}
+  [ -x "$RELSIG_EXE" ] || kit_die "no relsig binary at $RELSIG_EXE: build it (cargo build --release --locked --manifest-path $SRC_DIR/tools/relsig/Cargo.toml) or set RELSIG_BIN in kit.conf"
+}
+
+# kit_relsig_gate <tarball>: the signature check of one release tarball.
+#   No key set pinned: one log line, RELSIG_SHA256 and RELSIG_SHA512 empty,
+#   return 0 (the kit goes on exactly as it did before this check existed).
+#   Key set pinned: dies unless relsig accepts the release; on success
+#   RELSIG_SHA256 and RELSIG_SHA512 are the tarball's digests from the
+#   verified manifest (each host re-checks the uploaded file against them).
+kit_relsig_gate() {
+  local tarball=$1 name id bundle scratch sig rc=0 out line n=0
+  local args=()
+  RELSIG_SHA256="" RELSIG_SHA512=""
+  name=$(basename "$tarball" .tar.gz)
+  id=${name#obenblock-release-}
+  if [ -z "$RELSIG_KEYSET" ]; then
+    kit_log "release signatures: no key set pinned (RELSIG_KEYSET is empty in kit.conf): $name is NOT signature-checked, as before"
+    return 0
+  fi
+  [ -f "$RELSIG_KEYSET" ] || kit_die "release signatures: the pinned key set RELSIG_KEYSET=$RELSIG_KEYSET does not exist: $name is refused"
+  kit_relsig_exe
+  bundle=$(kit_relsig_bundle "$tarball")
+  [ -f "$bundle/manifest" ] || kit_die "release signatures: no manifest in $bundle (run ./obb-launch.sh release-manifest, then sign it): $name is refused"
+  # Everything is checked from a private copy made now, so what is verified
+  # is what the digests below are read from. The tarball goes alone into its
+  # own directory: the manifest must list exactly it.
+  scratch=$(mktemp -d "$STATE_DIR/dist/.relsig-check.XXXXXX") || kit_die "release signatures: cannot create a scratch directory in $STATE_DIR/dist"
+  mkdir "$scratch/release" "$scratch/sigs"
+  cp "$RELSIG_KEYSET" "$scratch/keyset"
+  cp "$bundle/manifest" "$scratch/manifest"
+  args=(verify --keyset "$scratch/keyset" --dir "$scratch/release" --manifest "$scratch/manifest" --release "$id")
+  if [ -f "$bundle/manifest.minisig" ]; then
+    cp "$bundle/manifest.minisig" "$scratch/manifest.minisig"
+    args+=(--minisig "$scratch/manifest.minisig")
+  fi
+  for sig in "$bundle"/*.slhsig; do
+    [ -f "$sig" ] || continue
+    cp "$sig" "$scratch/sigs/"
+    args+=(--sig "$scratch/sigs/$(basename "$sig")")
+    n=$((n + 1))
+  done
+  ln "$tarball" "$scratch/release/$name.tar.gz" 2>/dev/null || cp "$tarball" "$scratch/release/$name.tar.gz"
+  out=$("$RELSIG_EXE" "${args[@]}" 2>&1) || rc=$?
+  if [ $rc -eq 0 ]; then
+    line=$(awk -v n="$name.tar.gz" 'NF == 5 && $5 == n { print $1, $3 }' "$scratch/manifest")
+    RELSIG_SHA256=${line%% *}
+    RELSIG_SHA512=${line##* }
+  fi
+  rm -rf "$scratch"
+  if [ $rc -ne 0 ]; then
+    printf '%s\n' "$out" >&2
+    kit_die "release signatures: relsig refused $name (exit $rc; $n SLH-DSA signature file(s) in $bundle): nothing was installed"
+  fi
+  case $RELSIG_SHA256 in *[!0-9a-f]*|'') RELSIG_SHA256="" ;; esac
+  case $RELSIG_SHA512 in *[!0-9a-f]*|'') RELSIG_SHA512="" ;; esac
+  if [ ${#RELSIG_SHA256} -ne 64 ] || [ ${#RELSIG_SHA512} -ne 128 ]; then
+    kit_die "release signatures: the verified manifest does not list $name.tar.gz: nothing was installed"
+  fi
+  kit_log "release signatures: $(printf '%s' "$out" | tail -1)"
 }
