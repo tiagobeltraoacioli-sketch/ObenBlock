@@ -91,6 +91,32 @@ pub const EXTERNAL_COINBASE_RESERVE: usize = 1_000;
 /// hash and any 32-byte script hash with room to spare.
 pub const EXTERNAL_COINBASE_MAX_SPK: usize = 64;
 
+/// Whether a block at `height` may pay its coinbase to `script_pubkey`, a
+/// script the node did not build itself (`getblocktemplate` header jobs,
+/// stratum payouts): at most [`EXTERNAL_COINBASE_MAX_SPK`] bytes and one of
+/// the output kinds of that height (`core::key_hash256::OutputRules`: a
+/// 20-byte key hash, a 33-byte spend policy and, from the activation height
+/// of the form, a 33-byte 256-bit key hash). Below that height the refusal
+/// carries the message it always did.
+pub fn check_external_coinbase_script(script_pubkey: &[u8], height: u64) -> Result<(), String> {
+    let rules = core::key_hash256::OutputRules::for_height(height);
+    if script_pubkey.len() <= EXTERNAL_COINBASE_MAX_SPK
+        && core::key_hash256::output_form(script_pubkey, rules).is_some()
+    {
+        return Ok(());
+    }
+    Err(if rules.key_hash256() {
+        format!(
+            "coinbase script_pubkey ({} bytes) is not a supported output (a 20-byte key hash, a 33-byte spend \
+             policy or a 33-byte 256-bit key hash)",
+            script_pubkey.len())
+    } else {
+        format!(
+            "coinbase script_pubkey ({} bytes) is not a supported output (a 20-byte key hash or a 33-byte spend policy)",
+            script_pubkey.len())
+    })
+}
+
 /// Size of the WIDEST coinbase with one input carrying a `script_sig_len`-byte
 /// `script_sig` and one output carrying a `spk_len`-byte `script_pubkey`, in
 /// the measure of the size rule (wire encoding when `hardened`, bincode

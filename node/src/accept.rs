@@ -4185,7 +4185,11 @@ struct CommittedTx {
 ///   witness is accepted for it). Reported as the pubkey-hash failure the
 ///   witness check would report. (This chain has enforced the output kinds
 ///   on every output since before the 2026-10-14 reset, so such a coin
-///   exists only in a hand-built state.)
+///   exists only in a hand-built state.) From the activation height of the
+///   256-bit single-key form (`core::address256_activation`) a
+///   `0x04 ‖ hash32` script is a third kind (`core::key_hash256`), which the
+///   enveloped public key must hash to in full; below that height it is
+///   "neither", exactly as before.
 ///
 /// The verdict of a transaction is unchanged (every rule must pass); only
 /// which failure is reported first, and so its class, moved.
@@ -4245,10 +4249,25 @@ fn check_tx_inputs_committed(
              (whatever its script_sigs)"
         ).into());
     }
-    if let Some(i) = prevouts.iter().position(|p| core::policy::output_kind(&p.script_pubkey).is_none()) {
-        return Err(format!(
-            "pubkey mismatch at input {} (the coin's script is neither a 20-byte key hash nor a spend policy)", i
-        ).into());
+    // The output kinds of this block's height: the 256-bit single-key form
+    // (`core::key_hash256`) from its activation height; below it (and on a
+    // network that never schedules it) the two kinds, and the message, of
+    // before.
+    let output_rules = core::key_hash256::OutputRules::at(
+        block_height, core::address256_activation::address256_activation_height(), activation_height);
+    if let Some(i) = prevouts.iter()
+        .position(|p| core::key_hash256::output_form(&p.script_pubkey, output_rules).is_none())
+    {
+        return Err(if output_rules.key_hash256() {
+            format!(
+                "pubkey mismatch at input {} (the coin's script is none of the output kinds: a 20-byte key hash, \
+                 a spend policy or a 256-bit key hash)", i
+            )
+        } else {
+            format!(
+                "pubkey mismatch at input {} (the coin's script is neither a 20-byte key hash nor a spend policy)", i
+            )
+        }.into());
     }
     Ok(CommittedTx { prevouts, fee, in_block: HashSet::new() })
 }

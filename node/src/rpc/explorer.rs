@@ -174,9 +174,11 @@ fn parse_hash(v: Option<&Value>) -> Option<[u8; 32]> {
         .and_then(|b| <[u8; 32]>::try_from(b).ok())
 }
 
+/// The single-key address of an output script: a 20-byte key hash or a
+/// 256-bit key-hash script (an output of that form exists only from its
+/// activation height). `None` for any other script.
 fn spk_address(spk: &[u8]) -> Option<String> {
-    <[u8; 20]>::try_from(spk).ok()
-        .map(|h| crate::address::display_hash(&h, crate::core::node_chain_id().network()))
+    crate::storage::indexer::AddrId::from_script(spk).and_then(|id| super::addr_id_address(&id))
 }
 
 /// Previous output of an input: from storage (UTXO set or the creating tx).
@@ -521,7 +523,7 @@ pub(super) fn get_dag_window(params: Option<&Value>, state: &AppState) -> Value 
 pub(super) fn get_address_history(params: Option<&Value>, state: &AppState) -> Value {
     use crate::storage::indexer::{HISTORY_CURSOR_LEN, MAX_HISTORY_OFFSET};
     let addr = params.and_then(|p| p.get(0)).and_then(|v| v.as_str()).unwrap_or("");
-    let hash = match parse_address(addr) {
+    let hash = match parse_address_id(addr) {
         Ok(hash) => hash,
         Err(error) => return json!({ "error": error }),
     };
@@ -547,16 +549,16 @@ pub(super) fn get_address_history(params: Option<&Value>, state: &AppState) -> V
             storage_err_response(e)
         }
     };
-    let page = match state.store.address_history_page(&hash, cursor.as_ref(), offset, limit, &state.cancel) {
+    let page = match state.store.history_page_of(&hash, cursor.as_ref(), offset, limit, &state.cancel) {
         Ok(p) => p,
         Err(e) => return cancelled(&e),
     };
     // None while the aggregates are rebuilt (start-up after an upgrade).
-    let total = match state.store.address_history_count(&hash) {
+    let total = match state.store.history_count_of(&hash) {
         Ok(n) => n,
         Err(e) => return storage_err_response(&e),
     };
-    let (balance, utxos) = match state.store.address_balance(&hash, &state.cancel) {
+    let (balance, utxos) = match state.store.balance_of(&hash, &state.cancel) {
         Ok(b) => b,
         Err(e) => return cancelled(&e),
     };
@@ -567,7 +569,7 @@ pub(super) fn get_address_history(params: Option<&Value>, state: &AppState) -> V
         "amount":    e.amount.to_string(),
     })).collect();
     json!({
-        "address": crate::address::display_address(addr), "balance": balance.to_string(), "utxo_count": utxos,
+        "address": super::rpc_display_address(addr), "balance": balance.to_string(), "utxo_count": utxos,
         "total": total, "offset": offset, "max_offset": MAX_HISTORY_OFFSET,
         "items": items, "next_cursor": page.next_cursor.map(hex::encode),
     })
@@ -593,8 +595,7 @@ pub(super) fn get_rich_list(params: Option<&Value>, state: &AppState) -> Value {
     let limit = (params.and_then(|p| p.get(0)).and_then(|v| v.as_u64()).unwrap_or(50) as usize).clamp(1, MAX_PAGE);
     let offset = params.and_then(|p| p.get(1)).and_then(|v| v.as_u64()).unwrap_or(0)
         .min(crate::analytics::MAX_RICHLIST_OFFSET as u64) as usize;
-    let network = crate::core::node_chain_id().network();
-    match crate::analytics::rich_list_bounded(&state.store, offset, limit, &state.cancel) {
+    match crate::analytics::rich_list_bounded_all(&state.store, offset, limit, &state.cancel) {
         Ok(page) => json!({
             "holders":      page.holders,
             "total_supply": page.total_supply.to_string(),
@@ -602,7 +603,7 @@ pub(super) fn get_rich_list(params: Option<&Value>, state: &AppState) -> Value {
             "max_offset":   crate::analytics::MAX_RICHLIST_OFFSET,
             "items":        page.items.iter().enumerate().map(|(i, (h, e))| json!({
                 "rank":    page.offset + i + 1,
-                "address": crate::address::display_hash(h, network),
+                "address": super::addr_id_address(h),
                 "balance": e.balance.to_string(),
                 "utxos":   e.utxos,
                 "share":   if page.total_supply > 0 { e.balance as f64 / page.total_supply as f64 } else { 0.0 },

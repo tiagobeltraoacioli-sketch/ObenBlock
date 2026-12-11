@@ -10,7 +10,12 @@
 //!   only in a block at height ≥ `locktime` (`0` is always final);
 //! * every output, the coinbase's included, is one of the two defined kinds
 //!   (`core::policy::output_kind`: a 20-byte key hash or a 33-byte spend
-//!   policy); anything else would be an unspendable, unaccountable burn;
+//!   policy); anything else would be an unspendable, unaccountable burn.
+//!   From the activation height of the 256-bit single-key form
+//!   (`core::address256_activation`; never, on every network that has not
+//!   scheduled it) a third kind is defined, `0x04 ‖ hash32`
+//!   (`core::key_hash256`); below that height such a script is refused with
+//!   the same error as any other undefined script, as before;
 //! * no output below the dust threshold;
 //! * a policy spend (multisig / timelocks, docs/MULTISIG.md) reveals the
 //!   policy the spent output commits to — checked FIRST, before any field of
@@ -34,6 +39,7 @@
 //!   no transaction may spend its own block's coinbase (both also hardening
 //!   rules of the audit, VAL-2 / VAL-3, and both on this chain from genesis).
 
+use crate::core::key_hash256::{self, OutputRules};
 use crate::core::{self, policy, Transaction, TxOutput};
 
 /// Confirmation-height reader for a txid's outputs (the tx index):
@@ -45,13 +51,23 @@ pub type ConfirmHeightLookup<'a> = dyn Fn(&[u8; 32]) -> Result<Option<u64>, Stri
 pub const STORAGE_ERR: &str = "storage: ";
 
 /// Rules that need only the transaction and the height of the block it is
-/// (or would be) in: finality, output kinds, dust.
+/// (or would be) in: finality, output kinds, dust. The output kinds are
+/// those of `height` (`OutputRules::for_height`: the 256-bit single-key form
+/// from its activation height, process-wide).
 pub fn check_tx_context_free(tx: &Transaction, height: u64) -> Result<(), String> {
+    check_tx_context_free_under(tx, height, OutputRules::for_height(height))
+}
+
+/// [`check_tx_context_free`] with the output kinds given (`outputs`; the
+/// consensus value is `OutputRules::for_height(height)`). Under
+/// `OutputRules::LEGACY` this is the rule, and the error bytes, of the code
+/// that predates the 256-bit form.
+pub fn check_tx_context_free_under(tx: &Transaction, height: u64, outputs: OutputRules) -> Result<(), String> {
     if u64::from(tx.locktime) > height {
         return Err(format!("non-final: locktime {} > block height {}", tx.locktime, height));
     }
     for (j, out) in tx.outputs.iter().enumerate() {
-        if policy::output_kind(&out.script_pubkey).is_none() {
+        if key_hash256::output_form(&out.script_pubkey, outputs).is_none() {
             return Err(format!("output {}: unsupported script_pubkey ({} bytes)", j, out.script_pubkey.len()));
         }
     }
@@ -232,6 +248,27 @@ pub fn check_tx_chain_rules_with_conservative_suite(
         crate::crypto::SuiteRules::HARDENING2, confirmations)
 }
 
+/// [`check_tx_chain_rules_with_confirmations`] with the 256-bit single-key
+/// output form allowed whatever the height, for mempool admission only: how
+/// to classify a transaction the full rules refuse. When the full rules fail
+/// but these pass, the only failure is an output of that form for a block
+/// below the form's activation height. On a network that has scheduled the
+/// form, a peer one block ahead across the height relays such a transaction
+/// honestly, so admission answers it as a policy refusal
+/// (`AdmissionError::NonStandard`), never `Rejected` (the split of
+/// [`check_tx_chain_rules_without_key_identity_rule`]). Admission does not
+/// call this where the form is not scheduled: there the verdict is
+/// `Rejected`, as before.
+pub fn check_tx_chain_rules_with_key_hash256(
+    tx: &Transaction,
+    prevouts: &[TxOutput],
+    height: u64,
+    confirmations: &ConfirmationsLookup<'_>,
+) -> Result<(), String> {
+    check_tx_context_free_under(tx, height, OutputRules::KEY_HASH256)?;
+    check_policy_spends_with_confirmations(tx, prevouts, height, confirmations)
+}
+
 /// Where a transaction is being validated: the height of the block it is (or
 /// would be) in, and how to find when a spent output was confirmed.
 pub struct SpendContext<'a> {
@@ -269,9 +306,10 @@ pub fn validate_tx_inputs(
         prevouts.push(out);
     }
     check_tx_chain_rules(tx, &prevouts, ctx.height, ctx.confirm_height)?;
-    core::sighash::verify_tx_scripts_at(tx, &prevouts, core::node_chain_id(), ctx.height,
-                                        core::activation::hardening_activation_height(),
-                                        core::activation::hardening2_activation_height())?;
+    core::sighash::verify_tx_scripts_with(tx, &prevouts, core::node_chain_id(), ctx.height,
+                                          core::activation::hardening_activation_height(),
+                                          core::activation::hardening2_activation_height(),
+                                          core::address256_activation::address256_activation_height())?;
     if let Some(s) = spent_set.as_mut() {
         s.extend(local);
     }
@@ -404,6 +442,58 @@ mod tests {
     fn only_the_defined_output_kinds_and_no_dust() {
         assert!(check_tx_context_free(&tx(0, vec![0; 21], 10_000), 5).unwrap_err().contains("unsupported"));
         assert!(check_tx_context_free(&tx(0, vec![0; 20], 1), 5).is_err());
+    }
+
+    /// The 256-bit single-key output form (`0x04 ‖ hash32`) is an output
+    /// kind from its activation height and, below it, refused with the bytes
+    /// the code produced before the form existed. This binary's chain (GnB
+    /// mainnet) never activates it.
+    #[test]
+    fn the_256_bit_key_hash_output_is_gated_by_its_own_height() {
+        use crate::core::address256_activation::scoped_override_address256;
+        let kh256 = |fill: u8| {
+            let mut s = vec![key_hash256::KEY_HASH256_TAG];
+            s.extend_from_slice(&[fill; 32]);
+            s
+        };
+        let pays = tx(0, kh256(0x11), 10_000);
+        const OLD: &str = "output 0: unsupported script_pubkey (33 bytes)";
+        // The schedule of this chain: never.
+        for h in [0, 1, 17_500, 1_000_000, u64::MAX - 1] {
+            assert_eq!(check_tx_context_free(&pays, h), Err(OLD.to_string()), "height {h}");
+        }
+        assert_eq!(check_tx_context_free_under(&pays, 5, OutputRules::LEGACY), Err(OLD.to_string()));
+        // Scheduled at 100, with the hardening upgrade (sighash v3) from 0.
+        let _h = crate::core::activation::scoped_override(0);
+        let _a = scoped_override_address256(100);
+        assert_eq!(check_tx_context_free(&pays, 99), Err(OLD.to_string()));
+        assert_eq!(check_tx_context_free(&pays, 100), Ok(()));
+        assert_eq!(check_tx_context_free(&pays, 101), Ok(()));
+        // Dust applies to the form as to every output.
+        assert!(check_tx_context_free(&tx(0, kh256(0x11), 1), 100).is_err());
+        // The other tags and lengths stay undefined at every height.
+        for spk in [vec![0x04; 32], vec![0x04; 34], vec![0x05; 33], vec![0x03; 33], vec![0x00; 33], vec![0x04; 21]] {
+            let n = spk.len();
+            assert_eq!(
+                check_tx_context_free(&tx(0, spk, 10_000), 100),
+                Err(format!("output 0: unsupported script_pubkey ({n} bytes)"))
+            );
+        }
+        // The two older kinds are untouched on both sides.
+        let mut pol = vec![policy::POLICY_TAG];
+        pol.extend_from_slice(&[0x22; 32]);
+        for h in [99, 100] {
+            assert_eq!(check_tx_context_free(&tx(0, vec![0; 20], 10_000), h), Ok(()));
+            assert_eq!(check_tx_context_free(&tx(0, pol.clone(), 10_000), h), Ok(()));
+        }
+        // The form needs the hardening upgrade too: scheduled below it, it
+        // starts at the hardening height.
+        drop(_a);
+        drop(_h);
+        let _h = crate::core::activation::scoped_override(200);
+        let _a = scoped_override_address256(100);
+        assert_eq!(check_tx_context_free(&pays, 150), Err(OLD.to_string()));
+        assert_eq!(check_tx_context_free(&pays, 200), Ok(()));
     }
 
     /// Audit F1: the revealed policy is checked against the spent output

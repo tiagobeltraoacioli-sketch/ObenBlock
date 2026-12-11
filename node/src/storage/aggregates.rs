@@ -20,7 +20,13 @@
 //! | `agg/hist/<20-byte address>` | number of `CF_ADDR_TX_HISTORY` rows of the address `u64 LE` (present iff > 0; audit B1-T11, layout version 2) |
 //!
 //! A holder is a 20-byte `script_pubkey` with at least one UTXO (exactly what
-//! the previous full-scan rich list counted). The chain totals count the
+//! the previous full-scan rich list counted), or a 256-bit key-hash script
+//! (`0x04 ‖ hash32`, `core::key_hash256`) with at least one UTXO. The id of
+//! the second kind in `agg/bal/`, `agg/rich/` and `agg/hist/` is its whole
+//! 33-byte script where the table says "20-byte address"
+//! ([`super::indexer::AddrId`]); the two kinds share the tier totals and one
+//! rich-list order. No such key exists before the form's activation height,
+//! because no such output does, so the layout version is unchanged. The chain totals count the
 //! blocks that currently have an undo record — the connected selected chain
 //! — and their transactions; [`Storage::recompute_aggregates`] derives every
 //! value from scratch (UTXO set + undo records) and is used both to build the
@@ -49,7 +55,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rocksdb::{IteratorMode, WriteBatch};
 
+use super::indexer::{self, AddrId};
 use super::{decode, Storage, StorageError, CF_ADDR_TX_HISTORY, CF_DAG, CF_META, CF_UNDO, CF_UTXO};
+use crate::core::key_hash256::KEY_HASH256_SPK_LEN;
 use crate::core::TxOutput;
 use crate::consensus::GhostdagData;
 
@@ -128,18 +136,26 @@ pub struct AggregateSnapshot {
     pub tiers:      Vec<TierTotals>,
     /// B1-T11: address-history rows per address (`agg/hist/`).
     pub history:    BTreeMap<[u8; 20], u64>,
+    /// The holders that are 256-bit key-hash scripts (`agg/bal/<script>`).
+    pub holders256: BTreeMap<[u8; KEY_HASH256_SPK_LEN], HolderEntry>,
+    /// Those holders in rich-list order (balance descending, script
+    /// ascending). In the stored index the two kinds are one list
+    /// ([`Storage::rich_list_page_all`]).
+    pub rich_order256: Vec<([u8; KEY_HASH256_SPK_LEN], HolderEntry)>,
+    /// Address-history rows per 256-bit key-hash script (`agg/hist/<script>`).
+    pub history256: BTreeMap<[u8; KEY_HASH256_SPK_LEN], u64>,
 }
 
 /// Net holder changes accumulated while staging UTXO mutations.
 #[derive(Clone, Debug, Default)]
 pub struct HolderDeltas {
-    map: HashMap<[u8; 20], (i128, i64)>,
+    map: HashMap<AddrId, (i128, i64)>,
 }
 
 impl HolderDeltas {
     /// A UTXO paying `out` was created.
     pub fn add(&mut self, out: &TxOutput) {
-        if let Ok(a) = <[u8; 20]>::try_from(out.script_pubkey.as_slice()) {
+        if let Some(a) = AddrId::from_script(&out.script_pubkey) {
             let e = self.map.entry(a).or_default();
             e.0 += out.value as i128;
             e.1 += 1;
@@ -148,7 +164,7 @@ impl HolderDeltas {
 
     /// A UTXO paying `out` was spent / removed.
     pub fn remove(&mut self, out: &TxOutput) {
-        if let Ok(a) = <[u8; 20]>::try_from(out.script_pubkey.as_slice()) {
+        if let Some(a) = AddrId::from_script(&out.script_pubkey) {
             let e = self.map.entry(a).or_default();
             e.0 -= out.value as i128;
             e.1 -= 1;
@@ -205,8 +221,10 @@ fn key(prefix: &[u8], id: &[u8]) -> Vec<u8> {
     k
 }
 
-fn rich_key(balance: u64, addr: &[u8; 20]) -> Vec<u8> {
-    let mut k = Vec::with_capacity(P_RICH.len() + 28);
+/// `agg/rich/` key of a holder: `addr` is its aggregate id (20 bytes, or the
+/// 33-byte script of a 256-bit key hash).
+fn rich_key(balance: u64, addr: &[u8]) -> Vec<u8> {
+    let mut k = Vec::with_capacity(P_RICH.len() + 8 + addr.len());
     k.extend_from_slice(P_RICH);
     k.extend_from_slice(&(u64::MAX - balance).to_be_bytes());
     k.extend_from_slice(addr);
@@ -375,7 +393,19 @@ impl Storage {
 
     /// One holder's aggregate.
     pub fn holder(&self, addr: &[u8; 20]) -> Result<Option<HolderEntry>, StorageError> {
-        Ok(self.meta_get_raw(&key(P_BAL, addr))?
+        self.holder_by_agg_id(addr)
+    }
+
+    /// [`Self::holder`] of either kind of single-key destination.
+    pub fn holder_of(&self, id: &AddrId) -> Result<Option<HolderEntry>, StorageError> {
+        match id {
+            AddrId::KeyHash(a) => self.holder(a),
+            AddrId::KeyHash256(_) => self.holder_by_agg_id(id.agg_id()),
+        }
+    }
+
+    fn holder_by_agg_id(&self, id: &[u8]) -> Result<Option<HolderEntry>, StorageError> {
+        Ok(self.meta_get_raw(&key(P_BAL, id))?
             .and_then(|v| dec2(&v))
             .map(|(balance, utxos)| HolderEntry { balance, utxos }))
     }
@@ -386,10 +416,26 @@ impl Storage {
         if !self.aggregates_ready() {
             return Ok(None);
         }
-        Ok(Some(self.meta_get_raw(&key(P_HIST, addr))?
+        Ok(Some(self.history_count_by_agg_id(addr)?))
+    }
+
+    /// [`Self::address_history_count`] of either kind of single-key
+    /// destination.
+    pub fn history_count_of(&self, id: &AddrId) -> Result<Option<u64>, StorageError> {
+        if let AddrId::KeyHash(a) = id {
+            return self.address_history_count(a);
+        }
+        if !self.aggregates_ready() {
+            return Ok(None);
+        }
+        Ok(Some(self.history_count_by_agg_id(id.agg_id())?))
+    }
+
+    fn history_count_by_agg_id(&self, id: &[u8]) -> Result<u64, StorageError> {
+        Ok(self.meta_get_raw(&key(P_HIST, id))?
             .and_then(|v| <[u8; 8]>::try_from(v.as_slice()).ok())
             .map(u64::from_le_bytes)
-            .unwrap_or(0)))
+            .unwrap_or(0))
     }
 
     /// B1-T11: stage the effect of `deltas` on the per-address history
@@ -402,9 +448,11 @@ impl Storage {
         }
         let cf_hist = self.db.cf_handle(CF_ADDR_TX_HISTORY)
             .ok_or(StorageError::CfNotFound(CF_ADDR_TX_HISTORY.into()))?;
-        let mut per_addr: BTreeMap<[u8; 20], i64> = BTreeMap::new();
+        // Counter id of a row: the first 20 bytes of its key, or the whole
+        // script for a row of a 256-bit key-hash script.
+        let mut per_addr: BTreeMap<AddrId, i64> = BTreeMap::new();
         for (k, present) in &deltas.keys {
-            let Ok(addr) = <[u8; 20]>::try_from(&k[..k.len().min(20)]) else { continue };
+            let Some(addr) = indexer::history_counter_id(k) else { continue };
             self.note_reads(1);
             let existed = self.db.get_pinned_cf(cf_hist, k)
                 .map_err(|e| StorageError::ReadFailed(e.to_string()))?
@@ -420,16 +468,17 @@ impl Storage {
             if d == 0 {
                 continue;
             }
-            let old = self.address_history_count(&addr)?.unwrap_or(0) as i128;
+            let addr = addr.agg_id();
+            let old = self.history_count_by_agg_id(addr)? as i128;
             let new = old + d as i128;
             if new < 0 {
                 drift = true;
             }
             let new = new.clamp(0, u64::MAX as i128) as u64;
             if new > 0 {
-                batch.put_cf(cf, key(P_HIST, &addr), new.to_le_bytes());
+                batch.put_cf(cf, key(P_HIST, addr), new.to_le_bytes());
             } else {
-                batch.delete_cf(cf, key(P_HIST, &addr));
+                batch.delete_cf(cf, key(P_HIST, addr));
             }
         }
         if drift {
@@ -447,8 +496,11 @@ impl Storage {
             .unwrap_or_else(|| vec![TierTotals::default(); TIERS.len()]))
     }
 
-    /// `limit` holders from rank `offset` (0-based) in rich-list order.
-    /// Reads `offset + limit` index entries at most.
+    /// `limit` holders from rank `offset` (0-based) in rich-list order: the
+    /// 20-byte holders, ranked among themselves (a holder that is a 256-bit
+    /// key-hash script is neither returned nor counted here; the list of
+    /// both kinds is [`Self::rich_list_page_all`]). Reads `offset + limit`
+    /// index entries at most while no 256-bit holder exists.
     pub fn rich_list_page(
         &self,
         offset: usize,
@@ -465,11 +517,15 @@ impl Storage {
             if !k.starts_with(P_RICH) || out.len() >= limit {
                 break;
             }
+            let body = &k[P_RICH.len()..];
+            if body.len() == 8 + KEY_HASH256_SPK_LEN {
+                // A 256-bit holder: not in this list, not a rank of it.
+                continue;
+            }
             if skipped < offset {
                 skipped += 1;
                 continue;
             }
-            let body = &k[P_RICH.len()..];
             if body.len() != 28 || v.len() != 8 {
                 continue;
             }
@@ -478,6 +534,44 @@ impl Storage {
             addr.copy_from_slice(&body[8..]);
             let utxos = u64::from_le_bytes(v[..8].try_into().unwrap_or_default());
             out.push((addr, HolderEntry { balance, utxos }));
+        }
+        Ok(out)
+    }
+
+    /// `limit` holders of both kinds from rank `offset` (0-based) in
+    /// rich-list order: balance descending, then the aggregate id ascending
+    /// (a 20-byte address, or the 33-byte script of a 256-bit key hash; the
+    /// byte order of the index keys). Reads `offset + limit` index entries
+    /// at most. Equal to [`Self::rich_list_page`] while no 256-bit holder
+    /// exists.
+    pub fn rich_list_page_all(
+        &self,
+        offset: usize,
+        limit: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<(AddrId, HolderEntry)>, StorageError> {
+        let cf = self.meta_cf()?;
+        let mut out = Vec::with_capacity(limit.min(1024));
+        let mut skipped = 0usize;
+        for item in self.db.iterator_cf(cf, IteratorMode::From(P_RICH, rocksdb::Direction::Forward)) {
+            check_cancel(cancel)?;
+            self.note_reads(1);
+            let (k, v) = item.map_err(|e| StorageError::ReadFailed(e.to_string()))?;
+            if !k.starts_with(P_RICH) || out.len() >= limit {
+                break;
+            }
+            if skipped < offset {
+                skipped += 1;
+                continue;
+            }
+            let body = &k[P_RICH.len()..];
+            if body.len() < 8 || v.len() != 8 {
+                continue;
+            }
+            let Some(id) = AddrId::from_script(&body[8..]) else { continue };
+            let balance = u64::MAX - u64::from_be_bytes(body[..8].try_into().unwrap_or_default());
+            let utxos = u64::from_le_bytes(v[..8].try_into().unwrap_or_default());
+            out.push((id, HolderEntry { balance, utxos }));
         }
         Ok(out)
     }
@@ -493,14 +587,15 @@ impl Storage {
         let cf = self.meta_cf()?;
         let mut tiers = self.tier_totals()?;
         let mut drift = false;
-        let mut addrs: Vec<&[u8; 20]> = deltas.map.keys().collect();
+        let mut addrs: Vec<&AddrId> = deltas.map.keys().collect();
         addrs.sort();
-        for addr in addrs {
-            let (db, dc) = deltas.map[addr];
+        for id in addrs {
+            let (db, dc) = deltas.map[id];
             if db == 0 && dc == 0 {
                 continue;
             }
-            let old = self.holder(addr)?.unwrap_or_default();
+            let addr = id.agg_id();
+            let old = self.holder_by_agg_id(addr)?.unwrap_or_default();
             let nb = old.balance as i128 + db;
             let nc = old.utxos as i128 + dc as i128;
             if nb < 0 || nc < 0 || nb > u64::MAX as i128 || (nc == 0 && nb != 0) {
@@ -633,18 +728,31 @@ impl Storage {
         for item in self.db.iterator_cf(cf, IteratorMode::From(P_BAL, rocksdb::Direction::Forward)) {
             let (k, v) = item.map_err(|e| StorageError::ReadFailed(e.to_string()))?;
             if !k.starts_with(P_BAL) { break; }
-            if let (Ok(a), Some((balance, utxos))) = (<[u8; 20]>::try_from(&k[P_BAL.len()..]), dec2(&v)) {
-                snap.holders.insert(a, HolderEntry { balance, utxos });
+            let Some((balance, utxos)) = dec2(&v) else { continue };
+            match AddrId::from_script(&k[P_BAL.len()..]) {
+                Some(AddrId::KeyHash(a)) => { snap.holders.insert(a, HolderEntry { balance, utxos }); }
+                Some(AddrId::KeyHash256(s)) => { snap.holders256.insert(s, HolderEntry { balance, utxos }); }
+                None => {}
             }
         }
         for item in self.db.iterator_cf(cf, IteratorMode::From(P_HIST, rocksdb::Direction::Forward)) {
             let (k, v) = item.map_err(|e| StorageError::ReadFailed(e.to_string()))?;
             if !k.starts_with(P_HIST) { break; }
-            if let (Ok(a), Ok(n)) = (<[u8; 20]>::try_from(&k[P_HIST.len()..]), <[u8; 8]>::try_from(v.as_ref())) {
-                snap.history.insert(a, u64::from_le_bytes(n));
+            let Ok(n) = <[u8; 8]>::try_from(v.as_ref()) else { continue };
+            match AddrId::from_script(&k[P_HIST.len()..]) {
+                Some(AddrId::KeyHash(a)) => { snap.history.insert(a, u64::from_le_bytes(n)); }
+                Some(AddrId::KeyHash256(s)) => { snap.history256.insert(s, u64::from_le_bytes(n)); }
+                None => {}
             }
         }
         snap.rich_order = self.rich_list_page(0, usize::MAX, &AtomicBool::new(false))?;
+        snap.rich_order256 = self.rich_list_page_all(0, usize::MAX, &AtomicBool::new(false))?
+            .into_iter()
+            .filter_map(|(id, h)| match id {
+                AddrId::KeyHash256(s) => Some((s, h)),
+                AddrId::KeyHash(_) => None,
+            })
+            .collect();
         Ok(snap)
     }
 
@@ -655,19 +763,25 @@ impl Storage {
     pub fn recompute_aggregates(&self, cancel: &AtomicBool) -> Result<AggregateSnapshot, StorageError> {
         let cf_utxo = self.db.cf_handle(CF_UTXO).ok_or(StorageError::CfNotFound(CF_UTXO.into()))?;
         let mut holders: BTreeMap<[u8; 20], HolderEntry> = BTreeMap::new();
+        let mut holders256: BTreeMap<[u8; KEY_HASH256_SPK_LEN], HolderEntry> = BTreeMap::new();
         for item in self.db.iterator_cf(cf_utxo, IteratorMode::Start) {
             check_cancel(cancel)?;
             let (_k, v) = item.map_err(|e| StorageError::ReadFailed(e.to_string()))?;
             let out: TxOutput = decode(&v)?;
-            if let Ok(a) = <[u8; 20]>::try_from(out.script_pubkey.as_slice()) {
-                let h = holders.entry(a).or_default();
-                h.balance = h.balance.saturating_add(out.value);
-                h.utxos += 1;
-            }
+            let h = match AddrId::from_script(&out.script_pubkey) {
+                Some(AddrId::KeyHash(a)) => holders.entry(a).or_default(),
+                Some(AddrId::KeyHash256(s)) => holders256.entry(s).or_default(),
+                None => continue,
+            };
+            h.balance = h.balance.saturating_add(out.value);
+            h.utxos += 1;
         }
         let mut rich_order: Vec<([u8; 20], HolderEntry)> = holders.iter().map(|(a, h)| (*a, *h)).collect();
         rich_order.sort_by(|a, b| b.1.balance.cmp(&a.1.balance).then(a.0.cmp(&b.0)));
-        let tiers = tiers_from_holders(holders.values());
+        let mut rich_order256: Vec<([u8; KEY_HASH256_SPK_LEN], HolderEntry)> =
+            holders256.iter().map(|(a, h)| (*a, *h)).collect();
+        rich_order256.sort_by(|a, b| b.1.balance.cmp(&a.1.balance).then(a.0.cmp(&b.0)));
+        let tiers = tiers_from_holders(holders.values().chain(holders256.values()));
 
         let cf_undo = self.db.cf_handle(CF_UNDO).ok_or(StorageError::CfNotFound(CF_UNDO.into()))?;
         let cf_dag = self.db.cf_handle(CF_DAG).ok_or(StorageError::CfNotFound(CF_DAG.into()))?;
@@ -701,17 +815,24 @@ impl Storage {
         let cf_hist = self.db.cf_handle(CF_ADDR_TX_HISTORY)
             .ok_or(StorageError::CfNotFound(CF_ADDR_TX_HISTORY.into()))?;
         let mut history: BTreeMap<[u8; 20], u64> = BTreeMap::new();
+        let mut history256: BTreeMap<[u8; KEY_HASH256_SPK_LEN], u64> = BTreeMap::new();
         let mut it = self.db.raw_iterator_cf(cf_hist);
         it.seek_to_first();
         while let Some(k) = it.key() {
             check_cancel(cancel)?;
-            if let Ok(a) = <[u8; 20]>::try_from(&k[..k.len().min(20)]) {
-                *history.entry(a).or_default() += 1;
+            // The same id as `stage_history_deltas` files the row under.
+            match indexer::history_counter_id(k) {
+                Some(AddrId::KeyHash(a)) => *history.entry(a).or_default() += 1,
+                Some(AddrId::KeyHash256(s)) => *history256.entry(s).or_default() += 1,
+                None => {}
             }
             it.next();
         }
         it.status().map_err(|e| StorageError::ReadFailed(e.to_string()))?;
-        Ok(AggregateSnapshot { chain: running, conn, cumulative, holders, rich_order, tiers, history })
+        Ok(AggregateSnapshot {
+            chain: running, conn, cumulative, holders, rich_order, tiers, history,
+            holders256, rich_order256, history256,
+        })
     }
 
     /// Replace the stored aggregates by a full recomputation, atomically,
@@ -739,6 +860,13 @@ impl Storage {
         }
         for (a, n) in &snap.history {
             batch.put_cf(cf, key(P_HIST, a), n.to_le_bytes());
+        }
+        for (s, h) in &snap.holders256 {
+            batch.put_cf(cf, key(P_BAL, s), enc2(h.balance, h.utxos));
+            batch.put_cf(cf, rich_key(h.balance, s), h.utxos.to_le_bytes());
+        }
+        for (s, n) in &snap.history256 {
+            batch.put_cf(cf, key(P_HIST, s), n.to_le_bytes());
         }
         batch.put_cf(cf, K_TIERS, enc_tiers(&snap.tiers));
         batch.put_cf(cf, K_VERSION, AGG_VERSION.to_le_bytes());

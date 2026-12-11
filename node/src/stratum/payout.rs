@@ -32,20 +32,42 @@ pub const MAX_WORKER_LABEL_LEN: usize = 24;
 pub struct Payout {
     /// The address in this chain's display form (`obb1…` on ObenBlock).
     pub address: String,
-    /// The coinbase output script (20-byte key hash or 33-byte policy).
+    /// The coinbase output script (20-byte key hash, 33-byte policy or,
+    /// where the form is scheduled, 33-byte 256-bit key hash).
     pub script_pubkey: Vec<u8>,
 }
 
 /// Parse `s` as a payout address of this node's chain and network.
+///
+/// A 256-bit single-key address (`obb1r…`/`tobb1r…`) is a payout address
+/// only on a network that has scheduled the form
+/// (`core::address256_activation`); whether a given block may pay it is
+/// decided per job, at the template's height
+/// (`template::check_external_coinbase_script`), so before the activation
+/// height such a worker gets no job. On every network that has not scheduled
+/// the form the address is refused here.
 pub fn parse_payout_address(s: &str) -> Result<Payout, String> {
     let family = address::process_family();
     let network = core::node_chain_id().network();
-    let (got, script) = address::destination_script_in(s, family)
-        .map_err(|e| format!("{s:?} is not a valid address: {e}"))?;
+    // Where the form is not scheduled this is the parser, and the error
+    // bytes, of before: a 256-bit address string is refused as any string
+    // the legacy parser does not read.
+    let scheduled = core::address256_activation::address256_activation_height() != core::activation::NEVER;
+    let parsed = if scheduled {
+        address::destination_script_any_in(s, family)
+    } else {
+        address::destination_script_in(s, family)
+    };
+    let (got, script) = parsed.map_err(|e| format!("{s:?} is not a valid address: {e}"))?;
     if got != network {
         return Err(format!("{s:?} is a {got:?} address; this node runs {network:?}"));
     }
-    Ok(Payout { address: address::normalize_legacy_address_in(s, family), script_pubkey: script })
+    let address = if scheduled {
+        address::normalize_address_any_in(s, family)
+    } else {
+        address::normalize_legacy_address_in(s, family)
+    };
+    Ok(Payout { address, script_pubkey: script })
 }
 
 /// Address prefixes the worker name is checked against: a name starting
