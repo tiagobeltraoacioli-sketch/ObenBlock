@@ -146,6 +146,70 @@ pub(super) fn encode_address(family: AddressFamily, network: Network, kind: u8, 
     encode(hrp, &words)
 }
 
+// ── Format version 3: the 256-bit single-key destination (ObenBlock) ────────
+
+/// Address format version of the 256-bit single-key destination
+/// (`core::key_hash256`, docs/ADDRESS-V2.md "Format version 3"). The first
+/// data word, so every such string starts `obb1r` / `tobb1r`.
+const FORMAT_VERSION_256: u8 = 3;
+
+/// The only kind defined under format version 3: a single key, 32-byte hash.
+const KIND_256_SINGLE_KEY: u8 = 0;
+
+/// Format version 3 is defined for ObenBlock's HRPs only (`obb`, `tobb`):
+/// GnB has no 256-bit output form, and its parsers refuse these strings as
+/// they always did.
+fn hrp_256(network: Network) -> &'static str {
+    hrp(AddressFamily::ObenBlock, network)
+}
+
+/// Whether `s` starts (ASCII, case-insensitive) with an ObenBlock HRP, the
+/// separator and the version-3 word `r`, and `family` is ObenBlock. Disjoint
+/// from every legacy prefix (`obb1q`/`obb1t`/`obb1m`/`obb1n`) and from
+/// version 2 (`…1z`).
+pub(super) fn is_v3_candidate(s: &str, family: AddressFamily) -> bool {
+    if family != AddressFamily::ObenBlock {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    [Network::Mainnet, Network::Testnet].into_iter().any(|n| {
+        let hrp = hrp_256(n).as_bytes();
+        bytes.len() >= hrp.len() + 2
+            && bytes[..hrp.len()].eq_ignore_ascii_case(hrp)
+            && bytes[hrp.len()..hrp.len() + 2].eq_ignore_ascii_case(b"1r")
+    })
+}
+
+/// The version-3 string of a 256-bit single-key hash: Bech32m over the data
+/// words `[3, 0] ‖ words(hash)` (2 + 52 = 54 words; the 256 hash bits fill
+/// 52 five-bit words with 4 zero padding bits), then the 6 checksum words:
+/// 64 characters on mainnet (`obb1r…`), 65 on regtest (`tobb1r…`).
+pub(super) fn encode_address256(network: Network, hash: &[u8; 32]) -> String {
+    let mut words = vec![FORMAT_VERSION_256, KIND_256_SINGLE_KEY];
+    words.extend(convert_bits(hash, 8, 5, true).expect("8-bit bytes"));
+    encode(hrp_256(network), &words)
+}
+
+/// Decode a version-3 string (see [`is_v3_candidate`]): an ObenBlock HRP,
+/// version word 3, kind word 0 and exactly 32 bytes with strict padding.
+/// Every other combination is refused: version 3 with a 20-byte payload or
+/// with the policy kind, a GnB HRP, an unknown kind.
+pub(super) fn decode_address256(s: &str, family: AddressFamily) -> Result<(Network, [u8; 32]), AddressError> {
+    let (decoded_hrp, words) = decode(s)?;
+    if family != AddressFamily::ObenBlock {
+        return Err(AddressError::BadPrefix);
+    }
+    let network = [Network::Mainnet, Network::Testnet]
+        .into_iter()
+        .find(|n| hrp_256(*n) == decoded_hrp)
+        .ok_or(AddressError::BadPrefix)?;
+    if words.len() < 2 || words[0] != FORMAT_VERSION_256 || words[1] != KIND_256_SINGLE_KEY {
+        return Err(AddressError::BadEncoding);
+    }
+    let hash = convert_bits(&words[2..], 5, 8, false).ok_or(AddressError::BadEncoding)?;
+    <[u8; 32]>::try_from(hash.as_slice()).map(|h| (network, h)).map_err(|_| AddressError::BadEncoding)
+}
+
 /// Decode a v2 address whose HRP `family` accepts (see [`is_v2_candidate`]).
 pub(super) fn decode_address(s: &str, family: AddressFamily) -> Result<(Network, u8, Vec<u8>), AddressError> {
     let (decoded_hrp, words) = decode(s)?;
@@ -307,11 +371,84 @@ mod tests {
         }
     }
 
+    fn words256(version: u8, kind: u8, hash_len: usize) -> Vec<u8> {
+        let mut words = vec![version, kind];
+        words.extend(convert_bits(&vec![0xA5; hash_len], 8, 5, true).unwrap());
+        words
+    }
+
+    #[test]
+    fn version_3_is_the_256_bit_single_key_form_of_obenblock_only() {
+        for (network, head, len) in [(Network::Mainnet, "obb1rq", 64), (Network::Testnet, "tobb1rq", 65)] {
+            let s = encode_address256(network, &[0xA5; 32]);
+            assert!(s.starts_with(head), "{s}");
+            assert_eq!(s.len(), len);
+            assert!(is_v3_candidate(&s, AddressFamily::ObenBlock));
+            assert!(is_v3_candidate(&s.to_ascii_uppercase(), AddressFamily::ObenBlock));
+            assert!(!is_v2_candidate(&s, AddressFamily::ObenBlock));
+            assert_eq!(decode_address256(&s, AddressFamily::ObenBlock), Ok((network, [0xA5; 32])));
+            assert_eq!(decode_address256(&s.to_ascii_uppercase(), AddressFamily::ObenBlock), Ok((network, [0xA5; 32])));
+            // GnB: not a candidate, and refused even when asked directly.
+            assert!(!is_v3_candidate(&s, AddressFamily::Gnb));
+            assert_eq!(decode_address256(&s, AddressFamily::Gnb), Err(AddressError::BadPrefix));
+            // The version-2 decoder does not read a version-3 string.
+            assert_eq!(decode_address(&s, AddressFamily::ObenBlock), Err(AddressError::BadEncoding));
+        }
+        // A version-2 string is not a version-3 candidate.
+        let v2 = encode_address(AddressFamily::ObenBlock, Network::Mainnet, 1, &[0xA5; 32]);
+        assert!(!is_v3_candidate(&v2, AddressFamily::ObenBlock));
+        assert_eq!(decode_address256(&v2, AddressFamily::ObenBlock), Err(AddressError::BadEncoding));
+    }
+
+    #[test]
+    fn version_3_rejects_every_other_version_kind_length_and_hrp() {
+        let ob = AddressFamily::ObenBlock;
+        assert!(decode_address256(&encode("obb", &words256(3, 0, 32)), ob).is_ok());
+        // Wrong length for the version: the 20-byte legacy hash, and one off.
+        for len in [0usize, 19, 20, 21, 31, 33, 40] {
+            assert_eq!(decode_address256(&encode("obb", &words256(3, 0, len)), ob), Err(AddressError::BadEncoding), "{len}");
+        }
+        // The policy kind and unknown kinds do not exist under version 3.
+        for kind in [1u8, 2, 3, 31] {
+            assert_eq!(decode_address256(&encode("obb", &words256(3, kind, 32)), ob), Err(AddressError::BadEncoding), "{kind}");
+        }
+        // Other version words with the same payload.
+        for version in [0u8, 1, 2, 4, 31] {
+            assert_eq!(decode_address256(&encode("obb", &words256(version, 0, 32)), ob), Err(AddressError::BadEncoding), "{version}");
+        }
+        // Version 2 does not take a 32-byte single-key payload either.
+        assert_eq!(decode_address(&encode("obb", &words256(2, 0, 32)), ob), Err(AddressError::BadEncoding));
+        // GnB HRPs carry no version 3, in either family.
+        for hrp in ["gnb", "tgnb", "other"] {
+            let s = encode(hrp, &words256(3, 0, 32));
+            assert_eq!(decode_address256(&s, ob), Err(AddressError::BadPrefix), "{hrp}");
+            assert!(!is_v3_candidate(&s, ob));
+            assert!(decode_address(&s, AddressFamily::Gnb).is_err());
+        }
+        // Too short, strict padding, mixed case, HRP bound by the checksum.
+        for short in [vec![], vec![3], vec![3, 0]] {
+            assert_eq!(decode_address256(&encode("obb", &short), ob), Err(AddressError::BadEncoding));
+        }
+        let mut nonzero = words256(3, 0, 32);
+        *nonzero.last_mut().unwrap() |= 1;
+        assert_eq!(decode_address256(&encode("obb", &nonzero), ob), Err(AddressError::BadEncoding));
+        let mut extra = words256(3, 0, 32);
+        extra.push(0);
+        assert_eq!(decode_address256(&encode("obb", &extra), ob), Err(AddressError::BadEncoding));
+        let valid = encode_address256(Network::Mainnet, &[7; 32]);
+        assert_eq!(decode_address256(&valid.replacen("obb", "Obb", 1), ob), Err(AddressError::BadEncoding));
+        assert_eq!(decode_address256(&valid.replacen("obb", "tobb", 1), ob), Err(AddressError::BadChecksum));
+    }
+
     #[test]
     fn candidate_check_never_slices_inside_a_character() {
         for s in ["ob\u{e9}1zqqqqqq", "obb\u{e9}zqqqq", "\u{e9}", "tob\u{1F600}", "gn\u{e9}1z", ""] {
             assert!(!is_v2_candidate(s, AddressFamily::ObenBlock), "{s:?}");
             assert!(!is_v2_candidate(s, AddressFamily::Gnb), "{s:?}");
+            assert!(!is_v3_candidate(s, AddressFamily::ObenBlock), "{s:?}");
+        }
+        for s in ["ob\u{e9}1rqqqqqq", "obb\u{e9}rqqqq", "tob\u{1F600}1r", "obb1", "tobb1"] {
+            assert!(!is_v3_candidate(s, AddressFamily::ObenBlock), "{s:?}");
         }
     }
 }

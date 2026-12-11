@@ -53,6 +53,7 @@
 
 use sha3::{Digest, Sha3_256};
 
+use super::key_hash256::{self, OutputRules};
 use super::{activation, policy, ChainId, Transaction, TxOutput};
 use crate::crypto;
 
@@ -443,12 +444,50 @@ pub fn check_input_witnesses_under<'a>(
     version: SighashVersion,
     rules: crypto::SuiteRules,
 ) -> Result<Vec<Witness<'a>>, String> {
+    check_input_witnesses_with(tx, prevouts, version, rules, OutputRules::LEGACY)
+}
+
+/// [`check_input_witnesses_under`] under `outputs` too
+/// ([`OutputRules::at`] of the block's height): where the 256-bit single-key
+/// form exists, an input spending such a script (`0x04 ‖ hash32`,
+/// [`key_hash256`]) carries the canonical single-key witness and its public
+/// key must be the enveloped encoding whose SHA3-256 is the whole committed
+/// hash ([`key_hash256::witness_key_matches`]). The form is spent only under
+/// sighash v3. Every other script is checked exactly as before, and under
+/// [`OutputRules::LEGACY`] this is [`check_input_witnesses_under`]: a script
+/// of the form is then no key hash (`pubkey mismatch`), as it always was.
+pub fn check_input_witnesses_with<'a>(
+    tx: &'a Transaction,
+    prevouts: &[TxOutput],
+    version: SighashVersion,
+    rules: crypto::SuiteRules,
+    outputs: OutputRules,
+) -> Result<Vec<Witness<'a>>, String> {
     let rules = effective_rules(version, rules);
     if prevouts.len() != tx.inputs.len() {
         return Err(format!("{} prevouts for {} inputs", prevouts.len(), tx.inputs.len()));
     }
     let mut out = Vec::with_capacity(tx.inputs.len());
     for (i, (inp, prev)) in tx.inputs.iter().zip(prevouts).enumerate() {
+        // Spend of a 256-bit single-key output (from its activation height).
+        if outputs.key_hash256() && key_hash256::is_script(&prev.script_pubkey) {
+            let (sig, pk) = match version {
+                // Unreachable through `OutputRules::at`, which requires the
+                // activation of sighash v3; refused for any other caller.
+                SighashVersion::V2 => {
+                    return Err(format!(
+                        "pubkey mismatch at input {i} (a 256-bit key-hash output is spent only under sighash v3)"
+                    ))
+                }
+                SighashVersion::V3 => canonical_witness_under(&inp.script_sig, rules)
+                    .map_err(|e| format!("input {i}: {e}"))?,
+            };
+            if !key_hash256::witness_key_matches(pk, &prev.script_pubkey) {
+                return Err(format!("pubkey mismatch at input {}", i));
+            }
+            out.push((sig, pk));
+            continue;
+        }
         // Spend of a policy output (`core::policy`, multisig and timelocks):
         // the revealed policy must hash to the output. Its signatures are
         // checked by `verify_input_signatures`; the witness slot carries the
@@ -601,9 +640,26 @@ pub fn verify_tx_scripts_at(
     activation_height: u64,
     hardening2_activation_height: u64,
 ) -> Result<SighashVersion, String> {
+    verify_tx_scripts_with(tx, prevouts, chain_id, height, activation_height, hardening2_activation_height, activation::NEVER)
+}
+
+/// [`verify_tx_scripts_at`] with the activation height of the 256-bit
+/// single-key output form too (`core::address256_activation`): from it (and
+/// from `activation_height`, [`OutputRules::at`]) an input may spend a
+/// `0x04 ‖ hash32` script. `NEVER` gives exactly [`verify_tx_scripts_at`].
+pub fn verify_tx_scripts_with(
+    tx: &Transaction,
+    prevouts: &[TxOutput],
+    chain_id: ChainId,
+    height: u64,
+    activation_height: u64,
+    hardening2_activation_height: u64,
+    address256_activation_height: u64,
+) -> Result<SighashVersion, String> {
     let version = check_tx_version(tx.version, height, activation_height)?;
     let rules = suite_rules_at(height, activation_height, hardening2_activation_height);
-    let witnesses = check_input_witnesses_under(tx, prevouts, version, rules)?;
+    let outputs = OutputRules::at(height, address256_activation_height, activation_height);
+    let witnesses = check_input_witnesses_with(tx, prevouts, version, rules, outputs)?;
     verify_input_signatures_under(tx, prevouts, &witnesses, version, chain_id, rules)?;
     Ok(version)
 }
