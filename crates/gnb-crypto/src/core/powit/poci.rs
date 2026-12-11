@@ -703,6 +703,14 @@ pub trait VoteScheme {
     type Sig: Clone + PartialEq + Eq + std::fmt::Debug;
     /// `sig` is `key`'s signature of `msg` with the leaf of `kes_epoch`.
     fn verify(key: &KesPublic, kes_epoch: u64, msg: &[u8; 32], sig: &Self::Sig) -> bool;
+    /// `sig` is `key`'s signature of the vote message `msg` for a target at
+    /// `target_height`: [`Self::verify`] with the leaf of the target's
+    /// epoch. A scheme whose keys sign with a leaf that depends on more
+    /// than the epoch overrides this ([`Kes`]: the witness key version 2,
+    /// `core::kes_hash`, and its activation gate).
+    fn verify_vote(params: &PociParams, key: &KesPublic, target_height: u64, msg: &[u8; 32], sig: &Self::Sig) -> bool {
+        Self::verify(key, params.epoch_of(target_height), msg, sig)
+    }
     /// The signature's encoding inside a certificate.
     fn write_sig(sig: &Self::Sig, out: &mut Vec<u8>);
     fn read_sig(r: &mut Reader<'_>) -> Result<Self::Sig, DecodeError>;
@@ -715,8 +723,20 @@ pub struct Kes;
 impl VoteScheme for Kes {
     type Sig = KesSignature;
 
+    /// A version 1 key's signature with the leaf of `kes_epoch`. Votes are
+    /// verified through [`Self::verify_vote`], which also knows version 2
+    /// keys; a version 2 key is invalid here (its depth byte is out of the
+    /// version 1 range).
     fn verify(key: &KesPublic, kes_epoch: u64, msg: &[u8; 32], sig: &KesSignature) -> bool {
         kes::verify(key, kes_epoch, msg, sig)
+    }
+
+    /// Either key version, under the chain's gates
+    /// (`kes_hash::verify_vote`). For a version 1 key with the legacy
+    /// sunset at its default this is exactly [`Self::verify`] with the leaf
+    /// of the target's epoch.
+    fn verify_vote(params: &PociParams, key: &KesPublic, target_height: u64, msg: &[u8; 32], sig: &KesSignature) -> bool {
+        crate::core::kes_hash::verify_vote(params, key, target_height, msg, sig)
     }
 
     fn write_sig(sig: &KesSignature, out: &mut Vec<u8>) {
@@ -792,7 +812,7 @@ impl<S: VoteScheme> PociVote<S> {
     /// Link shape and the signature of the target epoch's leaf over msg_v3.
     pub fn verify(&self, params: &PociParams) -> bool {
         self.target.height > self.source.height
-            && S::verify(&self.witness, params.epoch_of(self.target.height), &self.message(params.chain_id), &self.sig)
+            && S::verify_vote(params, &self.witness, self.target.height, &self.message(params.chain_id), &self.sig)
     }
 }
 
@@ -1652,10 +1672,9 @@ impl<S: VoteScheme> Certificate<S> {
     }
 
     fn check_signatures(&self, params: &PociParams) -> Result<(), CertReject> {
-        let kes_epoch = params.epoch_of(self.target.height);
         for (k, sig) in &self.votes {
             let msg = attestation_message_v3(self.chain_id, &self.config_id, k, &self.source, &self.target);
-            if !S::verify(k, kes_epoch, &msg, sig) {
+            if !S::verify_vote(params, k, self.target.height, &msg, sig) {
                 return Err(CertReject::Signature);
             }
         }

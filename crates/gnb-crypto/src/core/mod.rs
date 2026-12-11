@@ -13,12 +13,15 @@ pub mod policy;      // m-of-n multisig + absolute/relative timelocks
 pub mod vesting;     // locked team and founder allocations (genesis ledger)
 pub mod witness_share; // reward for proven witness custody (from powit_height)
 pub mod kes;           // forward-secure (key-evolving) hybrid signatures for witnesses
+pub mod hashsig;       // WOTS+ and XMSS exactly as FIPS 205 sections 5 and 6 (SHAKE256, n = 32)
+pub mod kes_hash;      // witness key version 2: Falcon-1024 AND hash-based one-time signatures
 pub mod powit;         // Proof of Witnesses: witness-set finality (from powit_height)
 pub mod liveness;      // stall relief, faster leak, witness exits (ObenBlock, DESIGN-obenblock.md 5)
 
 /// Bloch Genesis-3 carryover: verified, converted opening ledger.
 pub mod carryover;
 pub mod activation;
+pub mod activation_kes_hash; // gate of the witness key version 2 (DESIGN-powit-kes-hash.md)
 
 /// Sighash v2/v3, the transaction-version activation rule and the shared
 /// input-script (witness + signature) rules (audit CRY-1/2/3, MEM-5).
