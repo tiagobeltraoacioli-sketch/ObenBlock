@@ -114,6 +114,29 @@ fn a_version_1_key_and_a_version_2_key_never_share_an_id_by_construction() {
     assert_ne!(v1.witness_id(), v2.witness_id());
 }
 
+/// A real key from a fixed seed, pinned (the reference has no lattice code,
+/// so its vectors cannot pin a whole key): any change of a tag, of the key
+/// byte, of the commitment, of the seed chain or of the seeded hybrid key
+/// generation moves the root and the id.
+#[test]
+fn a_key_from_a_fixed_seed_is_pinned() {
+    let s = KesHashSigner::generate(REG, 2, [0x5A; 32], |_| {}).unwrap();
+    let public = s.public();
+    assert_eq!(public.depth, 0xA2);
+    // The first epoch's hybrid public key is a version 1 leaf's key for the
+    // leaf seed (the same generator call), and its hash is the first leaf.
+    let leaf_pk = leaf_public(&[0x5A; 32]).unwrap();
+    assert_eq!(leaf_pk, crypto::generate_keypair_from_seed_secret(&leaf_keygen_seed(&[0x5A; 32])[..]).unwrap().0);
+    assert_eq!(leaf_hash(&leaf_pk), s.leaves()[0]);
+    assert_eq!((hex::encode(public.root).as_str(), hex::encode(public.witness_id()).as_str(),
+                hex::encode(Sha3_256::digest(&leaf_pk)).as_str()),
+               (PINNED_ROOT, PINNED_ID, PINNED_LEAF_PK_SHA3));
+}
+
+const PINNED_ROOT: &str = "to-pin";
+const PINNED_ID: &str = "to-pin";
+const PINNED_LEAF_PK_SHA3: &str = "to-pin";
+
 // ── Duties and leaves ────────────────────────────────────────────────────────
 
 #[test]
