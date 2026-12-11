@@ -72,6 +72,12 @@ jobs:
         run: |
           python3 reference/address_v2_test.py -v
           python3 reference/address_v2_vectors.py --check
+      # docs/DESIGN-address-256.md, docs/ADDRESS-V2.md "Format version 3": the
+      # 256-bit single-key script and its address (format version 3).
+      - name: 256-bit address reference and reproducible vectors
+        run: |
+          python3 reference/obb_address256_test.py -v
+          python3 reference/obb_address256_vectors.py --check
       - name: Public descriptor reference and reproducible vectors
         run: |
           python3 reference/descriptor_test.py -v

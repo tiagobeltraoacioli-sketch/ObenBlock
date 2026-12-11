@@ -95,6 +95,19 @@ def check_activation_source(chk: Checker, cid: str, network: str, act: int, sour
     chk.eq(cid, "activation_source", "schedule" if act == schedule else "explicit", source)
 
 
+def address256_of(chk: Checker, case: dict) -> int:
+    """`address256_activation_height`: the height the 256-bit single-key
+    output form (docs/DESIGN-address-256.md) is active from in this case;
+    absent means never, the default of every network. When present it is a
+    decimal string below 2^64 - 1 (a recorded "never" would be the absent
+    field written another way)."""
+    if "address256_activation_height" not in case:
+        return gv.NEVER
+    h = int(case["address256_activation_height"])
+    chk.eq(case["id"], "address256_activation_height is a height", True, 0 <= h < gv.NEVER)
+    return h
+
+
 def check_constants(chk: Checker, c: dict) -> None:
     chk.eq("constants", "mainnet chain id", sh.CHAIN_MAINNET, c["chain_id_mainnet"])
     chk.eq("constants", "testnet chain id", sh.CHAIN_TESTNET, c["chain_id_testnet"])
@@ -136,6 +149,7 @@ def check_tx_vectors(chk: Checker) -> int:
         height, act = int(case["height"]), int(case["activation_height"])
         chk.eq(cid, "regime", "post-activation" if height >= act else "pre-activation", case["regime"])
         check_activation_source(chk, cid, case["network"], act, case["activation_source"])
+        a256 = address256_of(chk, case)
         chain = CHAINS[case["network"]]
         expected = case["expected"]["error_class"] or "valid"
         chk.eq(cid, "verdict/class", case["expected"]["verdict"] == "valid", expected == "valid")
@@ -178,7 +192,7 @@ def check_tx_vectors(chk: Checker) -> int:
 
         def consensus(out):
             gv.tx_context_free(block, act)
-            gv.connect_block(block, view, act, out)
+            gv.connect_block(block, view, act, out, a256)
 
         got, out = verdict_of(consensus)
         judge(chk, cid, "consensus", expected, got)
@@ -191,7 +205,7 @@ def check_tx_vectors(chk: Checker) -> int:
 
         # Mempool admission: accepted, or refused with exactly the recorded
         # class (a consensus-invalid case is always refused).
-        adm, _ = verdict_of(lambda out: gv.admission(tx, view, height, act, out))
+        adm, _ = verdict_of(lambda out: gv.admission(tx, view, height, act, out, a256))
         if expected != "valid":
             chk.eq(cid, "policy", "reject", policy)
         judge(chk, cid, "policy class", policy_class or "valid", adm)
@@ -213,6 +227,7 @@ def check_block_vectors(chk: Checker) -> int:
         height, act = int(case["height"]), int(case["activation_height"])
         chk.eq(cid, "regime", "post-activation" if height >= act else "pre-activation", case["regime"])
         check_activation_source(chk, cid, case["network"], act, case["activation_source"])
+        a256 = address256_of(chk, case)
         expected = case["expected"]["error_class"] or "valid"
         raw = block_bytes(case)
         try:
@@ -237,7 +252,7 @@ def check_block_vectors(chk: Checker) -> int:
         chk.eq(cid, "legacy size", d["wire_size"], gv.legacy_block_size(b))
 
         view = view_of(case["prevouts"])
-        got, _ = verdict_of(lambda out: gv.validate_block(b, view, act, case["scope"], case["pow"], out))
+        got, _ = verdict_of(lambda out: gv.validate_block(b, view, act, case["scope"], case["pow"], out, a256))
         judge(chk, cid, "block", expected, got)
     return len(doc["cases"])
 

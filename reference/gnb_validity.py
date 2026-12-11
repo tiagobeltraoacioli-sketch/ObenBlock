@@ -65,6 +65,13 @@ WC_TAG = b"|wc:"
 # Output kinds (core::policy::output_kind): a 20-byte key hash or a 33-byte
 # spend policy (tag byte 0x02 + 32-byte hash).
 POLICY_SPK_TAG = 0x02
+# The 256-bit single-key output (core::key_hash256, docs/DESIGN-address-256.md):
+# tag byte 0x04 + SHA3-256 of the enveloped public key (33 bytes). An output
+# kind only from its own activation height and the hardening activation; that
+# height is NEVER on every network that has not scheduled it, and a case
+# states it in `address256_activation_height` (absent: never).
+KEY_HASH256_SPK_TAG = 0x04
+NEVER = (1 << 64) - 1
 MAX_TX_INPUTS = 100_000
 MAX_TX_OUTPUTS = 100_000
 MAX_BLOCK_TXS = 1_000_000
@@ -112,8 +119,19 @@ def miner_subsidy(height: int) -> int:
     return s - s * WITNESS_POOL_BPS // 10_000
 
 
-def is_output_kind(spk: bytes) -> bool:
-    return len(spk) == 20 or (len(spk) == 33 and spk[0] == POLICY_SPK_TAG)
+def is_key_hash256_script(spk: bytes) -> bool:
+    return len(spk) == 33 and spk[0] == KEY_HASH256_SPK_TAG
+
+
+def key_hash256_active(height: int, activation: int, a256: int) -> bool:
+    """`OutputRules::at`: from the form's own height AND the hardening
+    activation (the form is spent only under sighash v3)."""
+    return height >= a256 and height >= activation
+
+
+def is_output_kind(spk: bytes, key_hash256: bool = False) -> bool:
+    return (len(spk) == 20 or (len(spk) == 33 and spk[0] == POLICY_SPK_TAG)
+            or (key_hash256 and is_key_hash256_script(spk)))
 
 
 def min_fee(wire_size: int) -> int:
@@ -406,6 +424,13 @@ def pubkey_hash(pk: bytes) -> bytes:
     return hashlib.sha3_256(pk).digest()[:20]
 
 
+def key_hash256_witness_key_matches(pk: bytes, spk: bytes) -> bool:
+    """`key_hash256::witness_key_matches`: the witness key is an enveloped
+    public key (a raw carry-over key never spends the form) and the script
+    is the tag followed by all 32 bytes of its SHA3-256."""
+    return envelope(pk) is not None and spk == bytes([KEY_HASH256_SPK_TAG]) + hashlib.sha3_256(pk).digest()
+
+
 def signature_suite(ss: bytes) -> int:
     """The suite id sighash v3 commits for an input: the signature
     envelope's, or 0x0001 when there is none."""
@@ -463,10 +488,12 @@ def tx_money_range(tx: mk.Tx) -> int:
     return total
 
 
-def check_input_scripts(tx: mk.Tx, prevouts: list, height: int, activation: int, out: Outcome) -> None:
+def check_input_scripts(tx: mk.Tx, prevouts: list, height: int, activation: int, out: Outcome,
+                        a256: int = NEVER) -> None:
     """Version rule, witnesses, public-key hashes (the signatures themselves
     are recorded in `out`, not verified)."""
     rule = sh.version_rule(tx.version, height, activation)
+    form256 = key_hash256_active(height, activation, a256)
     if rule == "invalid":
         raise Invalid("bad-version")
     for i, (inp, prev) in enumerate(zip(tx.inputs, prevouts)):
@@ -481,7 +508,11 @@ def check_input_scripts(tx: mk.Tx, prevouts: list, height: int, activation: int,
             w = parse_witness_exact(inp.script_sig)
             if w is None or not is_canonical_signature(w[0]):
                 raise Invalid("witness-non-canonical")
-        if pubkey_hash(w[1]) != prev.script_pubkey:
+        if form256 and is_key_hash256_script(prev.script_pubkey):
+            # The 256-bit form: the full hash of the enveloped witness key.
+            if not key_hash256_witness_key_matches(w[1], prev.script_pubkey):
+                raise Invalid("pubkey-mismatch")
+        elif pubkey_hash(w[1]) != prev.script_pubkey:
             raise Invalid("pubkey-mismatch")
     for i in range(len(tx.inputs)):
         out.signatures.append((tx, i, rule, prevouts))
@@ -509,18 +540,19 @@ def check_maturity(tx: mk.Tx, view: View, height: int, activation: int) -> None:
             raise Invalid("immature-coinbase")
 
 
-def chain_rules(tx: mk.Tx, height: int) -> None:
+def chain_rules(tx: mk.Tx, height: int, key_hash256: bool = False) -> None:
     """This chain's context-free transaction rules (node/src/blockval.rs
     `check_tx_context_free`): finality (locktime is a block height), the two
-    output kinds. The txid commits to both."""
+    output kinds, and the 256-bit single-key form where `key_hash256` (it is
+    active at this height). The txid commits to all of them."""
     if tx.locktime > height:
         raise Invalid("non-final")
-    if any(not is_output_kind(o.script_pubkey) for o in tx.outputs):
+    if any(not is_output_kind(o.script_pubkey, key_hash256) for o in tx.outputs):
         raise Invalid("bad-output-script")
 
 
 def connect_tx_committed(tx: mk.Tx, view: View, earlier: dict, spent_in_block: set, height: int,
-                         activation: int, same_block_coinbase) -> tuple:
+                         activation: int, same_block_coinbase, a256: int = NEVER) -> tuple:
     """`check_tx_in_view_committed`: the checks of one non-coinbase
     transaction of a block at `height` that depend only on data the block id
     commits to; returns (fee, prevouts)."""
@@ -531,7 +563,7 @@ def connect_tx_committed(tx: mk.Tx, view: View, earlier: dict, spent_in_block: s
     # finality (locktime is a block height), the two output kinds.
     if all((earlier.get((i.prev_txid, i.prev_index)) or view.utxos.get((i.prev_txid, i.prev_index))) is not None
            for i in tx.inputs):
-        chain_rules(tx, height)
+        chain_rules(tx, height, key_hash256_active(height, activation, a256))
     local = set()
     prevouts = []
     total_in = 0
@@ -558,31 +590,32 @@ def connect_tx_committed(tx: mk.Tx, view: View, earlier: dict, spent_in_block: s
         raise Invalid("min-fee")
     # No witness spends a script of neither output kind (no public key
     # hashes to a script that is not 20 bytes; a policy witness spends only a
-    # 33-byte policy script).
-    if any(not is_output_kind(p.script_pubkey) for p in prevouts):
+    # 33-byte policy script). The 256-bit form is a third kind where active.
+    form256 = key_hash256_active(height, activation, a256)
+    if any(not is_output_kind(p.script_pubkey, form256) for p in prevouts):
         raise Invalid("pubkey-mismatch")
     return fee, prevouts
 
 
 def connect_tx_witness(tx: mk.Tx, prevouts: list, fee: int, height: int, activation: int,
-                       out: Outcome) -> None:
+                       out: Outcome, a256: int = NEVER) -> None:
     """`check_tx_witnesses`: the scripts and the size-based minimum fee."""
-    check_input_scripts(tx, prevouts, height, activation, out)
+    check_input_scripts(tx, prevouts, height, activation, out, a256)
     if fee < min_fee(len(tx.wire(True))):
         raise Invalid("min-fee")
 
 
 def connect_tx(tx: mk.Tx, view: View, earlier: dict, spent_in_block: set, height: int, activation: int,
-               same_block_coinbase, out: Outcome) -> int:
+               same_block_coinbase, out: Outcome, a256: int = NEVER) -> int:
     """`validate_tx_in_view`: one non-coinbase transaction in full; returns
     the fee."""
     fee, prevouts = connect_tx_committed(tx, view, earlier, spent_in_block, height, activation,
-                                         same_block_coinbase)
-    connect_tx_witness(tx, prevouts, fee, height, activation, out)
+                                         same_block_coinbase, a256)
+    connect_tx_witness(tx, prevouts, fee, height, activation, out, a256)
     return fee
 
 
-def connect_block(b: Block, view: View, activation: int, out: Outcome) -> None:
+def connect_block(b: Block, view: View, activation: int, out: Outcome, a256: int = NEVER) -> None:
     """`validate_block_in_view_at`: BIP30 and the same-block coinbase rule
     at every height; pass 1, the id-committed checks of every transaction,
     then the coinbase value; pass 2, the witness checks of every transaction
@@ -594,12 +627,12 @@ def connect_block(b: Block, view: View, activation: int, out: Outcome) -> None:
         if any((txid, j) in view.utxos for j in range(len(tx.outputs))):
             raise Invalid("bip30")
     # The coinbase's own finality and output kinds.
-    chain_rules(b.txs[0], b.height)
+    chain_rules(b.txs[0], b.height, key_hash256_active(b.height, activation, a256))
     same_cb = b.txs[0].txid() if b.txs else None
     earlier, spent, fees, checked = {}, set(), 0, []
     for i, tx in enumerate(b.txs):
         if i > 0:
-            fee, prevouts = connect_tx_committed(tx, view, earlier, spent, b.height, activation, same_cb)
+            fee, prevouts = connect_tx_committed(tx, view, earlier, spent, b.height, activation, same_cb, a256)
             fees = money_add(fees, fee)
             checked.append((tx, prevouts, fee))
         if i == 0:
@@ -614,7 +647,7 @@ def connect_block(b: Block, view: View, activation: int, out: Outcome) -> None:
     if allowed >= 1 << 64 or cb.outputs[0].value > allowed:
         raise Invalid("coinbase-value")
     for tx, prevouts, fee in checked:
-        connect_tx_witness(tx, prevouts, fee, b.height, activation, out)
+        connect_tx_witness(tx, prevouts, fee, b.height, activation, out, a256)
 
 
 # ── Block rules ─────────────────────────────────────────────────────────────
@@ -695,7 +728,8 @@ def check_context_free(b: Block) -> None:
         tx_money_range(t)
 
 
-def validate_block(b: Block, view: View, activation: int, scope: str, pow_mode: str, out: Outcome) -> None:
+def validate_block(b: Block, view: View, activation: int, scope: str, pow_mode: str, out: Outcome,
+                   a256: int = NEVER) -> None:
     if scope == "full":
         check_structure(b, activation)
         if pow_mode in ("limit", "full"):
@@ -703,7 +737,7 @@ def validate_block(b: Block, view: View, activation: int, scope: str, pow_mode: 
         if pow_mode == "full":
             check_pow_proof(b)
         check_context_free(b)
-    connect_block(b, view, activation, out)
+    connect_block(b, view, activation, out, a256)
 
 
 def tx_context_free(b: Block, activation: int) -> None:
@@ -720,7 +754,7 @@ def tx_context_free(b: Block, activation: int) -> None:
 
 # ── Mempool admission (relay policy) ────────────────────────────────────────
 
-def admission(tx: mk.Tx, view: View, height: int, activation: int, out: Outcome) -> None:
+def admission(tx: mk.Tx, view: View, height: int, activation: int, out: Outcome, a256: int = NEVER) -> None:
     """`admission::check_transaction` with relay policy (signatures on), for
     the next block at `height`: raises Invalid(class) on refusal."""
     if tx.is_coinbase():
@@ -775,7 +809,22 @@ def admission(tx: mk.Tx, view: View, height: int, activation: int, out: Outcome)
         total_in = money_add(total_in, coin.value)
         prevouts.append(coin)
     check_maturity(tx, view, height, activation)
-    chain_rules(tx, height)
+    form256 = key_hash256_active(height, activation, a256)
+    try:
+        chain_rules(tx, height, form256)
+    except Invalid as e:
+        # `admission::classify_chain_rule_failure`: on a network that has
+        # scheduled the 256-bit form, a transaction whose only failure is a
+        # 256-bit output for a block below the form's height is refused as
+        # relay policy (it becomes valid at that height); anything else, and
+        # everything where the form is not scheduled, is the consensus class.
+        if a256 != NEVER and not form256 and any(is_key_hash256_script(o.script_pubkey) for o in tx.outputs):
+            try:
+                chain_rules(tx, height, True)
+            except Invalid:
+                raise e
+            raise Invalid("non-standard-output-form")
+        raise
     total_out = tx_money_range(tx)
     if total_in < total_out:
         raise Invalid("inputs-below-outputs")
@@ -784,4 +833,4 @@ def admission(tx: mk.Tx, view: View, height: int, activation: int, out: Outcome)
         raise Invalid("min-fee")
     if fee < len(tx_bincode(tx)) * MIN_RELAY_FEE_RATE:
         raise Invalid("low-relay-fee")
-    check_input_scripts(tx, prevouts, height, activation, out)
+    check_input_scripts(tx, prevouts, height, activation, out, a256)
