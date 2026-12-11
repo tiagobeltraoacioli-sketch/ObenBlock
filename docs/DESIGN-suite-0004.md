@@ -343,8 +343,10 @@ below were fixed here, and are listed so a reviewer can check each one:
   script hash.
 - **Constrained signing devices** (hardware wallets, secure elements) were
   not evaluated: time, stack and RAM of the SHAKE-256s signer.
-- **No fuzzing campaign.** The two witness fuzz targets gained the
-  suite-0x0004 invariants; they were @@M_FUZZ_STATUS@@.
+- **No fuzzing campaign.** The two witness fuzz targets
+  (`policy_witness_decode`, `script_sig_verify`) gained the suite-0x0004
+  invariants; they were type-checked on the stable toolchain (`cargo check`
+  of `node/fuzz`), not built with libFuzzer and not run.
 - **No lattice-emergency procedure.** If lattices fall, coins under suite
   0x0001 keys are forgeable; moving them to suite 0x0003 or 0x0004 in time
   is up to their owners. A freeze or forced migration is out of this
