@@ -1222,6 +1222,10 @@ pub struct NetworkNode {
     /// GetTips / GetHeaders empty (`serve::serve_sync_request`). 0 (no
     /// minimum) unless [`Self::with_minimum_chain_work`] sets it.
     min_chain_work: u128,
+    /// The post-quantum handshake versions this node offers and accepts;
+    /// `None`: the chain's default
+    /// (`chain_separation::ChainProtocols::handshake_versions`).
+    handshake_versions: Option<crate::transport::upgrade::HandshakeVersions>,
 }
 
 impl NetworkNode {
@@ -1246,7 +1250,19 @@ impl NetworkNode {
             feeler_interval: connmgr::FEELER_INTERVAL,
             block_relay_poll_interval: connmgr::BLOCK_RELAY_POLL_INTERVAL,
             min_chain_work: 0,
+            handshake_versions: None,
         })
+    }
+
+    /// Offer and accept `versions` of the post-quantum handshake instead of
+    /// the chain's default (`--p2p-min-handshake-version`,
+    /// `--p2p-max-handshake-version`; docs/P2P.md, "Handshake versions").
+    /// The lowest is the minimum accepted version: with
+    /// `HandshakeVersions::V3_ONLY` a peer that only has version 2 cannot
+    /// connect. Not a consensus rule.
+    pub fn with_handshake_versions(mut self, versions: crate::transport::upgrade::HandshakeVersions) -> Self {
+        self.handshake_versions = Some(versions);
+        self
     }
 
     /// Speak `chain`'s protocol identifiers instead of the node chain id's
@@ -1487,19 +1503,33 @@ impl NetworkNode {
         let (pq_ws, pins_ws) = (self.pq_identity.clone(), self.pq_pins.clone());
         // DESIGN-obenblock §2: the transport id names the chain.
         let transport_id = protos.transport;
+        // Handshake versions: the chain's default unless the operator chose
+        // (`with_handshake_versions`). Version 3 has its own id per chain.
+        let transport_v3_id = protos.transport_v3;
+        let handshake_versions = self.handshake_versions.unwrap_or(protos.handshake_versions);
+        info!(
+            "P2P handshake versions offered: {:?} (minimum accepted: {}; version 3 = {})",
+            handshake_versions.offered(),
+            handshake_versions.min(),
+            crate::transport::handshake_v3::SUITE
+        );
         let mut swarm = SwarmBuilder::with_existing_identity(self.local_key.clone())
             .with_tokio()
             .with_tcp(
                 tcp::Config::default(),
                 move |keys: &identity::Keypair| -> Result<PqConfig, std::convert::Infallible> {
-                    Ok(PqConfig::new(keys, pq_tcp, pins_tcp).with_protocol_id(transport_id))
+                    Ok(PqConfig::new(keys, pq_tcp, pins_tcp)
+                        .with_protocol_id(transport_id)
+                        .with_handshake_versions(transport_v3_id, handshake_versions))
                 },
                 yamux_config,
             )
             .map_err(|e| NetworkError::StartFailed(e.to_string()))?
             .with_websocket(
                 move |keys: &identity::Keypair| -> Result<PqConfig, std::convert::Infallible> {
-                    Ok(PqConfig::new(keys, pq_ws, pins_ws).with_protocol_id(transport_id))
+                    Ok(PqConfig::new(keys, pq_ws, pins_ws)
+                        .with_protocol_id(transport_id)
+                        .with_handshake_versions(transport_v3_id, handshake_versions))
                 },
                 yamux_config,
             )

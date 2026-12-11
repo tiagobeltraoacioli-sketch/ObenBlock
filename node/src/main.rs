@@ -240,6 +240,18 @@ struct Cli {
     /// bootstrap / hub node so newcomers aren't rejected once the cap fills;
     /// keep it modest on a leaf node. Non-consensus — purely an operator knob.
     #[arg(long, default_value_t = 50)]                   max_peers: usize,
+    /// Lowest post-quantum handshake version accepted from a peer
+    /// (docs/P2P.md, "Handshake versions"). Default: the network's, 2 on
+    /// every network today, so nodes of earlier releases keep connecting.
+    /// 3 requires the X25519 + ML-KEM-1024 + HQC-256 handshake from every
+    /// peer: a node that only has version 2 can then not connect, in either
+    /// direction. Not a consensus rule.
+    #[arg(long = "p2p-min-handshake-version")]           p2p_min_handshake_version: Option<u8>,
+    /// Highest post-quantum handshake version offered. Default: the
+    /// network's (3). 2 turns version 3 off and the node behaves like an
+    /// earlier release: for the case in which version 3 itself has to be
+    /// withdrawn.
+    #[arg(long = "p2p-max-handshake-version")]           p2p_max_handshake_version: Option<u8>,
     /// Optional DNS seed hostname(s): the node resolves each to its A/AAAA
     /// records and dials them as peers (default port 17110; pass host:port to
     /// override). Bitcoin-style cold-start convenience — NON-privileged and
@@ -396,6 +408,37 @@ mod resolve_network_tests {
         assert!(resolve(&["--chain", "obenblock", "--testnet"]).err().unwrap().contains("no public testnet"));
         assert!(resolve(&["--regtest"]).err().unwrap().contains("no regtest"));
         assert!(resolve(&["--chain", "bloch"]).is_err());
+    }
+
+    /// `--p2p-min-handshake-version` / `--p2p-max-handshake-version`: unset
+    /// by default on every network (the network's own default then applies:
+    /// versions 3 and 2, so nodes of earlier releases keep connecting), and
+    /// what the operator sets is what the node offers or refuses to start
+    /// with.
+    #[test]
+    fn handshake_version_options_default_to_the_network_and_override_it() {
+        use transport::upgrade::HandshakeVersions as V;
+        use network::chain_separation::resolve_handshake_versions as versions;
+        let offered = |args: &[&str]| -> Result<V, String> {
+            let (cli, p) = resolve(args)?;
+            versions(p.chain_id, cli.p2p_min_handshake_version, cli.p2p_max_handshake_version)
+        };
+        for chain in [&[][..], &["--testnet"][..], &["--chain", "obenblock"][..], &["--chain", "obenblock", "--regtest"][..]] {
+            let (cli, _) = resolve(chain).unwrap();
+            assert_eq!((cli.p2p_min_handshake_version, cli.p2p_max_handshake_version), (None, None), "{chain:?}");
+            assert_eq!(offered(chain), Ok(V::V2_AND_V3), "{chain:?}: version 2 stays accepted by default");
+            let with = |extra: &[&str]| offered(&[chain, extra].concat());
+            assert_eq!(with(&["--p2p-min-handshake-version", "3"]), Ok(V::V3_ONLY), "{chain:?}");
+            assert_eq!(with(&["--p2p-max-handshake-version", "2"]), Ok(V::V2_ONLY), "{chain:?}");
+            assert_eq!(with(&["--p2p-min-handshake-version", "2", "--p2p-max-handshake-version", "3"]), Ok(V::V2_AND_V3));
+            // Impossible choices are errors (the node exits), never a guess.
+            assert!(with(&["--p2p-min-handshake-version", "3", "--p2p-max-handshake-version", "2"]).is_err(), "{chain:?}");
+            assert!(with(&["--p2p-min-handshake-version", "1"]).is_err(), "{chain:?}: version 1 does not exist");
+            assert!(with(&["--p2p-min-handshake-version", "4"]).is_err(), "{chain:?}: version 4 does not exist");
+            assert!(with(&["--p2p-max-handshake-version", "4"]).is_err(), "{chain:?}");
+            assert!(with(&["--p2p-max-handshake-version", "0"]).is_err(), "{chain:?}");
+            assert!(with(&["--p2p-min-handshake-version", "three"]).is_err(), "{chain:?}: not a number");
+        }
     }
 }
 
@@ -1118,8 +1161,20 @@ async fn main() {
     // Audit POW-9: the node speaks its own network's protocol identifiers.
     // POW-3: below the minimum chain work the node advertises no frontier or
     // headers to peers (initial block download; `serve::serve_sync_request`).
+    // Post-quantum handshake versions: the network's default unless the
+    // operator set a bound; an impossible choice stops the node here.
+    let handshake_versions = match network::chain_separation::resolve_handshake_versions(
+        core::node_chain_id(), cli.p2p_min_handshake_version, cli.p2p_max_handshake_version)
+    {
+        Ok(v) => v,
+        Err(e) => {
+            error!("--p2p-min-handshake-version / --p2p-max-handshake-version: {}", e);
+            std::process::exit(1);
+        }
+    };
     let mut node = match network::NetworkNode::new(net_cfg)
-        .map(|n| n.with_chain(core::node_chain_id()).with_minimum_chain_work(ingress::minimum_chain_work()))
+        .map(|n| n.with_chain(core::node_chain_id()).with_minimum_chain_work(ingress::minimum_chain_work())
+            .with_handshake_versions(handshake_versions))
     {
         Ok(n)  => { info!("P2P: {}", n.peer_id); n }
         Err(e) => { error!("network: {}", e); std::process::exit(1); }

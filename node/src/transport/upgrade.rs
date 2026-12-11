@@ -1,6 +1,27 @@
-//! Post-quantum libp2p security upgrade, protocol `/gnb/pq/2.0.0`.
+//! Post-quantum libp2p security upgrade: handshake version 2 (protocol
+//! `/gnb/pq/2.0.0`, this file) and the choice between it and version 3
+//! ([`super::handshake_v3`]: X25519 + ML-KEM-1024 + HQC-256, protocol
+//! `/gnb/pq/3.0.0`).
 //!
-//! # Construction
+//! # Versions and downgrade
+//!
+//! A node offers the versions of its [`HandshakeVersions`] (the chain's
+//! default, `network::chain_separation::ChainProtocols::handshake_versions`,
+//! unless the operator narrows it): by default versions 3 and 2, version 3
+//! first, so two upgraded nodes always run version 3 and an upgraded node
+//! still talks to a version 2 one. multistream-select is not authenticated:
+//! someone between two upgraded nodes could answer "not available" to
+//! version 3 and leave them on version 2. So a node that offers version 3
+//! says so INSIDE the version 2 handshake, in the last 8 bytes of its nonce
+//! ([`V3_CAPABLE_SENTINEL`]; the nonce is under both sides' signatures),
+//! and two such nodes refuse to complete version 2
+//! ([`PqUpgradeError::Downgrade`]): removing version 3 from the negotiation
+//! makes the connection fail, it does not make it fall back. A node whose
+//! minimum is 3 does not list version 2 at all. This file's version 2
+//! messages, transcript and key schedule are unchanged: a node configured
+//! for version 2 only ([`PqConfig::new`]) behaves byte for byte as before.
+//!
+//! # Construction (version 2)
 //!
 //! - **Key exchange: hybrid ML-KEM-768 (FIPS 203) + X25519.** Both shared
 //!   secrets feed the key schedule, so a session stays confidential unless
@@ -43,7 +64,6 @@
 //! a third-party audit.
 
 use std::future::Future;
-use std::iter;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -60,6 +80,7 @@ use zeroize::Zeroizing;
 
 use crate::crypto;
 use crate::crypto::SecretBytes;
+use crate::transport::handshake_v3::{self, PQ_HANDSHAKE_VERSION_3, PQ_PROTOCOL_ID_V3};
 use crate::transport::identity::{fingerprint, PeerPins, PinError, PqIdentity};
 use crate::transport::{stream::KyberStream, RxStream, TxStream, STREAM_KEY_SIZE};
 
@@ -83,6 +104,88 @@ pub const MLKEM768_CT_SIZE: usize = 1088;
 const _: () = assert!(MLKEM768_PK_SIZE == gnb_secret::pq::MLKEM768_PUBLIC_KEY_BYTES
     && MLKEM768_CT_SIZE == gnb_secret::pq::MLKEM768_CIPHERTEXT_BYTES);
 const NONCE_SIZE: usize = 32;
+
+/// What a node that also offers handshake version 3 writes into the last 8
+/// bytes of its version 2 nonce (`Init::nonce`, `Resp::nonce`), the way a
+/// TLS 1.3 server marks its random value when it negotiates an older version
+/// (RFC 8446 section 4.1.3). The other 24 bytes stay random. A node that
+/// offers version 3 and sees the mark in its peer's nonce while running
+/// version 2 knows both sides offer 3 and stops
+/// ([`PqUpgradeError::Downgrade`]). A version 2 only node writes 32 random
+/// bytes and ignores the peer's nonce, as it always did (its nonce ends in
+/// these 8 bytes by chance once in 2^64 handshakes).
+pub const V3_CAPABLE_SENTINEL: [u8; 8] = *b"GNBPQv3+";
+const SENTINEL_AT: usize = NONCE_SIZE - V3_CAPABLE_SENTINEL.len();
+
+/// Whether a version 2 nonce carries [`V3_CAPABLE_SENTINEL`].
+pub fn nonce_offers_v3(nonce: &[u8; NONCE_SIZE]) -> bool {
+    nonce[SENTINEL_AT..] == V3_CAPABLE_SENTINEL
+}
+
+/// The handshake versions a node offers and accepts: every version from
+/// `min` to `max`. The lowest is the node's MINIMUM ACCEPTED version: a
+/// peer that offers nothing at or above it gets no handshake at all (its
+/// protocol id is not listed, multistream-select fails).
+///
+/// * [`Self::V2_ONLY`]: a node from before version 3 (what [`PqConfig::new`]
+///   gives; byte for byte the old behaviour).
+/// * [`Self::V2_AND_V3`]: the default of every chain today. Version 3 with
+///   every peer that has it, version 2 with the others, and no way to push
+///   two such nodes down to version 2.
+/// * [`Self::V3_ONLY`]: version 3 required (`--p2p-min-handshake-version 3`;
+///   what a relaunched chain with no version 2 nodes to keep should set).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HandshakeVersions {
+    min: u8,
+    max: u8,
+}
+
+impl HandshakeVersions {
+    /// Lowest and highest handshake version this build implements.
+    pub const OLDEST: u8 = PQ_HANDSHAKE_VERSION;
+    pub const NEWEST: u8 = PQ_HANDSHAKE_VERSION_3;
+    pub const V2_ONLY: Self = Self { min: 2, max: 2 };
+    pub const V2_AND_V3: Self = Self { min: 2, max: 3 };
+    pub const V3_ONLY: Self = Self { min: 3, max: 3 };
+
+    /// Versions `min..=max`, or an error naming what is wrong (a version
+    /// this build does not implement, or `min` above `max`).
+    pub fn new(min: u8, max: u8) -> Result<Self, String> {
+        for v in [min, max] {
+            if !(Self::OLDEST..=Self::NEWEST).contains(&v) {
+                return Err(format!(
+                    "handshake version {v} is not implemented (this build has versions {} to {})",
+                    Self::OLDEST,
+                    Self::NEWEST
+                ));
+            }
+        }
+        if min > max {
+            return Err(format!("minimum handshake version {min} is above the maximum {max}"));
+        }
+        Ok(Self { min, max })
+    }
+
+    /// The minimum accepted version.
+    pub fn min(&self) -> u8 {
+        self.min
+    }
+
+    /// The highest offered version.
+    pub fn max(&self) -> u8 {
+        self.max
+    }
+
+    pub fn offers(&self, version: u8) -> bool {
+        (self.min..=self.max).contains(&version)
+    }
+
+    /// Every offered version, highest first: the order of the multistream
+    /// proposals and the content of version 3's `offered` field.
+    pub fn offered(&self) -> Vec<u8> {
+        (self.min..=self.max).rev().collect()
+    }
+}
 
 /// Defensive bound on one handshake message. The largest (`Resp`) carries an
 /// ML-KEM ciphertext, a PQ public key and a PQ signature: about 9.7 KB.
@@ -122,36 +225,125 @@ pub struct Finish {
 
 // ── Config ──────────────────────────────────────────────────────────────────
 
-/// Security upgrade: the node's two identities and its peer pins.
+/// Security upgrade: the node's two identities, its peer pins, and the
+/// handshake versions it offers.
 #[derive(Clone)]
 pub struct PqConfig {
     keypair: identity::Keypair,
     pq: Arc<PqIdentity>,
     pins: Arc<PeerPins>,
+    /// multistream id of handshake version 2.
     protocol_id: &'static str,
+    /// multistream id of handshake version 3.
+    protocol_id_v3: &'static str,
+    versions: HandshakeVersions,
 }
 
 impl PqConfig {
+    /// Handshake version 2 only, under [`PQ_PROTOCOL_ID`]: exactly the
+    /// upgrade of every release before version 3. The node opts into
+    /// version 3 with [`Self::with_handshake_versions`].
     pub fn new(keypair: &identity::Keypair, pq: Arc<PqIdentity>, pins: Arc<PeerPins>) -> Self {
-        Self { keypair: keypair.clone(), pq, pins, protocol_id: PQ_PROTOCOL_ID }
+        Self {
+            keypair: keypair.clone(),
+            pq,
+            pins,
+            protocol_id: PQ_PROTOCOL_ID,
+            protocol_id_v3: PQ_PROTOCOL_ID_V3,
+            versions: HandshakeVersions::V2_ONLY,
+        }
     }
 
-    /// Negotiate `protocol_id` instead of [`PQ_PROTOCOL_ID`] (the node's
-    /// chain, `network::chain_separation::ChainProtocols::transport`). Peers
+    /// Negotiate `protocol_id` instead of [`PQ_PROTOCOL_ID`] for handshake
+    /// version 2 (the node's chain,
+    /// `network::chain_separation::ChainProtocols::transport`). Peers
     /// offering another id fail multistream-select before any handshake
     /// byte is read.
     pub fn with_protocol_id(mut self, protocol_id: &'static str) -> Self {
         self.protocol_id = protocol_id;
         self
     }
+
+    /// Offer and accept the handshake versions of `versions`, version 3
+    /// under the multistream id `protocol_id_v3` (the node's chain,
+    /// `network::chain_separation::ChainProtocols::transport_v3`; the id is
+    /// also hashed into the version 3 transcript). The two ids must differ:
+    /// the id is how the version is chosen.
+    pub fn with_handshake_versions(mut self, protocol_id_v3: &'static str, versions: HandshakeVersions) -> Self {
+        self.protocol_id_v3 = protocol_id_v3;
+        self.versions = versions;
+        self
+    }
+
+    /// The handshake versions this upgrade offers.
+    pub fn versions(&self) -> HandshakeVersions {
+        self.versions
+    }
+
+    pub(super) fn keypair(&self) -> &identity::Keypair {
+        &self.keypair
+    }
+
+    pub(super) fn pq(&self) -> &PqIdentity {
+        &self.pq
+    }
+
+    pub(super) fn pins(&self) -> &PeerPins {
+        &self.pins
+    }
+
+    pub(super) fn protocol_id_v3(&self) -> &'static str {
+        self.protocol_id_v3
+    }
+
+    /// The handshake version the negotiated multistream id `info` stands
+    /// for. libp2p passes one of the ids [`UpgradeInfo::protocol_info`]
+    /// listed; any other id (a version below this node's minimum or above
+    /// its maximum, another chain's) is refused, and so is a configuration
+    /// that gives both versions one id (the id is how the version is
+    /// chosen).
+    fn negotiated_version(&self, info: &str) -> Result<u8, PqUpgradeError> {
+        let v3 = self.versions.offers(PQ_HANDSHAKE_VERSION_3) && info == self.protocol_id_v3;
+        let v2 = self.versions.offers(PQ_HANDSHAKE_VERSION) && info == self.protocol_id;
+        match (v3, v2) {
+            (true, false) => Ok(PQ_HANDSHAKE_VERSION_3),
+            (false, true) => Ok(PQ_HANDSHAKE_VERSION),
+            _ => Err(PqUpgradeError::NotOffered(info.to_string())),
+        }
+    }
+
+    /// A fresh version 2 nonce: 32 random bytes, the last 8 replaced by
+    /// [`V3_CAPABLE_SENTINEL`] when this node also offers version 3.
+    fn v2_nonce(&self) -> [u8; NONCE_SIZE] {
+        let mut nonce = [0u8; NONCE_SIZE];
+        rand::rng().fill_bytes(&mut nonce);
+        if self.versions.offers(PQ_HANDSHAKE_VERSION_3) {
+            nonce[SENTINEL_AT..].copy_from_slice(&V3_CAPABLE_SENTINEL);
+        }
+        nonce
+    }
+
+    /// Version 2 is running: refuse if the peer's nonce says it offers
+    /// version 3 and this node does too (both would have chosen 3).
+    fn refuse_v2_downgrade(&self, peer_nonce: &[u8; NONCE_SIZE]) -> Result<(), PqUpgradeError> {
+        if self.versions.offers(PQ_HANDSHAKE_VERSION_3) && nonce_offers_v3(peer_nonce) {
+            return Err(PqUpgradeError::Downgrade { running: PQ_HANDSHAKE_VERSION, common: PQ_HANDSHAKE_VERSION_3 });
+        }
+        Ok(())
+    }
 }
 
 impl UpgradeInfo for PqConfig {
     type Info = &'static str;
-    type InfoIter = iter::Once<Self::Info>;
+    type InfoIter = std::iter::Chain<std::option::IntoIter<Self::Info>, std::option::IntoIter<Self::Info>>;
 
+    /// The ids of the offered versions, highest first: a dialer proposes
+    /// them in this order and a listener accepts the first it lists, so two
+    /// nodes that both offer version 3 run version 3.
     fn protocol_info(&self) -> Self::InfoIter {
-        iter::once(self.protocol_id)
+        let v3 = self.versions.offers(PQ_HANDSHAKE_VERSION_3).then_some(self.protocol_id_v3);
+        let v2 = self.versions.offers(PQ_HANDSHAKE_VERSION).then_some(self.protocol_id);
+        v3.into_iter().chain(v2)
     }
 }
 
@@ -187,6 +379,25 @@ pub enum PqUpgradeError {
     Pin(PinError),
     #[error("signing failed: {0}")]
     SigningFailed(String),
+    /// Both sides offer a higher handshake version than the one running:
+    /// something removed it from the negotiation.
+    #[error("handshake downgrade refused: running version {running} although both sides offer version {common}")]
+    Downgrade { running: u8, common: u8 },
+    /// Version 3: the peer's list of offered versions is malformed or does
+    /// not contain the version it is running.
+    #[error("invalid list of offered handshake versions")]
+    BadVersionList,
+    /// The negotiated protocol id is not one this node offers (a version
+    /// below its minimum, or above its maximum).
+    #[error("protocol {0} is not offered by this node")]
+    NotOffered(String),
+    /// Version 3: a message is not in its one canonical encoding.
+    #[error("handshake message is not canonically encoded")]
+    NonCanonical,
+    #[error("invalid HQC-256 public key")]
+    BadHqcPk,
+    #[error("invalid HQC-256 ciphertext")]
+    BadHqcCt,
 }
 
 // ── Transcript and keys ─────────────────────────────────────────────────────
@@ -377,12 +588,14 @@ where
     type Error = PqUpgradeError;
     type Future = Pin<Box<dyn Future<Output = Result<Self::Output, Self::Error>> + Send>>;
 
-    fn upgrade_outbound(self, mut socket: T, _info: Self::Info) -> Self::Future {
+    fn upgrade_outbound(self, mut socket: T, info: Self::Info) -> Self::Future {
         Box::pin(async move {
+            if self.negotiated_version(info)? == PQ_HANDSHAKE_VERSION_3 {
+                return handshake_v3::initiate(self, socket).await;
+            }
             let (kem_pk, kem_sk) = kem_keypair();
             let (x_sk, x_pk) = x25519_ephemeral();
-            let mut nonce = [0u8; NONCE_SIZE];
-            rand::rng().fill_bytes(&mut nonce);
+            let nonce = self.v2_nonce();
             let init = Init {
                 version: PQ_HANDSHAKE_VERSION,
                 mlkem_pk: kem_pk,
@@ -407,6 +620,9 @@ where
             if !verify_both(&peer_ed, &resp.pq_pk, &th_r, &resp.ed_sig, &resp.pq_sig) {
                 return Err(PqUpgradeError::BadResponderSignature);
             }
+            // The responder's nonce is now authentic: if it offers version 3
+            // and so does this node, version 2 was not the honest outcome.
+            self.refuse_v2_downgrade(&resp.nonce)?;
             self.pins.check_and_pin(&peer_id, fingerprint(&resp.pq_pk)).map_err(PqUpgradeError::Pin)?;
 
             let ss_m = kem_decapsulate(&kem_sk, &resp.mlkem_ct).ok_or(PqUpgradeError::BadKemCt)?;
@@ -432,12 +648,21 @@ where
     type Error = PqUpgradeError;
     type Future = Pin<Box<dyn Future<Output = Result<Self::Output, Self::Error>> + Send>>;
 
-    fn upgrade_inbound(self, mut socket: T, _info: Self::Info) -> Self::Future {
+    fn upgrade_inbound(self, mut socket: T, info: Self::Info) -> Self::Future {
         Box::pin(async move {
+            if self.negotiated_version(info)? == PQ_HANDSHAKE_VERSION_3 {
+                return handshake_v3::respond(self, socket).await;
+            }
             let init: Init = read_msg(&mut socket).await?;
             if init.version != PQ_HANDSHAKE_VERSION {
                 return Err(PqUpgradeError::UnsupportedVersion(init.version));
             }
+            // An initiator that offers version 3 proposed it first; this
+            // node offers it too, yet version 2 was negotiated: refuse
+            // before doing any work. (The nonce is under the initiator's
+            // signature: whoever alters it makes the handshake fail at the
+            // signature checks instead.)
+            self.refuse_v2_downgrade(&init.nonce)?;
             if init.mlkem_pk.len() != MLKEM768_PK_SIZE {
                 return Err(PqUpgradeError::BadKemPk);
             }
@@ -451,8 +676,7 @@ where
             let (ss_m, ct) = kem_encapsulate(&init.mlkem_pk).ok_or(PqUpgradeError::BadKemPk)?;
             let (x_sk, x_pk) = x25519_ephemeral();
             let ss_x = Zeroizing::new(x25519_shared(&x_sk, &init.x25519_pk)?);
-            let mut nonce = [0u8; NONCE_SIZE];
-            rand::rng().fill_bytes(&mut nonce);
+            let nonce = self.v2_nonce();
 
             let mut resp = Resp {
                 mlkem_ct: ct,
