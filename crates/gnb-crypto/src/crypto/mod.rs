@@ -553,6 +553,15 @@ impl KeySuite {
 /// `SHA3-256("GNB-SUITE-0003/keygen-v1" ‖ seed[..32])`. A mnemonic used for
 /// both suites therefore yields two independent Falcon-1024 keys (the hybrid
 /// derivation feeds `seed[..32]` itself to the seeded RNG).
+///
+/// Never inlined (CRY-4), for the reason given at [`cold_seed`]: inlined
+/// into [`generate_conservative_keypair_from_seed_secret`], the hasher's
+/// block buffer (`tag ‖ seed`, not wiped on drop) lies in that function's
+/// own frame, which its stack scrub cannot clear. A release build did so
+/// and left the wallet seed there (`tests/secret_hygiene.rs`,
+/// `conservative_wrappers_leave_no_secret_in_their_own_dead_frames`). The
+/// derived bytes are unchanged.
+#[inline(never)]
 fn conservative_seed(seed32: &[u8; 32]) -> zeroize::Zeroizing<[u8; 32]> {
     let mut h = Sha3_256::new();
     h.update(b"GNB-SUITE-0003/keygen-v1");

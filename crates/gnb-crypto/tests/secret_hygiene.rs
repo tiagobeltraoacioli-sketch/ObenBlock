@@ -725,6 +725,35 @@ fn conservative_wrappers_leave_no_secret_in_their_own_dead_frames() {
     assert!(found.is_empty(), "{} conservative operations leave key material in the dead stack:\n{}", found.len(), found.join("\n"));
 }
 
+/// The hybrid suite 0x0001 through the out-of-line caller, for the same
+/// reason: the wrappers' own frames are dead when the probe runs, whatever
+/// the build inlines. The seed is not a constant here, so `residue` can look
+/// for it (`key_generation_leaves_no_secret_key_in_dead_stack` derives from
+/// `[0x2A; 32]`, which it cannot).
+#[test]
+fn hybrid_wrappers_leave_no_secret_in_their_own_dead_frames() {
+    let mut found: Vec<String> = Vec::new();
+    gnb_secret::scrub_stack();
+    let (pk, sk) = out_of_line(crypto::generate_keypair_secret);
+    let stack = dead_stack_below_caller();
+    found.extend(residue_report(&stack, "crypto::generate_keypair_secret", &secret_parts(&sk)));
+
+    let seed: Vec<u8> = (0..32u8).map(|i| i.wrapping_mul(61).wrapping_add(13)).collect();
+    gnb_secret::scrub_stack();
+    let (_spk, ssk) = out_of_line(|| crypto::generate_keypair_from_seed_secret(&seed).unwrap());
+    let stack = dead_stack_below_caller();
+    let mut parts = secret_parts(&ssk);
+    parts.push(&seed);
+    found.extend(residue_report(&stack, "crypto::generate_keypair_from_seed_secret", &parts));
+
+    gnb_secret::scrub_stack();
+    let sig = out_of_line(|| crypto::sign_bound(&sk, &[0x5F; 32]).unwrap());
+    let stack = dead_stack_below_caller();
+    assert!(crypto::verify_bound(&pk, &[0x5F; 32], &sig));
+    found.extend(residue_report(&stack, "crypto::sign_bound (hybrid)", &secret_parts(&sk)));
+    assert!(found.is_empty(), "{} hybrid operations leave key material in the dead stack:\n{}", found.len(), found.join("\n"));
+}
+
 /// The depth, in bytes below the caller, of the deepest byte within the
 /// first `within` bytes below the caller that holds neither zero (scrubbed,
 /// or never used) nor `marker` (painted and not written since): what a

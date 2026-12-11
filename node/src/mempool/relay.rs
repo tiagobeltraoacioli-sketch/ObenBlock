@@ -114,12 +114,14 @@ pub const CONSERVATIVE_VERIFY_TOKENS: usize = 8;
 /// AND Falcon-1024), against one token for a hybrid check. Measured on the
 /// reference machine in a release build
 /// (`crates/gnb-crypto/tests/suite4_cost.rs`, docs/CONSENSUS.md "Suite
-/// 0x0004"): @@COLD_VERIFY_MEASURED@@, rounded up. Charged only where this
+/// 0x0004"): about 6.5 ms against about 0.43 ms on the loaded reference
+/// machine, a ratio of about 15 (15.2 measured; about twice a conservative
+/// check, 1.9 measured), rounded up. Charged only where this
 /// node's chain schedules the suite
 /// (`core::sighash::widest_scheduled_suite_rules`); elsewhere a
 /// suite-0x0004 signature is refused before any verification and is priced
 /// as before (one token).
-pub const COLD_VERIFY_TOKENS: usize = 12;
+pub const COLD_VERIFY_TOKENS: usize = 16;
 /// Bytes hashed per input by the sighash v3 digest besides the shared
 /// precomputed midstates (outpoint, amount and script commitments, index,
 /// suite: a fixed-size preimage), rounded up.
