@@ -304,6 +304,28 @@ pub fn scrub_stack() {
     std::hint::black_box(&buf);
 }
 
+/// Bytes of stack [`scrub_stack_deep`] overwrites. The SLH-DSA-SHAKE-256s
+/// signer of the cold suite 0x0004 (`fips205`) works in frames about four
+/// times the size of the SHAKE-128s ones (32-byte hashes, 67 WOTS+ chains,
+/// FORS trees of height 14): it reaches @@COLD_REACH_NOTE@@ below its
+/// caller, past [`STACK_SCRUB_BYTES`], and its key generator
+/// @@COLD_KEYGEN_REACH_NOTE@@ (measured by
+/// `crates/gnb-crypto/tests/secret_hygiene.rs`,
+/// `the_cold_signer_and_key_generator_stay_within_the_deep_scrub`, which
+/// fails if either comes within a quarter of this bound).
+pub const DEEP_STACK_SCRUB_BYTES: usize = 1024 * 1024;
+
+/// [`scrub_stack`] over [`DEEP_STACK_SCRUB_BYTES`]: for the callers of the
+/// SLH-DSA-SHAKE-256s signer and key generator, whose frames reach deeper
+/// than [`STACK_SCRUB_BYTES`]. It needs that much free stack itself, which
+/// a thread that has just run that signer has (the signer used most of it).
+#[inline(never)]
+pub fn scrub_stack_deep() {
+    let mut buf = [0u8; DEEP_STACK_SCRUB_BYTES];
+    buf.zeroize();
+    std::hint::black_box(&buf);
+}
+
 // ── Static assertion: no `Copy`, no `Clone` ──────────────────────────────────
 
 /// Compile-time assertion that a type implements neither `Copy` nor `Clone`

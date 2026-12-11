@@ -594,6 +594,107 @@ mod tests {
         assert!(truncated.sign_bound(&digest).unwrap_err().contains("conservative"));
     }
 
+    /// Suite 0x0004: the same phrase derives a third, cold key, independent
+    /// of the hybrid and the conservative one (no shared SLH-DSA seed, no
+    /// shared Falcon key); it survives the keystore, signs under sighash v3
+    /// only, verifies only under the suite-0x0004 rules, and its secret must
+    /// be the enveloped form.
+    #[test]
+    fn seed_phrase_derives_a_cold_key_too() {
+        use crate::crypto::{KeySuite, SuiteRules};
+        let (_, phrase) = Wallet::generate(Network::Testnet).unwrap();
+        let words = phrase.words().join(" ");
+        let hybrid = keypair_from_seed_phrase_for_suite(&phrase, Network::Testnet, KeySuite::Hybrid).unwrap();
+        let conservative = keypair_from_seed_phrase_for_suite(&phrase, Network::Testnet, KeySuite::Conservative).unwrap();
+        let c1 = keypair_from_mnemonic_for_suite(&words, Network::Testnet, KeySuite::Cold).unwrap();
+        let c2 = keypair_from_seed_phrase_for_suite(&phrase, Network::Testnet, KeySuite::Cold).unwrap();
+        assert_eq!((&c1.public_key, &c1.address), (&c2.public_key, &c2.address));
+        assert_eq!(c1.private_key, c2.private_key);
+        assert!(crypto::is_cold_public_key(&c1.public_key));
+        assert_eq!(c1.public_key.len(), crypto::COLD_PUBLIC_KEY_LEN);
+        assert_eq!(c1.private_key.len(), crypto::COLD_SECRET_KEY_LEN);
+        assert_ne!(c1.address, hybrid.address);
+        assert_ne!(c1.address, conservative.address);
+        let cold_falcon = &c1.public_key[crypto::SUITE_HEADER_LEN + 64..];
+        assert_ne!(cold_falcon, &hybrid.public_key[crypto::SUITE_HEADER_LEN + crypto::MLDSA_PUBKEY_LEN..],
+                   "independent Falcon keys (hybrid)");
+        assert_ne!(cold_falcon, &conservative.public_key[crypto::SUITE_HEADER_LEN + 32..],
+                   "independent Falcon keys (conservative)");
+        // SLH-DSA public keys are `PK.seed ‖ PK.root`: no half is shared.
+        let cold_slh = &c1.public_key[crypto::SUITE_HEADER_LEN..crypto::SUITE_HEADER_LEN + 64];
+        let cons_slh = &conservative.public_key[crypto::SUITE_HEADER_LEN..crypto::SUITE_HEADER_LEN + 32];
+        assert_ne!(&cold_slh[..16], &cons_slh[..16]);
+        assert_ne!(&cold_slh[32..48], &cons_slh[16..]);
+
+        let password = "synthetic-cold-suite-password-29!";
+        let json = c1.to_encrypted_json(password).unwrap();
+        let back = Keypair::from_encrypted_bytes(json.as_bytes(), password).unwrap();
+        assert_eq!((&back.public_key, &back.address), (&c1.public_key, &c1.address));
+        assert_eq!(back.private_key, c1.private_key);
+        let digest = [0x34u8; 32];
+        let sig = back.sign_tx_digest(&digest, crate::core::sighash::SighashVersion::V3).unwrap();
+        assert!(sig.len() <= crypto::COLD_MAX_SIGNATURE_LEN);
+        assert!(crypto::verify_bound_under(&back.public_key, &digest, &sig, SuiteRules::COLD));
+        assert!(!crypto::verify_bound_under(&back.public_key, &digest, &sig, SuiteRules::HARDENING2),
+                "invalid below the suite-0x0004 height");
+        assert!(!crypto::verify_bound(&back.public_key, &digest, &sig), "invalid under the earlier rules");
+        assert!(back.sign_tx_digest(&digest, crate::core::sighash::SighashVersion::V2).is_err());
+        assert!(back.sign_message(b"hello").is_err(), "messages are never signed with this suite");
+        // The secret must be the whole enveloped cold key, naming suite 4.
+        let truncated = Keypair {
+            private_key: back.private_key[..back.private_key.len() - 1].to_vec().into(),
+            public_key: back.public_key.clone(),
+            address: back.address.clone(),
+        };
+        assert!(truncated.sign_bound(&digest).unwrap_err().contains("cold"));
+        let mut relabelled = back.private_key.to_vec();
+        relabelled[2] = 0x03;
+        let relabelled = Keypair {
+            private_key: relabelled.into(),
+            public_key: back.public_key.clone(),
+            address: back.address.clone(),
+        };
+        assert!(relabelled.sign_bound(&digest).unwrap_err().contains("cold"));
+    }
+
+    /// The default suite of a new key: hybrid on GnB always; on ObenBlock
+    /// the conservative suite exactly where this build schedules the
+    /// suite-0x0004 rules. `restore` never guesses a non-hybrid default.
+    #[test]
+    fn default_key_suite_follows_the_chain_and_the_schedule() {
+        use crate::core::{activation, activation_suite4, ChainId};
+        use crate::crypto::KeySuite;
+        // The build's schedule: ObenBlock mainnet not scheduled, regtest from genesis.
+        assert_eq!(default_key_suite(ChainId::Mainnet), KeySuite::Hybrid);
+        assert_eq!(default_key_suite(ChainId::Testnet), KeySuite::Hybrid);
+        assert_eq!(default_key_suite(ChainId::ObenBlockMainnet), KeySuite::Hybrid);
+        assert_eq!(default_key_suite(ChainId::ObenBlockRegtest), KeySuite::Conservative);
+        assert_eq!(activation_suite4::suite4_activation_height_for_signer(ChainId::ObenBlockMainnet), activation::NEVER);
+        // Once the owner schedules the rules, ObenBlock mainnet follows; GnB never does.
+        {
+            let _g = activation_suite4::scoped_override(50_000);
+            assert_eq!(default_key_suite(ChainId::ObenBlockMainnet), KeySuite::Conservative);
+            assert_eq!(default_key_suite(ChainId::ObenBlockRegtest), KeySuite::Conservative);
+            assert_eq!(default_key_suite(ChainId::Mainnet), KeySuite::Hybrid);
+            assert_eq!(default_key_suite(ChainId::Testnet), KeySuite::Hybrid);
+            // Restore asks instead of guessing.
+            assert_eq!(restore_key_suite(Some(KeySuite::Hybrid), ChainId::ObenBlockMainnet), Ok(KeySuite::Hybrid));
+            assert_eq!(restore_key_suite(Some(KeySuite::Cold), ChainId::ObenBlockMainnet), Ok(KeySuite::Cold));
+            assert!(restore_key_suite(None, ChainId::ObenBlockMainnet).unwrap_err().contains("--suite"));
+            assert_eq!(restore_key_suite(None, ChainId::Mainnet), Ok(KeySuite::Hybrid));
+            // Never the conservative default where suite 0x0003 itself is not valid.
+            let _h2 = activation::scoped_override_v2(activation::NEVER);
+            assert_eq!(default_key_suite(ChainId::ObenBlockMainnet), KeySuite::Hybrid);
+        }
+        {
+            let _g = activation_suite4::scoped_override(activation::NEVER);
+            assert_eq!(default_key_suite(ChainId::ObenBlockRegtest), KeySuite::Hybrid);
+            assert_eq!(restore_key_suite(None, ChainId::ObenBlockRegtest), Ok(KeySuite::Hybrid));
+        }
+        assert_eq!(restore_key_suite(None, ChainId::ObenBlockMainnet), Ok(KeySuite::Hybrid));
+        assert!(restore_key_suite(None, ChainId::ObenBlockRegtest).is_err());
+    }
+
     #[test]
     fn current_wallet_custom_file_budget_preserves_authenticated_roundtrip() {
         let (wallet, _) = Wallet::generate(Network::Testnet).unwrap();
@@ -1009,11 +1110,24 @@ impl Keypair {
     /// P5-S: a conservative suite-0x0003 key has no raw form; its secret must
     /// be exactly the enveloped [`crypto::CONSERVATIVE_SECRET_KEY_LEN`] bytes
     /// naming that suite. (Only sighash-v3 signing accepts such a key:
-    /// [`Self::sign`] refuses it inside `crypto::sign`.)
+    /// [`Self::sign`] refuses it inside `crypto::sign`.) A cold suite-0x0004
+    /// key likewise: exactly the enveloped [`crypto::COLD_SECRET_KEY_LEN`]
+    /// bytes naming suite 0x0004.
     fn with_enveloped_secret(
         &self,
         f: impl FnOnce(&[u8]) -> Result<Vec<u8>, crypto::CryptoError>,
     ) -> Result<Vec<u8>, String> {
+        if crypto::is_cold_public_key(&self.public_key) {
+            let sk: &[u8] = &self.private_key;
+            return match crypto::split_envelope(sk) {
+                Some((crypto::SUITE_COLD, _)) if sk.len() == crypto::COLD_SECRET_KEY_LEN => {
+                    f(sk).map_err(|e| e.to_string())
+                }
+                _ => Err(format!(
+                    "secret key ({} bytes) is not the enveloped cold suite-0x0004 secret key \
+                     ({} bytes) of the public key", sk.len(), crypto::COLD_SECRET_KEY_LEN)),
+            };
+        }
         if crypto::is_conservative_public_key(&self.public_key) {
             let sk: &[u8] = &self.private_key;
             return match crypto::split_envelope(sk) {
@@ -1900,6 +2014,65 @@ pub fn keypair_from_mnemonic(phrase: &str, network: Network) -> Result<Keypair, 
     Ok(Wallet::from_seed(&phrase, network)?.into_keypair())
 }
 
+/// The suite of a NEW single-key wallet on chain `chain_id` when the user
+/// names none (`gnb-wallet new`, `gnb-cli newwallet` without `--suite`).
+///
+/// The conservative suite 0x0003 exactly when BOTH hold, otherwise the
+/// hybrid suite 0x0001 (the default of every earlier release):
+///
+/// 1. the chain is an ObenBlock chain (`ChainId::chain`); GnB wallets keep
+///    the hybrid default;
+/// 2. this build schedules the suite-0x0004 rules on that chain
+///    (`activation_suite4::suite4_activation_height_for_signer` is not
+///    `NEVER`) and suite 0x0003 is valid there
+///    (`KeySuite::check_scheduled_on`).
+///
+/// The choice is static: it reads the build's activation schedule, never a
+/// node, a height or a file, so key creation stays offline. The owner flips
+/// the default by scheduling the rules (ObenBlock mainnet ships with
+/// `NEVER`: hybrid). Between the release of a scheduling build and the
+/// activation height the default is already 0x0003; that is safe, because
+/// suite 0x0003 itself is valid on ObenBlock from genesis (its own gate, the
+/// second hardening height, is 0 there), so such a key can spend at once.
+///
+/// It applies to NEW keys only. A stored key keeps its suite (the suite is
+/// read from the stored public key; no load, sign or spend path consults
+/// this function), and `restore` commands do not use it silently: one
+/// phrase derives a different key per suite, so they ask for `--suite`
+/// where the default is not the hybrid suite.
+pub fn default_key_suite(chain_id: crate::core::ChainId) -> crypto::KeySuite {
+    use crate::core::{activation, activation_suite4, chain::Chain};
+    let scheduled = activation_suite4::suite4_activation_height_for_signer(chain_id) != activation::NEVER;
+    if chain_id.chain() == Chain::ObenBlock
+        && scheduled
+        && crypto::KeySuite::Conservative.check_scheduled_on(chain_id).is_ok()
+    {
+        crypto::KeySuite::Conservative
+    } else {
+        crypto::KeySuite::Hybrid
+    }
+}
+
+/// The suite of a `restore` command: the one named, or the hybrid suite
+/// where that is the chain's default for new keys too. Where the default is
+/// another suite ([`default_key_suite`]) the command must name the suite: a
+/// phrase written down with an earlier release belongs to a hybrid key, one
+/// written down now to a conservative key, and guessing would restore the
+/// wrong address without any error.
+pub fn restore_key_suite(
+    stated: Option<crypto::KeySuite>,
+    chain_id: crate::core::ChainId,
+) -> Result<crypto::KeySuite, String> {
+    match (stated, default_key_suite(chain_id)) {
+        (Some(suite), _) => Ok(suite),
+        (None, crypto::KeySuite::Hybrid) => Ok(crypto::KeySuite::Hybrid),
+        (None, default) => Err(format!(
+            "name the key's suite with --suite: new keys on this chain default to `{}`, keys made by \
+             earlier releases are `hybrid`, and one recovery phrase derives a different key (and \
+             address) for each suite", default.name())),
+    }
+}
+
 /// P5-S: a fresh keypair of `suite` (OS randomness). [`generate_keypair`]
 /// for [`crypto::KeySuite::Hybrid`].
 pub fn generate_keypair_for_suite(testnet: bool, suite: crypto::KeySuite) -> Result<Keypair, WalletError> {
@@ -1913,7 +2086,9 @@ pub fn generate_keypair_for_suite(testnet: bool, suite: crypto::KeySuite) -> Res
 /// passphrase, like [`Wallet::from_seed`]): for the hybrid suite exactly
 /// [`keypair_from_mnemonic`]; for the conservative suite the key of
 /// `crypto::generate_conservative_keypair_from_seed_secret`, an independent
-/// key (its own domain-separated seed) of the same phrase.
+/// key (its own domain-separated seed) of the same phrase; for the cold
+/// suite the key of `crypto::generate_cold_keypair_from_seed_secret`,
+/// independent of both.
 pub fn keypair_from_seed_phrase_for_suite(
     phrase: &SeedPhrase,
     network: Network,

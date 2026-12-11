@@ -115,11 +115,25 @@ enum Cmd {
         /// keystore file is then the ONLY backup.
         #[arg(long)]
         random_key: bool,
+        /// Signature suite of the new key: `hybrid` (0x0001, ML-DSA-65 +
+        /// Falcon-1024), `conservative` (0x0003, SLH-DSA-SHAKE-128s +
+        /// Falcon-1024) or `cold` (0x0004, SLH-DSA-SHAKE-256s + Falcon-1024:
+        /// 31 kB signatures, for cold and treasury keys). Default: hybrid;
+        /// on ObenBlock, conservative once this build schedules the
+        /// suite-0x0004 rules (`wallet::default_key_suite`). An existing
+        /// keystore keeps the suite of its key.
+        #[arg(long, value_parser = crate::crypto::KeySuite::parse)]
+        suite: Option<crate::crypto::KeySuite>,
     },
     /// Restore a phrase-backed key into a new encrypted keystore
     Restore {
         #[arg(long, default_value = "./gnb-wallet.json")]
         output: PathBuf,
+        /// Signature suite of the key to restore (one phrase derives a
+        /// different key for each suite). Required where the chain's default
+        /// for new keys is not `hybrid`.
+        #[arg(long, value_parser = crate::crypto::KeySuite::parse)]
+        suite: Option<crate::crypto::KeySuite>,
     },
     /// Show address of a keystore
     Address { keystore: PathBuf },
@@ -200,6 +214,15 @@ enum Cmd {
     },
 }
 
+/// The algorithms of a key suite, for the `new` / `restore` output.
+fn suite_algorithm(suite: crate::crypto::KeySuite) -> &'static str {
+    match suite {
+        crate::crypto::KeySuite::Hybrid => "ML-DSA-65 + Falcon-1024 (hybrid)",
+        crate::crypto::KeySuite::Conservative => "SLH-DSA-SHAKE-128s + Falcon-1024 (conservative, suite 0x0003)",
+        crate::crypto::KeySuite::Cold => "SLH-DSA-SHAKE-256s + Falcon-1024 (cold, suite 0x0004)",
+    }
+}
+
 pub fn main() {
     let mut cli = Cli::parse();
     let net_params = cli.resolve_network().unwrap_or_else(|e| err(&e));
@@ -210,19 +233,33 @@ pub fn main() {
 
     match cli.cmd {
 
-        Cmd::New { output, random_key } => {
-            println!("  {}Generating hybrid ML-DSA-65 + Falcon-1024 keypair...{}", MUTED, RESET);
+        Cmd::New { output, random_key, suite } => {
+            let network = cli_network(cli.testnet);
+            // The suite named, or the chain's default for NEW keys
+            // (`wallet::default_key_suite`: static, from the build's
+            // activation schedule). A suite no height of this chain accepts
+            // is refused: coins sent to such a key could never move.
+            let chain_id = crate::core::ChainId::for_network(network);
+            let default = crate::wallet::default_key_suite(chain_id);
+            let stated = suite.is_some();
+            let suite = suite.unwrap_or(default);
+            suite.check_scheduled_on(chain_id).unwrap_or_else(|e| err(&e));
+            if !stated && suite != crate::crypto::KeySuite::Hybrid {
+                println!("  {}New keys on this chain default to the {} suite; --suite hybrid selects the \
+                          ML-DSA-65 + Falcon-1024 suite of earlier releases.{}", MUTED, suite.name(), RESET);
+            }
+            println!("  {}Generating {} keypair...{}", MUTED, suite_algorithm(suite), RESET);
             println!("  {}(post-quantum key generation may take a moment){}",
                 DIM, RESET);
             println!();
 
-            let network = cli_network(cli.testnet);
             let kp = if random_key {
-                crate::wallet::generate_keypair(cli.testnet)
+                crate::wallet::generate_keypair_for_suite(cli.testnet, suite)
+                    .unwrap_or_else(|e| err(&format!("Key generation failed: {e}")))
             } else {
                 // WAL-7: phrase-backed by default; the words are a complete
                 // backup of the key (shown once, wiped on drop).
-                let (kp, phrase) = crate::wallet::generate_mnemonic_keypair(network)
+                let (kp, phrase) = crate::wallet::generate_mnemonic_keypair_for_suite(network, suite)
                     .unwrap_or_else(|e| err(&format!("Key generation failed: {e}")));
                 show_recovery_phrase(&phrase);
                 kp
@@ -232,8 +269,12 @@ pub fn main() {
             println!();
             label("pubkey size",  &format!("{} bytes", kp.public_key.len()));
             label("privkey size", &format!("{} bytes (never share!)", kp.private_key.len()));
-            label("algorithm",    "ML-DSA-65 + Falcon-1024 (hybrid)");
+            label("algorithm",    suite_algorithm(suite));
             label("network",      if cli.testnet { "testnet" } else { "mainnet" });
+            if !random_key && (suite != crate::crypto::KeySuite::Hybrid || default != crate::crypto::KeySuite::Hybrid) {
+                // The phrase alone does not say which of its keys this is.
+                label("restore with", &format!("gnb-wallet restore --suite {}", suite.name()));
+            }
             println!();
 
             let pw = prompt_new_password();
@@ -251,12 +292,17 @@ pub fn main() {
             }
         }
 
-        Cmd::Restore { output } => {
+        Cmd::Restore { output, suite } => {
             let network = cli_network(cli.testnet);
+            // Never a silent non-hybrid default: one phrase, one key per suite.
+            let chain_id = crate::core::ChainId::for_network(network);
+            let suite = crate::wallet::restore_key_suite(suite, chain_id).unwrap_or_else(|e| err(&e));
+            suite.check_scheduled_on(chain_id).unwrap_or_else(|e| err(&e));
             let phrase = prompt_password(&format!("  {}recovery phrase (24 words):{} ", MUTED, RESET));
-            let kp = crate::wallet::keypair_from_mnemonic(&phrase, network)
+            let kp = crate::wallet::keypair_from_mnemonic_for_suite(&phrase, network, suite)
                 .unwrap_or_else(|e| err(&format!("Restore failed: {e}")));
             drop(phrase);
+            label("algorithm", suite_algorithm(suite));
             println!("  {} {}", amber("address"), bold(&crate::address::display_address(&kp.address)));
             label("network", if cli.testnet { "testnet" } else { "mainnet" });
             println!();
@@ -1154,9 +1200,20 @@ mod audit_2026_10_cli_tests {
     #[test]
     fn new_is_phrase_backed_by_default() {
         let cli = Cli::try_parse_from(["gnb-wallet", "new"]).unwrap();
-        assert!(matches!(cli.cmd, Cmd::New { random_key: false, .. }));
+        assert!(matches!(cli.cmd, Cmd::New { random_key: false, suite: None, .. }));
         let cli = Cli::try_parse_from(["gnb-wallet", "--testnet", "restore"]).unwrap();
-        assert!(cli.testnet && matches!(cli.cmd, Cmd::Restore { .. }));
+        assert!(cli.testnet && matches!(cli.cmd, Cmd::Restore { suite: None, .. }));
+        // Suite 0x0004: `--suite` on both commands, by name or by id.
+        use crate::crypto::KeySuite;
+        for (arg, want) in [("hybrid", KeySuite::Hybrid), ("conservative", KeySuite::Conservative),
+                            ("cold", KeySuite::Cold), ("0x0003", KeySuite::Conservative), ("0x0004", KeySuite::Cold)] {
+            let cli = Cli::try_parse_from(["gnb-wallet", "new", "--suite", arg]).unwrap();
+            assert!(matches!(cli.cmd, Cmd::New { suite: Some(s), .. } if s == want), "{arg}");
+            let cli = Cli::try_parse_from(["gnb-wallet", "restore", "--suite", arg]).unwrap();
+            assert!(matches!(cli.cmd, Cmd::Restore { suite: Some(s), .. } if s == want), "{arg}");
+        }
+        assert!(Cli::try_parse_from(["gnb-wallet", "new", "--suite", "mldsa"]).is_err());
+        assert!(Cli::try_parse_from(["gnb-wallet", "new", "--suite", "0x0002"]).is_err());
     }
 
     /// CRY-8: the CLI verifier is chain-bound for v2 signatures, and a v1

@@ -19,6 +19,7 @@ pub mod liveness;      // stall relief, faster leak, witness exits (ObenBlock, D
 /// Bloch Genesis-3 carryover: verified, converted opening ledger.
 pub mod carryover;
 pub mod activation;
+pub mod activation_suite4;
 
 /// Sighash v2/v3, the transaction-version activation rule and the shared
 /// input-script (witness + signature) rules (audit CRY-1/2/3, MEM-5).

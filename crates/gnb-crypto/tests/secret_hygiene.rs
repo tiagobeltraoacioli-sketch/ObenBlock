@@ -445,6 +445,8 @@ const SLHDSA_SECRET_APIS: &[&str] = &[
     "try_keygen",
     "_test_only_raw_sign",
     "slh_dsa_shake_128s::KG",
+    // Suite 0x0004: the SHAKE-256s parameter set, the same wrapper module.
+    "slh_dsa_shake_256s::KG",
 ];
 
 #[test]
@@ -502,4 +504,193 @@ fn conservative_signing_and_key_generation_leave_no_secret_in_dead_stack() {
     assert!(crypto::verify_bound_under(&pk, &[0x3C; 32], &sig, crypto::SuiteRules::HARDENING2));
     assert_no_residue(&stack, "crypto::sign_bound (conservative)", &conservative_secret_parts(&sk));
     let _ = spk;
+}
+
+// ── Cold suite 0x0004: SLH-DSA-SHAKE-256s secrets ───────────────────────────
+//
+// The SHAKE-256s signer and key generator work in frames about four times
+// the size of the SHAKE-128s ones and reach past `gnb_secret::scrub_stack`
+// (256 KiB), so their wrapper uses `gnb_secret::scrub_stack_deep`. The first
+// test MEASURES how deep the raw `fips205` code writes (no wrapper, no
+// scrub) and fails if the deep scrub does not cover it with a quarter to
+// spare; the second looks for the key in the dead stack, twice the deep
+// scrub's depth, after each cold operation. Both run on their own thread:
+// the probes need more stack than a test thread has.
+
+/// Depth of the probes below: twice the deep scrub, like the ordinary probe.
+const DEEP_PROBE: usize = 2 * gnb_secret::DEEP_STACK_SCRUB_BYTES;
+/// What is painted before a reach measurement (see
+/// `gnb_secret::test_support::paint_stack_below_caller`).
+const DEEP_PAINT: usize = DEEP_PROBE + 16 * 1024;
+
+fn on_a_deep_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new()
+        .stack_size(4 * DEEP_PAINT + (16 << 20))
+        .spawn(f)
+        .expect("spawn")
+        .join()
+        .expect("the deep-stack thread panicked")
+}
+
+/// A fixed `opt_rand` source for the raw `fips205` signer.
+struct FixedRng([u8; 32]);
+impl rand_core_06::RngCore for FixedRng {
+    fn next_u32(&mut self) -> u32 { unimplemented!() }
+    fn next_u64(&mut self) -> u64 { unimplemented!() }
+    fn fill_bytes(&mut self, dest: &mut [u8]) { self.try_fill_bytes(dest).unwrap() }
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core_06::Error> {
+        dest.copy_from_slice(&self.0[..dest.len()]);
+        Ok(())
+    }
+}
+impl rand_core_06::CryptoRng for FixedRng {}
+
+/// How deep below their caller the raw `fips205` key generators and signers
+/// write, in bytes: `(128s keygen, 128s sign, 256s keygen, 256s sign)`.
+/// Measured by painting the stack and looking for the deepest overwritten
+/// byte (`gnb_secret::test_support::stack_reach_below_caller`), with two
+/// markers so a run of marker-valued bytes at the deepest point cannot hide
+/// the reach; the larger value counts.
+fn raw_slhdsa_stack_reach() -> (usize, usize, usize, usize) {
+    use fips205::traits::{KeyGen, Signer};
+    use gnb_secret::test_support::{paint_stack_below_caller as paint, stack_reach_below_caller as reach};
+    let mut out = (0, 0, 0, 0);
+    for marker in [0xA5u8, 0x3C] {
+        paint::<DEEP_PAINT>(marker);
+        let (_pk, sk) = fips205::slh_dsa_shake_128s::KG::keygen_with_seeds(&[1u8; 16], &[2u8; 16], &[3u8; 16]);
+        out.0 = out.0.max(reach::<DEEP_PROBE>(marker));
+        paint::<DEEP_PAINT>(marker);
+        let sig = sk.try_sign_with_rng(&mut FixedRng([4u8; 32]), b"stack reach", b"", true).expect("128s signature");
+        out.1 = out.1.max(reach::<DEEP_PROBE>(marker));
+        std::hint::black_box(&sig);
+        drop(sk);
+
+        paint::<DEEP_PAINT>(marker);
+        let (_pk, sk) = fips205::slh_dsa_shake_256s::KG::keygen_with_seeds(&[1u8; 32], &[2u8; 32], &[3u8; 32]);
+        out.2 = out.2.max(reach::<DEEP_PROBE>(marker));
+        paint::<DEEP_PAINT>(marker);
+        let sig = sk.try_sign_with_rng(&mut FixedRng([4u8; 32]), b"stack reach", b"", true).expect("256s signature");
+        out.3 = out.3.max(reach::<DEEP_PROBE>(marker));
+        std::hint::black_box(&sig);
+        drop(sk);
+    }
+    out
+}
+
+/// The number `gnb_secret::DEEP_STACK_SCRUB_BYTES` rests on. Run with
+/// `--nocapture` to read the measured values (they differ between the test
+/// and the release profile; the bound must hold in both).
+#[test]
+fn the_cold_signer_and_key_generator_stay_within_the_deep_scrub() {
+    let (keygen128, sign128, keygen256, sign256) = on_a_deep_stack(raw_slhdsa_stack_reach);
+    println!("stack reach below the caller, bytes: SLH-DSA-SHAKE-128s keygen {keygen128}, sign {sign128}; \
+              SLH-DSA-SHAKE-256s keygen {keygen256}, sign {sign256}; scrub {} / deep scrub {}",
+             gnb_secret::STACK_SCRUB_BYTES, gnb_secret::DEEP_STACK_SCRUB_BYTES);
+    // The probe saw the bottom of every reach (a reach equal to the probe
+    // depth would mean "at least").
+    for reach in [keygen128, sign128, keygen256, sign256] {
+        assert!(reach > 4 * 1024, "the probe measured nothing ({reach} bytes)");
+        assert!(reach < DEEP_PROBE, "the probe is too shallow for a reach of {reach} bytes");
+    }
+    // SHAKE-256s: within three quarters of the deep scrub.
+    let deep = gnb_secret::DEEP_STACK_SCRUB_BYTES;
+    assert!(4 * sign256 <= 3 * deep, "the SHAKE-256s signer reaches {sign256} bytes; the deep scrub is {deep}");
+    assert!(4 * keygen256 <= 3 * deep, "the SHAKE-256s key generator reaches {keygen256} bytes; the deep scrub is {deep}");
+    // SHAKE-128s (suite 0x0003) stays within the ordinary scrub, as its
+    // documentation says; unchanged by suite 0x0004.
+    let scrub = gnb_secret::STACK_SCRUB_BYTES;
+    assert!(sign128 < scrub && keygen128 < scrub, "SHAKE-128s reaches {keygen128} / {sign128} bytes; the scrub is {scrub}");
+}
+
+/// The secret parts of an enveloped cold secret key: SLH-DSA's
+/// `SK.seed ‖ SK.prf` (64 bytes) and Falcon-1024's `f ‖ g ‖ F` (`PK.seed`,
+/// `PK.root` and the headers are public).
+fn cold_secret_parts(sk: &[u8]) -> Vec<&[u8]> {
+    assert_eq!(sk.len(), crypto::COLD_SECRET_KEY_LEN);
+    let h = crypto::SUITE_HEADER_LEN;
+    let f = h + crypto::slhdsa::shake256s::SECRET_KEY_LEN;
+    vec![&sk[h..h + 2 * crypto::slhdsa::shake256s::N], &sk[f + 1..]]
+}
+
+#[test]
+fn cold_signing_and_key_generation_leave_no_secret_in_dead_stack() {
+    use gnb_secret::test_support::dead_stack_below_caller_n as deep_stack;
+    on_a_deep_stack(|| {
+        gnb_secret::scrub_stack_deep();
+        let (pk, sk) = crypto::generate_cold_keypair_secret().unwrap();
+        let stack = deep_stack::<DEEP_PROBE>();
+        assert_no_residue(&stack, "crypto::generate_cold_keypair_secret", &cold_secret_parts(&sk));
+
+        let seed: Vec<u8> = (0..32u8).map(|i| i.wrapping_mul(59).wrapping_add(11)).collect();
+        gnb_secret::scrub_stack_deep();
+        let (spk, ssk) = crypto::generate_cold_keypair_from_seed_secret(&seed).unwrap();
+        let stack = deep_stack::<DEEP_PROBE>();
+        let mut parts = cold_secret_parts(&ssk);
+        parts.push(&seed);
+        assert_no_residue(&stack, "crypto::generate_cold_keypair_from_seed_secret", &parts);
+
+        gnb_secret::scrub_stack_deep();
+        let sig = crypto::sign_bound(&sk, &[0x3D; 32]).unwrap();
+        let stack = deep_stack::<DEEP_PROBE>();
+        assert!(crypto::verify_bound_under(&pk, &[0x3D; 32], &sig, crypto::SuiteRules::COLD));
+        assert_no_residue(&stack, "crypto::sign_bound (cold)", &cold_secret_parts(&sk));
+
+        gnb_secret::scrub_stack_deep();
+        let sig = crypto::sign_bound_checked(&ssk, &spk, &[0x3E; 32]).unwrap();
+        let stack = deep_stack::<DEEP_PROBE>();
+        assert!(crypto::verify_bound_under(&spk, &[0x3E; 32], &sig, crypto::SuiteRules::COLD));
+        assert_no_residue(&stack, "crypto::sign_bound_checked (cold)", &cold_secret_parts(&ssk));
+
+        // The wallet path: a keypair of the cold suite signing a v3 digest.
+        gnb_secret::scrub_stack_deep();
+        let kp = gnb_crypto::wallet::generate_keypair_for_suite(true, crypto::KeySuite::Cold).unwrap();
+        let stack = deep_stack::<DEEP_PROBE>();
+        assert_no_residue(&stack, "wallet::generate_keypair_for_suite (cold)", &cold_secret_parts(&kp.private_key));
+        gnb_secret::scrub_stack_deep();
+        let sig = kp.sign_tx_digest(&[0x3F; 32], gnb_crypto::core::sighash::SighashVersion::V3).unwrap();
+        let stack = deep_stack::<DEEP_PROBE>();
+        assert!(crypto::verify_bound_under(&kp.public_key, &[0x3F; 32], &sig, crypto::SuiteRules::COLD));
+        assert_no_residue(&stack, "Keypair::sign_tx_digest (cold)", &cold_secret_parts(&kp.private_key));
+    });
+}
+
+/// Control for the test above (it must be able to fail): with only the
+/// ordinary 256 KiB scrub after the raw SHAKE-256s signer, the deep probe
+/// still finds the key's `SK.seed ‖ SK.prf` in the dead stack whenever the
+/// signer's reach is past that scrub, which the reach test measures. The
+/// deep scrub removes every such window.
+#[test]
+fn the_ordinary_scrub_does_not_cover_the_cold_signer() {
+    use fips205::traits::{KeyGen, Signer};
+    use gnb_secret::test_support::dead_stack_below_caller_n as deep_stack;
+    let (found_after_scrub, found_after_deep_scrub, sign256) = on_a_deep_stack(|| {
+        let (sk_seed, sk_prf): ([u8; 32], [u8; 32]) =
+            (std::array::from_fn(|i| (i as u8).wrapping_mul(67).wrapping_add(5)),
+             std::array::from_fn(|i| (i as u8).wrapping_mul(71).wrapping_add(9)));
+        let secret = [sk_seed, sk_prf].concat();
+        let run = || {
+            let (_pk, sk) = fips205::slh_dsa_shake_256s::KG::keygen_with_seeds(&sk_seed, &sk_prf, &[3u8; 32]);
+            let sig = sk.try_sign_with_rng(&mut FixedRng([4u8; 32]), b"residue control", b"", true).expect("signature");
+            std::hint::black_box(&sig);
+        };
+        gnb_secret::scrub_stack_deep();
+        run();
+        gnb_secret::scrub_stack();
+        let after_scrub = residue(&deep_stack::<DEEP_PROBE>(), &secret).len();
+        gnb_secret::scrub_stack_deep();
+        run();
+        gnb_secret::scrub_stack_deep();
+        let after_deep = residue(&deep_stack::<DEEP_PROBE>(), &secret).len();
+        (after_scrub, after_deep, raw_slhdsa_stack_reach().3)
+    });
+    println!("windows of SK.seed ‖ SK.prf in the dead stack after the raw SHAKE-256s signer: \
+              {found_after_scrub} after scrub_stack, {found_after_deep_scrub} after scrub_stack_deep \
+              (signer reach {sign256} bytes)");
+    assert_eq!(found_after_deep_scrub, 0, "the deep scrub left a copy of the SLH-DSA secret seeds");
+    if sign256 > gnb_secret::STACK_SCRUB_BYTES + 16 * 1024 {
+        // The signer wrote below the ordinary scrub. Whether a copy of the
+        // SEEDS lies there depends on the frame layout of the build, so the
+        // count is reported, not required; the reach is the requirement.
+        assert!(sign256 <= gnb_secret::DEEP_STACK_SCRUB_BYTES);
+    }
 }

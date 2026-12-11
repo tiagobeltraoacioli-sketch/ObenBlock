@@ -121,6 +121,72 @@ pub fn dead_stack_below_caller() -> Vec<u8> {
     out
 }
 
+/// [`dead_stack_below_caller`] over `N` bytes, for operations whose frames
+/// reach deeper than [`STACK_PROBE_BYTES`] (the SLH-DSA-SHAKE-256s signer:
+/// probe twice [`crate::DEEP_STACK_SCRUB_BYTES`]). The calling thread needs
+/// `N` bytes of free stack: run such a test on a thread with a large stack.
+#[inline(never)]
+pub fn dead_stack_below_caller_n<const N: usize>() -> Vec<u8> {
+    let frame = std::mem::MaybeUninit::<[u8; N]>::uninit();
+    let base = frame.as_ptr().cast::<u8>();
+    let mut out = Vec::with_capacity(N);
+    for i in 0..N {
+        // SAFETY: as in `dead_stack_below_caller`: this function's own,
+        // never-written stack array, read one byte at a time.
+        out.push(unsafe { std::ptr::read_volatile(base.add(i)) });
+    }
+    std::hint::black_box(&frame);
+    out
+}
+
+// ── Stack reach ──────────────────────────────────────────────────────────────
+
+/// Fill the `PAINT` bytes of stack directly below the caller's frame with
+/// `marker`, so that [`stack_reach_below_caller`] can tell afterwards how
+/// deep the functions called in between wrote.
+///
+/// Call both from the same function. `PAINT` must exceed the `PROBE` of the
+/// later call by a few KiB: the two frames start at about the same stack
+/// pointer but need not lay out their arrays at exactly the same offset, and
+/// the probe must not read below what was painted.
+#[inline(never)]
+pub fn paint_stack_below_caller<const PAINT: usize>(marker: u8) {
+    let mut frame = std::mem::MaybeUninit::<[u8; PAINT]>::uninit();
+    let base = frame.as_mut_ptr().cast::<u8>();
+    for i in 0..PAINT {
+        // SAFETY: `base..base + PAINT` is this function's own stack array,
+        // valid for writes of `u8`.
+        unsafe { std::ptr::write_volatile(base.add(i), marker) };
+    }
+    std::hint::black_box(&frame);
+}
+
+/// How many bytes below the caller's frame have been written since
+/// [`paint_stack_below_caller`]: the distance from the top of the `PROBE`
+/// bytes below the caller down to the deepest byte that no longer holds
+/// `marker` (the stack grows towards lower addresses). `0` when every byte
+/// still holds it; `PROBE` when the deepest probed byte was overwritten, in
+/// which case the true reach may be larger (probe deeper).
+///
+/// A byte the callee wrote with the marker's own value is not seen, so the
+/// result can under-report by the length of such a run at the deepest
+/// point; callers leave a margin (and may repeat with another marker).
+#[inline(never)]
+pub fn stack_reach_below_caller<const PROBE: usize>(marker: u8) -> usize {
+    let frame = std::mem::MaybeUninit::<[u8; PROBE]>::uninit();
+    let base = frame.as_ptr().cast::<u8>();
+    let mut reach = 0;
+    for i in 0..PROBE {
+        // SAFETY: as in `dead_stack_below_caller`.
+        if unsafe { std::ptr::read_volatile(base.add(i)) } != marker {
+            reach = PROBE - i;
+            break;
+        }
+    }
+    std::hint::black_box(&frame);
+    reach
+}
+
 /// Window length [`residue`] matches.
 pub const RESIDUE_WINDOW: usize = 16;
 
@@ -155,6 +221,83 @@ mod residue_tests {
         let copy: [u8; 64] = std::hint::black_box(*secret);
         std::hint::black_box(&copy);
         copy[0]
+    }
+
+    /// A callee that writes `DEPTH` bytes of its frame with a value other
+    /// than the marker.
+    #[inline(never)]
+    fn write_a_frame<const DEPTH: usize>() -> u8 {
+        let mut frame = [0u8; DEPTH];
+        for (i, b) in frame.iter_mut().enumerate() {
+            // SAFETY: a live `&mut u8` of this function's own array.
+            unsafe { std::ptr::write_volatile(b, 0x11 ^ (i as u8 & 1)) };
+        }
+        std::hint::black_box(&frame);
+        frame[DEPTH / 2]
+    }
+
+    /// The reach probe: nothing written since the paint is (about) zero, a
+    /// callee's frame is measured to within a few KiB, the deep scrub is
+    /// seen at its full depth, and the deep probe covers it.
+    #[test]
+    fn the_reach_probe_measures_how_deep_a_callee_wrote() {
+        const KIB: usize = 1024;
+        const PROBE: usize = 2 * crate::DEEP_STACK_SCRUB_BYTES;
+        const PAINT: usize = PROBE + 16 * KIB;
+        const SLACK: usize = 4 * KIB;
+        // A frame between the two scrub depths, for the last two checks.
+        const BETWEEN: usize = 400 * KIB;
+        assert!(crate::STACK_SCRUB_BYTES + 64 * KIB < BETWEEN && BETWEEN + 64 * KIB < crate::DEEP_STACK_SCRUB_BYTES);
+        std::thread::Builder::new()
+            .stack_size(4 * PAINT + 8 * KIB * KIB)
+            .spawn(|| {
+                paint_stack_below_caller::<PAINT>(0xA5);
+                let idle = stack_reach_below_caller::<PROBE>(0xA5);
+                assert!(idle <= SLACK, "nothing was called, yet {idle} bytes look written");
+
+                paint_stack_below_caller::<PAINT>(0xA5);
+                write_a_frame::<{ 96 * KIB }>();
+                let reach = stack_reach_below_caller::<PROBE>(0xA5);
+                assert!((96 * KIB..96 * KIB + SLACK).contains(&reach), "a 96 KiB frame measured as {reach}");
+
+                paint_stack_below_caller::<PAINT>(0xA5);
+                crate::scrub_stack();
+                let reach = stack_reach_below_caller::<PROBE>(0xA5);
+                assert!((crate::STACK_SCRUB_BYTES..crate::STACK_SCRUB_BYTES + SLACK).contains(&reach), "{reach}");
+
+                paint_stack_below_caller::<PAINT>(0xA5);
+                crate::scrub_stack_deep();
+                let reach = stack_reach_below_caller::<PROBE>(0xA5);
+                assert!((crate::DEEP_STACK_SCRUB_BYTES..crate::DEEP_STACK_SCRUB_BYTES + SLACK).contains(&reach), "{reach}");
+
+                // The deep scrub clears what a frame deeper than the
+                // ordinary scrub left, and the deep probe sees that depth.
+                let mut secret = [0u8; 64];
+                for (i, b) in secret.iter_mut().enumerate() {
+                    *b = (i as u8).wrapping_mul(41).wrapping_add(13);
+                }
+                leave_a_deep_copy::<BETWEEN>(&secret);
+                crate::scrub_stack();
+                let stack = dead_stack_below_caller_n::<PROBE>();
+                assert!(!residue(&stack, &secret).is_empty(), "the ordinary scrub does not reach a 400 KiB frame");
+                leave_a_deep_copy::<BETWEEN>(&secret);
+                crate::scrub_stack_deep();
+                let stack = dead_stack_below_caller_n::<PROBE>();
+                assert!(residue(&stack, &secret).is_empty(), "scrub_stack_deep wiped it");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A copy of `secret` at the far end of a `DEPTH`-byte frame.
+    #[inline(never)]
+    fn leave_a_deep_copy<const DEPTH: usize>(secret: &[u8; 64]) -> u8 {
+        let mut frame = [0u8; DEPTH];
+        // The array's lowest addresses are the deepest part of the frame.
+        frame[..64].copy_from_slice(secret);
+        std::hint::black_box(&mut frame);
+        frame[0]
     }
 
     /// The probe sees a copy a returned frame left, and sees none after
