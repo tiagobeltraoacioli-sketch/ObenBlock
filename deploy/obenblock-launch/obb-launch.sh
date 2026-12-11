@@ -13,10 +13,19 @@
 #                                        release binaries + SHA256SUMS on
 #                                        BUILD_HOST from a clean committed
 #                                        tree, tarball to state/dist
+#   obb-launch.sh release-manifest [--commit <full id>]
+#                                        the canonical manifest of the latest
+#                                        release tarball, for signing (prints
+#                                        the signing commands, signs nothing)
+#   obb-launch.sh release-verify         check the latest release against the
+#                                        key set pinned in kit.conf (the check
+#                                        deploy makes), read-only
 #   obb-launch.sh deploy [host ...]      install the release on the hosts
-#                                        (units enabled; witness key generated
-#                                        per host; running units restarted on
-#                                        the new release/config, host by host)
+#                                        (refused unless its signatures verify
+#                                        when RELSIG_KEYSET is pinned; units
+#                                        enabled; witness key generated per
+#                                        host; running units restarted on the
+#                                        new release/config, host by host)
 #   obb-launch.sh dns                    the DNS records the explorer names need
 #   obb-launch.sh explorer-tls [host ...]
 #                                        Let's Encrypt certificate for the
@@ -57,6 +66,11 @@ REHEARSAL_TS=1792281600
 # reference/obb_genesis_vectors.json mainnet.rehearsal (Bitcoin's header
 # Merkle root and the ObenBlock body commitment, obenblock/asic-merkle).
 REHEARSAL_GENESIS=00000000780c0cdc6532c5d64b9477fe6fe9738b811e0b8d72ebf7af065ff1bb
+
+# The project name in the release manifests (tools/relsig): it must equal the
+# project of the pinned key set, which fixes the SLH-DSA context string
+# relsig/v1/obenblock.
+RELSIG_PROJECT=obenblock
 
 GENESIS_FILES="crates/gnb-crypto/src/core/genesis.rs reference/obb_genesis.py reference/obb_genesis_vectors.json docs/OBENBLOCK-GENESIS.md"
 
@@ -212,6 +226,63 @@ step_build() {
   kit_log "release: $STATE_DIR/dist/$(basename "$tarball")"
 }
 
+# The canonical manifest of the latest release tarball, written once into its
+# signature bundle. The signatures are made by the signers with their own
+# keys: this step holds no key and signs nothing.
+step_release_manifest() {
+  local commit="" tarball name id label bundle created
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --commit) [ $# -ge 2 ] || kit_die "release-manifest: --commit needs the full commit id"; commit=$2; shift 2 ;;
+      *) kit_die "release-manifest: unknown option $1" ;;
+    esac
+  done
+  tarball=$(latest_release) || exit 2
+  name=$(basename "$tarball" .tar.gz)
+  id=${name#obenblock-release-}
+  label=${id%%-*}
+  case $id in *-dirty-*) kit_die "release $id is a dirty test build: it is not signed" ;; esac
+  if [ -z "$commit" ]; then
+    commit=$(git -C "$SRC_DIR" rev-parse HEAD 2>/dev/null) || kit_die "$SRC_DIR is not a git checkout: pass --commit <the full id of the release commit>"
+  fi
+  case $commit in
+    "$label"*) ;;
+    *) kit_die "release $id was built from commit $label, not from $commit: pass --commit <the full id of the release commit>" ;;
+  esac
+  kit_relsig_exe
+  bundle=$(kit_relsig_bundle "$tarball")
+  [ ! -e "$bundle/manifest" ] || kit_die "$bundle/manifest exists: a manifest is written once (move the bundle away to start over)"
+  rm -rf "$bundle/artifacts"
+  mkdir -p "$bundle/artifacts"
+  ln "$tarball" "$bundle/artifacts/$name.tar.gz" 2>/dev/null || cp "$tarball" "$bundle/artifacts/$name.tar.gz"
+  created=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  "$RELSIG_EXE" manifest --dir "$bundle/artifacts" --project "$RELSIG_PROJECT" --release "$id" \
+    --commit "$commit" --created "$created" --out "$bundle/manifest" || kit_die "relsig could not write the manifest of $name"
+  cat <<EOF
+
+Manifest: $bundle/manifest
+Sign it with BOTH halves (this step signs nothing and holds no key):
+
+1. Ed25519, with the minisign key whose public key is in the pinned key set:
+     minisign -S -s <minisign secret key> -m $bundle/manifest -x $bundle/manifest.minisig -t "$RELSIG_PROJECT $id"
+   (or: rsign sign -s <secret key> -x $bundle/manifest.minisig -t "$RELSIG_PROJECT $id" $bundle/manifest)
+
+2. SLH-DSA-SHAKE-256s, once per signer, each with that signer's own key file
+   (the signer's copy of relsig checks the tarball against the manifest first):
+     $RELSIG_EXE sign --key <signer key file> --manifest $bundle/manifest --dir $bundle/artifacts --out $bundle/<signer label>.slhsig
+
+Then: ./obb-launch.sh release-verify
+EOF
+}
+
+step_release_verify() {
+  local tarball
+  [ -n "$RELSIG_KEYSET" ] || kit_die "release-verify: no key set is pinned (RELSIG_KEYSET is empty in kit.conf): there is nothing to verify against"
+  tarball=$(latest_release) || exit 2
+  kit_relsig_gate "$tarball"
+  kit_log "release-verify: $(basename "$tarball") is accepted by the pinned key set $RELSIG_KEYSET"
+}
+
 explorer_key() {
   local k="$STATE_DIR/secrets/explorer-api.key"
   if [ ! -s "$k" ]; then
@@ -223,9 +294,19 @@ explorer_key() {
 
 step_deploy() {
   kit_check_address "$OWNER_ADDRESS" mainnet
-  local tarball name key h
+  local tarball name key h precheck=""
   tarball=$(latest_release) || exit 2
   name=$(basename "$tarball" .tar.gz)
+  # Release signatures (docs/RELEASE-SIGNING.md). With a key set pinned in
+  # kit.conf the release must verify on this machine before any host is
+  # touched (the step dies here otherwise), and every host re-checks the
+  # uploaded tarball against the two digests of the signed manifest before
+  # it unpacks anything. With no key set pinned the gate logs one line and
+  # the command below is the one the kit always ran.
+  kit_relsig_gate "$tarball"
+  if [ -n "$RELSIG_SHA256" ]; then
+    precheck="echo '$RELSIG_SHA256  $name.tar.gz' | sha256sum -c --quiet - && echo '$RELSIG_SHA512  $name.tar.gz' | sha512sum -c --quiet - && "
+  fi
   key=$(explorer_key) || exit 2
   kit_select_hosts "$@"
   for h in $SEL; do
@@ -233,7 +314,7 @@ step_deploy() {
     kit_run "$h" "rm -rf /tmp/obenblock-kit && mkdir -m 700 /tmp/obenblock-kit"
     kit_put "$h" "$tarball" "/tmp/obenblock-kit/"
     kit_put "$h" "$key" "/tmp/obenblock-kit/explorer-api.key"
-    kit_run "$h" "cd /tmp/obenblock-kit && tar -xzf $name.tar.gz && sudo bash $name/host/install.sh --release /tmp/obenblock-kit/$name --owner $OWNER_ADDRESS --peers '$(kit_peers_for "$h")' --miner-label $(kit_miner_label "$h") --miner-threads $MINER_THREADS --stratum-v1-port $STRATUM_V1_PORT --stratum-v2-port $STRATUM_V2_PORT --witness $WITNESS --share-threads $WITNESS_SHARE_THREADS --node-mine $NODE_MINE --stratum-proxy $STRATUM_PROXY --stratum-proxy-port $STRATUM_PROXY_PORT --explorer $EXPLORER_TLS --explorer-port $EXPLORER_PORT --explorer-key /tmp/obenblock-kit/explorer-api.key --explorer-auth ${EXPLORER_AUTH:-hmac+static} --dns-seed $DNS_SEED; rc=\$?; rm -f /tmp/obenblock-kit/explorer-api.key; exit \$rc" | tr -d '\r'
+    kit_run "$h" "cd /tmp/obenblock-kit && ${precheck}tar -xzf $name.tar.gz && sudo bash $name/host/install.sh --release /tmp/obenblock-kit/$name --owner $OWNER_ADDRESS --peers '$(kit_peers_for "$h")' --miner-label $(kit_miner_label "$h") --miner-threads $MINER_THREADS --stratum-v1-port $STRATUM_V1_PORT --stratum-v2-port $STRATUM_V2_PORT --witness $WITNESS --share-threads $WITNESS_SHARE_THREADS --node-mine $NODE_MINE --stratum-proxy $STRATUM_PROXY --stratum-proxy-port $STRATUM_PROXY_PORT --explorer $EXPLORER_TLS --explorer-port $EXPLORER_PORT --explorer-key /tmp/obenblock-kit/explorer-api.key --explorer-auth ${EXPLORER_AUTH:-hmac+static} --dns-seed $DNS_SEED; rc=\$?; rm -f /tmp/obenblock-kit/explorer-api.key; exit \$rc" | tr -d '\r'
     # An upgrade or a new env file takes effect only on a restart: the units
     # that run are restarted on the new release, node first (one host at a
     # time, so the other two keep the network up). Before the launch nothing
@@ -471,6 +552,8 @@ case $cmd in
   preflight) step_preflight ;;
   genesis) step_genesis "$@" ;;
   build) step_build "$@" ;;
+  release-manifest) step_release_manifest "$@" ;;
+  release-verify) step_release_verify ;;
   dns) print_dns_records ;;
   deploy) step_deploy "$@" ;;
   explorer-tls) step_explorer_tls "$@" ;;

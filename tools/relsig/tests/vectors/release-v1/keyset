@@ -1,0 +1,10 @@
+relsig keyset v1
+project: relsig-test
+minisign: RWTYEYY9z4DZFv7ySAbxv0/9HKXSghTekIyhDb7Hay+aZiym15miJJ+g
+algorithm: slh-dsa-shake-256s
+threshold: 2
+keys: 3
+key: a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8218ac6bc26869959a0301079295864f552bd59c9b85ee69c5194bfdb1ec541ac vector-b
+key: a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9c6168c1401bf7887582fcdf3ef0f25ffc20bf957d662533dd87784a22f5c6e79 vector-c
+key: abababababababababababababababababababababababababababababababab2deb4e175ce07f6597ca1abfa37f19e6748b9a3cbbb75d91369372cfc0b17149 vector-a
+end

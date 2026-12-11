@@ -1,0 +1,68 @@
+# cargo-deny: supply-chain policy of tools/relsig (its own workspace).
+# Run: cargo deny --manifest-path tools/relsig/Cargo.toml --config tools/relsig/deny.toml check
+# (`--config` is an option of cargo-deny itself: it goes before `check`.)
+# Enforced in CI (.github/workflows/relsig.yml, job `supply-chain`), with
+# cargo-audit on tools/relsig/Cargo.lock.
+#
+# The policy is the root deny.toml's: no known-vulnerable or yanked
+# dependency, permissive licenses only, no git or unknown-registry source,
+# no duplicate version outside the reviewed list below. No advisory is
+# ignored.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []
+
+[bans]
+multiple-versions = "deny"
+wildcards = "warn"
+
+# Reviewed duplicates. One cause for all six: two generations of the
+# RustCrypto hash crates are linked into the tool.
+#   * The 0.10 generation (digest 0.10, sha2 0.10, block-buffer 0.10,
+#     crypto-common 0.1, cpufeatures 0.2, rand_core 0.6) is what
+#     `fips205 =0.4.1` (the signature scheme, pinned exactly), `argon2 0.5`,
+#     `aes-gcm 0.10` and `blake2 0.10` are built on, and what this crate's
+#     own SHA-256 / SHA-512 / SHA3-256 / BLAKE2b calls use.
+#   * The 0.11 generation (digest 0.11, sha2 0.11, block-buffer 0.12,
+#     crypto-common 0.2, cpufeatures 0.3, rand_core 0.10 through
+#     `signature 3`) comes with `ed25519-dalek 3` / `curve25519-dalek 5.1`.
+#     The Ed25519 half is on that major because the 2.x line is built on
+#     curve25519-dalek 4.1.3, which RUSTSEC-2026-0620 lists (fixed only in
+#     5.1.0): a duplicate hash crate was preferred to an ignored advisory.
+# Only byte strings pass between the copies (a digest goes into a signature
+# check); no type of one generation is handed to the other. Each entry pins
+# the EXACT older release, as the root deny.toml does: a new duplicate fails,
+# and a graph that no longer needs an entry leaves an unmatched-skip warning.
+# The duplicates that exist only under the test oracles (`slh-dsa`: sha3,
+# keccak, getrandom; serde's `syn`) are dev-only and are not checked.
+skip = [
+    { crate = "block-buffer@=0.10.4" },
+    { crate = "cpufeatures@=0.2.17" },
+    { crate = "crypto-common@=0.1.7" },
+    { crate = "digest@=0.10.7" },
+    { crate = "rand_core@=0.6.4" },
+    { crate = "sha2@=0.10.9" },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+# The licenses this graph has today, a subset of the root deny.toml's list
+# (which also allows BSD-2-Clause, ISC, Zlib and CC0-1.0): a dependency
+# under another license is a reviewed addition here.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

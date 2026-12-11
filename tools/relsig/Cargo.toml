@@ -1,0 +1,101 @@
+# relsig: release co-signatures. A release is accepted only if the existing
+# Ed25519 / minisign signature AND k of n pinned SLH-DSA-SHAKE-256s
+# signatures (FIPS 205, category 5) verify over one canonical manifest
+# (docs/RELEASE-SIGNING.md; coordinator's decision D6 of the 2026-12-10
+# post-quantum hardening round).
+#
+# Its own [workspace], like tools/obenblock-stratum, and with NO in-repo
+# dependency at all:
+#   * the tool is copied as a directory into other repositories (Bloch), with
+#     the Cargo.lock that pins its whole graph;
+#   * the consensus workspace keeps its own lock file and its own feature
+#     set (gnb-crypto compiles one fips205 parameter set; a member here would
+#     unify `slh_dsa_shake_256s` into every workspace build);
+#   * a release verifier must build without the node (librocksdb, libp2p).
+#
+# Build:  cargo build --release --locked --manifest-path tools/relsig/Cargo.toml
+# Test:   cargo test --locked --manifest-path tools/relsig/Cargo.toml
+# Policy: cargo deny --manifest-path tools/relsig/Cargo.toml --config tools/relsig/deny.toml check
+
+[workspace]
+
+[package]
+name = "relsig"
+version = "0.1.0"
+edition = "2021"
+# The highest minimum of the locked graph: sha2 0.11.3 needs 1.88 (under
+# ed25519-dalek 3), keccak 0.2.3 needs 1.89 (under the test oracle slh-dsa).
+# The repository's toolchain is pinned in /rust-toolchain.toml (1.94.1).
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Release co-signatures: Ed25519 (minisign) AND k-of-n SLH-DSA-SHAKE-256s over a canonical manifest"
+
+[[bin]]
+name = "relsig"
+path = "src/main.rs"
+
+[lib]
+name = "relsig"
+path = "src/lib.rs"
+
+[dependencies]
+# FIPS 205 (final, August 2024), pure Rust, no `unsafe`. Pinned EXACTLY as
+# crates/gnb-crypto pins it (signing and verification must stay byte-stable;
+# a bump is a reviewed action: re-run tests/acvp_slhdsa_256s.rs and
+# tests/slhdsa_differential.rs). Only SLH-DSA-SHAKE-256s is compiled, and
+# `default-rng` is off: this crate draws the randomness itself (src/slh.rs).
+fips205 = { version = "=0.4.1", default-features = false, features = ["slh_dsa_shake_256s"] }
+# The RNG traits fips205 signs with, and the operating system's generator.
+rand_core = { version = "0.6.4", default-features = false, features = ["getrandom"] }
+
+# Manifest digests (SHA-256, SHA-512, SHA3-256) and key fingerprints.
+sha2 = "0.10"
+sha3 = "0.10"
+
+# The Ed25519 / minisign half: verification only. `verify_strict` (canonical
+# S, no small-order key or R). BLAKE2b-512 is minisign's prehash.
+# Major 3, as the root workspace has it, and not 2.x: 2.x is built on
+# curve25519-dalek 4.1.3, which RUSTSEC-2026-0620 lists (AVX-512 backend,
+# fixed only in 5.1.0). The lock file must resolve curve25519-dalek >= 5.1.0
+# (tests/lockfile_guard.rs; `cargo deny check advisories`).
+ed25519-dalek = { version = "3.0", default-features = false }
+blake2 = "0.10"
+base64 = "0.22"
+
+# The encrypted secret-key file: Argon2id and AES-256-GCM, the pair the
+# wallet key files use (crates/gnb-crypto/src/wallet/encryption.rs).
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+zeroize = "1"
+# Password prompt without echo (the wallet CLI uses the same crate).
+rpassword = "7"
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"
+# The second, independent SLH-DSA implementation (RustCrypto), pinned as
+# crates/gnb-crypto pins it: tests/slhdsa_differential.rs. Test only.
+slh-dsa = { version = "=0.2.0-rc.5", default-features = false }
+# The minisign author's own verifier (no dependencies, its own Ed25519 and
+# BLAKE2b): the independent oracle of tests/minisign_vectors.rs. Test only.
+# Pinned to 0.3.0 (2026-09-25): 0.3.1 and 0.3.2 were published on the day
+# this was written, and 0.3.2 adds Minisign 2's SLH-DSA-SHA2-128s keys, which
+# this tool does not use.
+minisign-verify = "=0.3.0"
+
+# Hash-based signing is millions of Keccak permutations and Argon2id is
+# memory-hard by design, so debug builds are optimized too: an unoptimized
+# signature takes minutes. The whole graph, not only the crypto crates,
+# because the second SLH-DSA implementation of the tests (RustCrypto's
+# `slh-dsa`) is generic and is compiled inside the test crates themselves.
+# Debug assertions and overflow checks stay on in this profile.
+[profile.dev]
+opt-level = 3
+
+[profile.release]
+opt-level       = 3
+lto             = true
+codegen-units   = 1
+# As in the root workspace: every profile fails closed on integer overflow.
+overflow-checks = true

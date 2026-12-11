@@ -1,0 +1,2 @@
+This directory is a fixed test vector of relsig.
+It is not a release of anything.

@@ -188,11 +188,44 @@ The tarball and its `.sha256` are copied to `state/dist/`.
 Before you go on: `RELEASE` shows `genesis=<raw id>` equal to the genesis
 step's raw id; the Mac's checksum check says OK.
 
+### 2a. Sign the release (when a key set is pinned)
+
+The tarball checksum above only shows that the copy from the build host is
+intact; it authenticates nothing. With `RELSIG_KEYSET` set in `kit.conf`
+(`docs/RELEASE-SIGNING.md` has the formats and the key ceremony):
+
+```
+./obb-launch.sh release-manifest
+```
+
+writes the canonical manifest of the tarball (name, size, SHA-256, SHA3-256,
+SHA-512, release id, source commit) to `state/dist/<release>.relsig/manifest`
+and prints the two signing commands. It signs nothing and holds no key. Sign
+the manifest with the owner's minisign key and, once per signer, with
+`relsig sign` (about 6 s per signature on the machine it was measured on,
+`docs/RELEASE-SIGNING.md`); put `manifest.minisig` and the `<signer>.slhsig`
+files in the same directory. Then:
+
+```
+./obb-launch.sh release-verify
+```
+
+Before you go on: it prints `relsig: OK project=obenblock release=<id> …
+minisign=ok(…) slh-dsa-shake-256s=<k>/<n>[…]` with the release id of step 2.
+
+With `RELSIG_KEYSET` empty, skip this step: deploy logs `release signatures:
+no key set pinned … NOT signature-checked, as before` and goes on.
+
 ## 3. Deploy
 
 ```
 ./obb-launch.sh deploy
 ```
+
+With a key set pinned, the step first runs the check of `release-verify`
+again and stops before touching any host if the release is refused; each
+host then checks the uploaded tarball against the SHA-256 and SHA-512 of the
+signed manifest before unpacking it.
 
 For each host the step copies the tarball and the explorer API key to
 `/tmp/obenblock-kit/` and runs `install.sh` with sudo. It:

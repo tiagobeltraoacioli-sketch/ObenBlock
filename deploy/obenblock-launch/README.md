@@ -10,6 +10,8 @@ cp kit.conf.example kit.conf
 ./obb-launch.sh dns
 ./obb-launch.sh genesis
 ./obb-launch.sh build
+./obb-launch.sh release-manifest     # with RELSIG_KEYSET pinned: then sign, then
+./obb-launch.sh release-verify       # check both signature halves before deploy
 ./obb-launch.sh deploy
 ./obb-launch.sh explorer-tls
 ./obb-launch.sh start
@@ -27,9 +29,9 @@ for the obenblock.xyz Worker).
 
 | File | Runs on | Purpose |
 | --- | --- | --- |
-| `obb-launch.sh` | Mac | The steps: preflight, genesis, build, dns, deploy, explorer-tls, start, verify, backup-keys, site, explorer-auth, logs, stop, rollback, remove |
+| `obb-launch.sh` | Mac | The steps: preflight, genesis, build, release-manifest, release-verify, dns, deploy, explorer-tls, start, verify, backup-keys, site, explorer-auth, logs, stop, rollback, remove |
 | `kit.conf.example` | Mac | Hosts, owner address (obb1 and GnB forms), launch time, ports, witness, explorer names |
-| `lib/common.sh` | Mac | SSH, scp and rsync for key hosts; expect for the password host; the source excludes (no secret leaves the Mac) |
+| `lib/common.sh` | Mac | SSH, scp and rsync for key hosts; expect for the password host; the source excludes (no secret leaves the Mac); the release signature gate (`kit_relsig_gate`) |
 | `lib/pw-ssh.exp` | Mac | Password login (`ssh -tt`, sudo prompts); never installs a key |
 | `lib/apply_genesis.py` | Mac, build host | Writes the mined constants over the LAUNCH PLACEHOLDER |
 | `lib/check_address.py` | Mac | Checks the owner address with the reference codec |
@@ -54,3 +56,13 @@ for the obenblock.xyz Worker).
 holds the release tarballs, the logs, the genesis result, the Stratum V2
 keys the hosts reported, the site tree and `secrets/` (the explorer API
 shared secret, the key backups).
+
+Release signatures ([docs/RELEASE-SIGNING.md](../../docs/RELEASE-SIGNING.md)):
+with `RELSIG_KEYSET` pinned in `kit.conf`, `deploy` installs a release only if
+`relsig verify` (`tools/relsig`) accepts it against that key set: the owner's
+minisign (Ed25519) signature AND the threshold of SLH-DSA-SHAKE-256s
+signatures over the manifest in `state/dist/<release>.relsig/`. A release that
+fails the check reaches no host, and each host re-checks the uploaded tarball
+against the signed digests before unpacking it. With `RELSIG_KEYSET` empty the
+kit says in one line that the release is not signature-checked and behaves as
+before.
