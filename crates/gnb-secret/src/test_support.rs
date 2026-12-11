@@ -142,13 +142,13 @@ pub fn dead_stack_below_caller_n<const N: usize>() -> Vec<u8> {
 // ── Stack reach ──────────────────────────────────────────────────────────────
 
 /// Fill the `PAINT` bytes of stack directly below the caller's frame with
-/// `marker`, so that [`stack_reach_below_caller`] can tell afterwards how
-/// deep the functions called in between wrote.
+/// `marker`, so that a later write there changes a byte whatever value it
+/// writes (except the marker's own). Used before the first of the two
+/// [`dead_stack_below_caller_n`] snapshots [`stack_reach_between`] compares.
 ///
-/// Call both from the same function. `PAINT` must exceed the `PROBE` of the
-/// later call by a few KiB: the two frames start at about the same stack
-/// pointer but need not lay out their arrays at exactly the same offset, and
-/// the probe must not read below what was painted.
+/// Call all three from the same function. `PAINT` must exceed the
+/// snapshots' `N` by a few KiB: the frames start at about the same stack
+/// pointer but need not lay out their arrays at exactly the same offset.
 #[inline(never)]
 pub fn paint_stack_below_caller<const PAINT: usize>(marker: u8) {
     let mut frame = std::mem::MaybeUninit::<[u8; PAINT]>::uninit();
@@ -161,30 +161,29 @@ pub fn paint_stack_below_caller<const PAINT: usize>(marker: u8) {
     std::hint::black_box(&frame);
 }
 
-/// How many bytes below the caller's frame have been written since
-/// [`paint_stack_below_caller`]: the distance from the top of the `PROBE`
-/// bytes below the caller down to the deepest byte that no longer holds
-/// `marker` (the stack grows towards lower addresses). `0` when every byte
-/// still holds it; `PROBE` when the deepest probed byte was overwritten, in
-/// which case the true reach may be larger (probe deeper).
+/// How many bytes below the caller's frame were written between two
+/// snapshots [`dead_stack_below_caller_n`] took from the same function: the
+/// distance from the top of the snapshot down to the deepest byte that
+/// differs (index 0 of a snapshot is its deepest byte: the stack grows
+/// towards lower addresses). `0` when the snapshots are equal; the snapshot
+/// length when the deepest byte differs, in which case the true reach may be
+/// larger (probe deeper).
 ///
-/// A byte the callee wrote with the marker's own value is not seen, so the
-/// result can under-report by the length of such a run at the deepest
-/// point; callers leave a margin (and may repeat with another marker).
-#[inline(never)]
-pub fn stack_reach_below_caller<const PROBE: usize>(marker: u8) -> usize {
-    let frame = std::mem::MaybeUninit::<[u8; PROBE]>::uninit();
-    let base = frame.as_ptr().cast::<u8>();
-    let mut reach = 0;
-    for i in 0..PROBE {
-        // SAFETY: as in `dead_stack_below_caller`.
-        if unsafe { std::ptr::read_volatile(base.add(i)) } != marker {
-            reach = PROBE - i;
-            break;
-        }
+/// Two snapshots are compared, instead of scanning one for the painted
+/// marker, because the snapshot function writes to its own frame: the
+/// compiler's stack probe stores a word on every page of a frame that large.
+/// Those words are at the same places in both snapshots.
+///
+/// A byte rewritten with the value it had (the marker's, after
+/// [`paint_stack_below_caller`]) is not seen, so the result can under-report
+/// by the length of such a run at the deepest point; callers leave a margin
+/// (and may repeat with another marker).
+pub fn stack_reach_between(before: &[u8], after: &[u8]) -> usize {
+    assert_eq!(before.len(), after.len(), "snapshots of the same depth");
+    match before.iter().zip(after).position(|(x, y)| x != y) {
+        Some(deepest) => before.len() - deepest,
+        None => 0,
     }
-    std::hint::black_box(&frame);
-    reach
 }
 
 /// Window length [`residue`] matches.
@@ -251,23 +250,34 @@ mod residue_tests {
         std::thread::Builder::new()
             .stack_size(4 * PAINT + 8 * KIB * KIB)
             .spawn(|| {
+                let snapshot = dead_stack_below_caller_n::<PROBE>;
                 paint_stack_below_caller::<PAINT>(0xA5);
-                let idle = stack_reach_below_caller::<PROBE>(0xA5);
+                let before = snapshot();
+                // Only what this closure itself calls between two snapshots
+                // (a few hundred bytes of small frames in a test build).
+                let idle = stack_reach_between(&before, &snapshot());
                 assert!(idle <= SLACK, "nothing was called, yet {idle} bytes look written");
+                // The painted bytes are there (but for the words the
+                // snapshot's own stack probe stored, one per page).
+                let painted = before.iter().filter(|b| **b == 0xA5).count();
+                assert!(painted >= PROBE - PROBE / 256, "{painted} of {PROBE} bytes hold the marker");
 
                 paint_stack_below_caller::<PAINT>(0xA5);
+                let before = snapshot();
                 write_a_frame::<{ 96 * KIB }>();
-                let reach = stack_reach_below_caller::<PROBE>(0xA5);
+                let reach = stack_reach_between(&before, &snapshot());
                 assert!((96 * KIB..96 * KIB + SLACK).contains(&reach), "a 96 KiB frame measured as {reach}");
 
                 paint_stack_below_caller::<PAINT>(0xA5);
+                let before = snapshot();
                 crate::scrub_stack();
-                let reach = stack_reach_below_caller::<PROBE>(0xA5);
+                let reach = stack_reach_between(&before, &snapshot());
                 assert!((crate::STACK_SCRUB_BYTES..crate::STACK_SCRUB_BYTES + SLACK).contains(&reach), "{reach}");
 
                 paint_stack_below_caller::<PAINT>(0xA5);
+                let before = snapshot();
                 crate::scrub_stack_deep();
-                let reach = stack_reach_below_caller::<PROBE>(0xA5);
+                let reach = stack_reach_between(&before, &snapshot());
                 assert!((crate::DEEP_STACK_SCRUB_BYTES..crate::DEEP_STACK_SCRUB_BYTES + SLACK).contains(&reach), "{reach}");
 
                 // The deep scrub clears what a frame deeper than the

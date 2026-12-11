@@ -224,9 +224,9 @@ fn golden_seeded_key_and_bound_signature_are_byte_stable() {
     assert_eq!(h(&cpk), super::conservative_suite_tests::GOLDEN_CONSERVATIVE_PK_SHA3);
 }
 
-const GOLDEN_COLD_PK_SHA3: &str = "@@GOLDEN_COLD_PK_SHA3@@";
-const GOLDEN_COLD_SIG_SHA3: &str = "@@GOLDEN_COLD_SIG_SHA3@@";
-const GOLDEN_COLD_SLH_PK: &str = "@@GOLDEN_COLD_SLH_PK@@";
+const GOLDEN_COLD_PK_SHA3: &str = "1cbbc86d060a905a8104976f81f601772e645858af5a419b8d2278203df0eaff";
+const GOLDEN_COLD_SIG_SHA3: &str = "f8405c53f3d8e786d20a628a2f5306a49548c924c78fb9349fd1cc3cc26716f1";
+const GOLDEN_COLD_SLH_PK: &str = "2eb5be81812d000662f13d6e8e674aaa124c7cef31abe66e9cefec86013b65b0deda1e89b21a81edc2cd2569636f5cce1cf440cba2051a389ca21b1d4ac25e94";
 
 /// One seed, three suites, three independent keys: the derivations hash
 /// different domain tags and share no SLH-DSA seed and no Falcon key.

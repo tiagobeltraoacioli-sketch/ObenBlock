@@ -547,30 +547,36 @@ impl rand_core_06::CryptoRng for FixedRng {}
 
 /// How deep below their caller the raw `fips205` key generators and signers
 /// write, in bytes: `(128s keygen, 128s sign, 256s keygen, 256s sign)`.
-/// Measured by painting the stack and looking for the deepest overwritten
-/// byte (`gnb_secret::test_support::stack_reach_below_caller`), with two
-/// markers so a run of marker-valued bytes at the deepest point cannot hide
-/// the reach; the larger value counts.
+/// Measured by painting the stack and comparing a snapshot of it before and
+/// after the call (`gnb_secret::test_support::stack_reach_between`), with
+/// two markers so a run of marker-valued bytes at the deepest point cannot
+/// hide the reach; the larger value counts.
 fn raw_slhdsa_stack_reach() -> (usize, usize, usize, usize) {
     use fips205::traits::{KeyGen, Signer};
-    use gnb_secret::test_support::{paint_stack_below_caller as paint, stack_reach_below_caller as reach};
+    use gnb_secret::test_support::{
+        dead_stack_below_caller_n as snapshot, paint_stack_below_caller as paint, stack_reach_between as reach,
+    };
     let mut out = (0, 0, 0, 0);
     for marker in [0xA5u8, 0x3C] {
         paint::<DEEP_PAINT>(marker);
+        let before = snapshot::<DEEP_PROBE>();
         let (_pk, sk) = fips205::slh_dsa_shake_128s::KG::keygen_with_seeds(&[1u8; 16], &[2u8; 16], &[3u8; 16]);
-        out.0 = out.0.max(reach::<DEEP_PROBE>(marker));
+        out.0 = out.0.max(reach(&before, &snapshot::<DEEP_PROBE>()));
         paint::<DEEP_PAINT>(marker);
+        let before = snapshot::<DEEP_PROBE>();
         let sig = sk.try_sign_with_rng(&mut FixedRng([4u8; 32]), b"stack reach", b"", true).expect("128s signature");
-        out.1 = out.1.max(reach::<DEEP_PROBE>(marker));
+        out.1 = out.1.max(reach(&before, &snapshot::<DEEP_PROBE>()));
         std::hint::black_box(&sig);
         drop(sk);
 
         paint::<DEEP_PAINT>(marker);
+        let before = snapshot::<DEEP_PROBE>();
         let (_pk, sk) = fips205::slh_dsa_shake_256s::KG::keygen_with_seeds(&[1u8; 32], &[2u8; 32], &[3u8; 32]);
-        out.2 = out.2.max(reach::<DEEP_PROBE>(marker));
+        out.2 = out.2.max(reach(&before, &snapshot::<DEEP_PROBE>()));
         paint::<DEEP_PAINT>(marker);
+        let before = snapshot::<DEEP_PROBE>();
         let sig = sk.try_sign_with_rng(&mut FixedRng([4u8; 32]), b"stack reach", b"", true).expect("256s signature");
-        out.3 = out.3.max(reach::<DEEP_PROBE>(marker));
+        out.3 = out.3.max(reach(&before, &snapshot::<DEEP_PROBE>()));
         std::hint::black_box(&sig);
         drop(sk);
     }
@@ -654,43 +660,103 @@ fn cold_signing_and_key_generation_leave_no_secret_in_dead_stack() {
     });
 }
 
-/// Control for the test above (it must be able to fail): with only the
-/// ordinary 256 KiB scrub after the raw SHAKE-256s signer, the deep probe
-/// still finds the key's `SK.seed ‖ SK.prf` in the dead stack whenever the
-/// signer's reach is past that scrub, which the reach test measures. The
-/// deep scrub removes every such window.
+/// The depth, in bytes below the caller, of the deepest byte of a stack
+/// snapshot that holds neither zero (scrubbed, or never used) nor `marker`
+/// (painted and not written since): what a callee left behind. `0` if none.
+fn deepest_leftover(snapshot: &[u8], marker: u8) -> usize {
+    match snapshot.iter().position(|b| *b != 0 && *b != marker) {
+        Some(deepest) => snapshot.len() - deepest,
+        None => 0,
+    }
+}
+
+/// The rule the deep scrub exists for, and its control. The frames of the
+/// SHAKE-256s signer hold more than `SK.seed ‖ SK.prf`: the WOTS+ and FORS
+/// secret values derived from them, enough to forge for the tree addresses
+/// they belong to. So the requirement is on EVERY byte the signer wrote, not
+/// on copies of the seeds:
+///
+/// * after the raw `fips205` signer and only the ordinary 256 KiB scrub,
+///   what the signer wrote is still there below that scrub (the control:
+///   this is what the wrappers would leave with `gnb_secret::scrub_stack`);
+/// * after the raw signer and the deep scrub nothing is left;
+/// * after each cold wrapper (`crypto::sign_bound`, `sign_bound_checked`,
+///   the key generators) nothing is left below the wrapper's own shallow
+///   frames, which hold no key material that
+///   `cold_signing_and_key_generation_leave_no_secret_in_dead_stack` would
+///   not find.
 #[test]
-fn the_ordinary_scrub_does_not_cover_the_cold_signer() {
+fn the_deep_scrub_clears_what_the_ordinary_scrub_leaves_of_the_cold_signer() {
     use fips205::traits::{KeyGen, Signer};
-    use gnb_secret::test_support::dead_stack_below_caller_n as deep_stack;
-    let (found_after_scrub, found_after_deep_scrub, sign256) = on_a_deep_stack(|| {
+    use gnb_secret::test_support::{dead_stack_below_caller_n as snapshot, paint_stack_below_caller as paint};
+    const SCRUB: usize = gnb_secret::STACK_SCRUB_BYTES;
+    // What the scrub functions' own frames (a return address, saved
+    // registers) and a wrapper's frames above its scrub may leave.
+    const OWN_FRAMES: usize = 64 * 1024;
+    assert!(OWN_FRAMES < SCRUB);
+    let (seed_windows_after_scrub, sign256) = on_a_deep_stack(|| {
         let (sk_seed, sk_prf): ([u8; 32], [u8; 32]) =
             (std::array::from_fn(|i| (i as u8).wrapping_mul(67).wrapping_add(5)),
              std::array::from_fn(|i| (i as u8).wrapping_mul(71).wrapping_add(9)));
         let secret = [sk_seed, sk_prf].concat();
-        let run = || {
+        let raw_sign = || {
             let (_pk, sk) = fips205::slh_dsa_shake_256s::KG::keygen_with_seeds(&sk_seed, &sk_prf, &[3u8; 32]);
             let sig = sk.try_sign_with_rng(&mut FixedRng([4u8; 32]), b"residue control", b"", true).expect("signature");
             std::hint::black_box(&sig);
         };
-        gnb_secret::scrub_stack_deep();
-        run();
-        gnb_secret::scrub_stack();
-        let after_scrub = residue(&deep_stack::<DEEP_PROBE>(), &secret).len();
-        gnb_secret::scrub_stack_deep();
-        run();
-        gnb_secret::scrub_stack_deep();
-        let after_deep = residue(&deep_stack::<DEEP_PROBE>(), &secret).len();
-        (after_scrub, after_deep, raw_slhdsa_stack_reach().3)
+        let (pk, sk) = crypto::generate_cold_keypair_secret().unwrap();
+        let mut seed_windows_after_scrub = 0;
+        for marker in [0xA5u8, 0x3C] {
+            // Control: the ordinary scrub leaves the deep part of what the
+            // signer wrote.
+            paint::<DEEP_PAINT>(marker);
+            raw_sign();
+            gnb_secret::scrub_stack();
+            let stack = snapshot::<DEEP_PROBE>();
+            let left = deepest_leftover(&stack, marker);
+            assert!(left > SCRUB + 64 * 1024,
+                    "the ordinary scrub is expected to leave the SHAKE-256s signer's deep frames; deepest leftover at {left}");
+            seed_windows_after_scrub += residue(&stack, &secret).len();
+
+            // The deep scrub leaves nothing.
+            paint::<DEEP_PAINT>(marker);
+            raw_sign();
+            gnb_secret::scrub_stack_deep();
+            let stack = snapshot::<DEEP_PROBE>();
+            let left = deepest_leftover(&stack, marker);
+            assert!(left < OWN_FRAMES, "scrub_stack_deep left signer bytes {left} bytes below the caller");
+            assert!(residue(&stack, &secret).is_empty(), "the deep scrub left a copy of the SLH-DSA secret seeds");
+
+            // The wrappers.
+            paint::<DEEP_PAINT>(marker);
+            let sig = crypto::sign_bound(&sk, &[0x51; 32]).unwrap();
+            let left = deepest_leftover(&snapshot::<DEEP_PROBE>(), marker);
+            assert!(left < OWN_FRAMES, "crypto::sign_bound (cold) left signer bytes {left} bytes below the caller");
+            std::hint::black_box(&sig);
+
+            paint::<DEEP_PAINT>(marker);
+            let sig = crypto::sign_bound_checked(&sk, &pk, &[0x52; 32]).unwrap();
+            let left = deepest_leftover(&snapshot::<DEEP_PROBE>(), marker);
+            assert!(left < OWN_FRAMES, "crypto::sign_bound_checked (cold) left signer bytes {left} bytes below the caller");
+            std::hint::black_box(&sig);
+
+            paint::<DEEP_PAINT>(marker);
+            let pair = crypto::generate_cold_keypair_secret().unwrap();
+            let left = deepest_leftover(&snapshot::<DEEP_PROBE>(), marker);
+            assert!(left < OWN_FRAMES, "crypto::generate_cold_keypair_secret left bytes {left} bytes below the caller");
+            drop(pair);
+
+            paint::<DEEP_PAINT>(marker);
+            let pair = crypto::generate_cold_keypair_from_seed_secret(&[0x53; 32]).unwrap();
+            let left = deepest_leftover(&snapshot::<DEEP_PROBE>(), marker);
+            assert!(left < OWN_FRAMES, "crypto::generate_cold_keypair_from_seed_secret left bytes {left} bytes below the caller");
+            drop(pair);
+        }
+        (seed_windows_after_scrub, raw_slhdsa_stack_reach().3)
     });
-    println!("windows of SK.seed ‖ SK.prf in the dead stack after the raw SHAKE-256s signer: \
-              {found_after_scrub} after scrub_stack, {found_after_deep_scrub} after scrub_stack_deep \
-              (signer reach {sign256} bytes)");
-    assert_eq!(found_after_deep_scrub, 0, "the deep scrub left a copy of the SLH-DSA secret seeds");
-    if sign256 > gnb_secret::STACK_SCRUB_BYTES + 16 * 1024 {
-        // The signer wrote below the ordinary scrub. Whether a copy of the
-        // SEEDS lies there depends on the frame layout of the build, so the
-        // count is reported, not required; the reach is the requirement.
-        assert!(sign256 <= gnb_secret::DEEP_STACK_SCRUB_BYTES);
-    }
+    // Whether a copy of the SEEDS themselves lies below the ordinary scrub
+    // depends on the frame layout of the build: reported, not required.
+    println!("after the raw SHAKE-256s signer and the ordinary scrub: {seed_windows_after_scrub} windows of \
+              SK.seed ‖ SK.prf in the dead stack (signer reach {sign256} bytes, scrub {SCRUB})");
+    assert!(sign256 > SCRUB, "the SHAKE-256s signer is expected to reach past the ordinary scrub ({sign256} bytes)");
 }
