@@ -89,6 +89,15 @@ surface (C code parsing peer-supplied keys and ciphertexts) and CPU cost
   after the responder's two signatures over it verified, so the abort tells an
   attacker nothing a failed first record would not. It would **not** be safe
   for a long-lived HQC key (a decryption-failure oracle).
+- **The C functions are called directly, never through the crate's Rust
+  wrapper.** Besides keeping secrets in `Copy` arrays (the reason the other
+  wrappers are not used either), `pqcrypto_hqc::hqc256::decapsulate` asserts
+  that the C function returned 0 (`pqcrypto-hqc` 0.2.2, `src/hqc256.rs`), so
+  a ciphertext that fails decapsulation makes it **panic**: a remote peer
+  could stop a thread of a node that used it. The unit test
+  `hqc256_decapsulation_rejects_explicitly_and_never_returns_the_rejection_value`
+  records that behaviour, and `secret_hygiene` fails the build if production
+  code names the wrapper's functions.
 - **One byte string per value.** A public key or ciphertext with a set bit
   above the 57,637 bits of its vector is refused before the C code runs
   (`hqc256_public_key_is_canonical`, `hqc256_ciphertext_is_canonical`). The C

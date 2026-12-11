@@ -76,6 +76,15 @@ jobs:
         run: |
           python3 reference/descriptor_test.py -v
           python3 reference/descriptor_vectors.py --check
+      # docs/DESIGN-p2p-handshake-v-next.md (P2P handshake version 3): message
+      # encodings and size limits, transcript hashes, the HKDF-SHA-512 key
+      # schedule and the version rule, with RFC 5869 and RFC 7748 self-tests;
+      # the Rust code checks the same file in the unit tests of
+      # node/src/transport/handshake_v3.rs (`vectors_*`).
+      - name: P2P handshake version 3 reference and reproducible vectors
+        run: |
+          python3 reference/p2p_handshake_v3.py
+          python3 reference/p2p_handshake_v3.py --check
       # docs/CONSENSUS.md "PoWit" (PoWit audit findings 1 and 4, second
       # hardening activation): attestation messages, witness sets, the
       # two-thirds threshold and the evidence epochs; the Rust code checks the
@@ -280,8 +289,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: pqcrypto-internals (tests/vendor_pin.rs + unit tests)
         run: cargo test -p pqcrypto-internals --locked
-      - name: Clean-variant guard (Falcon-1024, ML-DSA-65)
+      - name: Clean-variant guard (Falcon-1024, ML-DSA-65, HQC-256)
         run: sh scripts/falcon-clean-guard.sh
+      # P2P handshake KEMs: rebuild the first known-answer case of ML-KEM-768,
+      # ML-KEM-1024 and HQC-256 (revision hqc-submission_2023-04-30) from the
+      # C sources cargo just compiled, and compare with the digests PQClean
+      # pins and with the fixtures of crates/gnb-secret/tests/vectors/
+      # (KEM-KAT-PROVENANCE.md). Needs the crate sources: after the guard.
+      - name: KEM known answers from the pinned C sources (ML-KEM, HQC-256)
+        run: sh scripts/pq-kem-kat.sh
 
   # WAL-5: the committed browser wallet core must be reproducible from source.
   # Rebuild it with the pinned toolchain (rust-toolchain.toml, 1.94.1) and the
