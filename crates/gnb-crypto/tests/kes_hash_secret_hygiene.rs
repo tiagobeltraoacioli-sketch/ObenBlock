@@ -163,7 +163,7 @@ fn key_version_2_leaves_no_secret_in_dead_stack() {
     let stack = dead_stack_below_caller();
     assert_eq!(&signer.secret_bytes()[9..41], &seed1[..]);
     // Forward security: the erased seed is nowhere, nor is the new one.
-    assert_no_residue(&stack, "KesHashSigner::evolve_to", &[&seed0, &seed1]);
+    assert_no_residue(&stack, "KesHashSigner::evolve_to", &[&seed0[..], &seed1[..]]);
 
     // ── Rebuilding a signer from stored state (a key file being opened) ───
     let state = signer.secret_bytes();
