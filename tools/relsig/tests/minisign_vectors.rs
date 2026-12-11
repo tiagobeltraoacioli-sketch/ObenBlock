@@ -184,7 +184,7 @@ fn find_rsign() -> Option<std::path::PathBuf> {
 #[test]
 fn a_live_rsign_signature_verifies() {
     let Some(rsign) = find_rsign() else {
-        eprintln!("SKIPPED: rsign is not installed (cargo install rsign2); the committed rsign vector is still checked");
+        common::skipped("a_live_rsign_signature_verifies", "rsign is not installed (cargo install rsign2); the committed rsign vector is still checked");
         return;
     };
     let tmp = tempfile::tempdir().unwrap();

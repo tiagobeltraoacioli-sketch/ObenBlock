@@ -1,0 +1,78 @@
+name: relsig
+
+# tools/relsig is its own Cargo workspace (docs/RELEASE-SIGNING.md): the
+# root workspace's jobs in ci.yml do not build or test it. This workflow
+# does, and holds its dependency graph to the same supply-chain policy.
+
+on:
+  push:
+    paths:
+      - "tools/relsig/**"
+      - "deploy/obenblock-launch/**"
+      - "docs/RELEASE-SIGNING.md"
+      - ".github/workflows/relsig.yml"
+  pull_request:
+    paths:
+      - "tools/relsig/**"
+      - "deploy/obenblock-launch/**"
+      - "docs/RELEASE-SIGNING.md"
+      - ".github/workflows/relsig.yml"
+  schedule:
+    - cron: "41 3 * * *"   # nightly: a new advisory against the pinned graph
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/rsign
+            tools/relsig/target
+          key: relsig-${{ runner.os }}-${{ hashFiles('tools/relsig/Cargo.lock', 'rust-toolchain.toml') }}
+      # The live minisign test signs with the real tool (a throwaway key in
+      # the test's own temporary directory). Exact release: the one the
+      # committed vector was made with.
+      - name: rsign (minisign-compatible signer, for the live vector test)
+        run: test -x ~/.cargo/bin/rsign || cargo install rsign2 --version 0.6.7 --locked
+      # RELSIG_REQUIRE_TOOLS=1: a test that would skip for a missing tool
+      # (python3, bash, rsign) fails instead.
+      - name: Tests (ACVP vectors, differential tests, every refusal, the launch kit with the real binary)
+        env:
+          RELSIG_REQUIRE_TOOLS: "1"
+        run: cargo test --locked --manifest-path tools/relsig/Cargo.toml
+      - name: Release build
+        run: cargo build --release --locked --manifest-path tools/relsig/Cargo.toml
+      - name: Clippy
+        run: cargo clippy --locked --all-targets --manifest-path tools/relsig/Cargo.toml
+      - name: The Python reference reproduces the fixed manifest vector
+        run: |
+          python3 -I tools/relsig/reference/relsig_manifest.py check \
+            --dir tools/relsig/tests/vectors/release-v1/artifacts \
+            --manifest tools/relsig/tests/vectors/release-v1/manifest
+      - name: Launch kit tests (release signature gate with a stub; the rest of the kit)
+        run: python3 deploy/obenblock-launch/test_launch_kit.py -v ReleaseSignatures Scripts
+
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The same exact tool releases as ci.yml's supply-chain job.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.20.2,cargo-audit@0.22.2
+      - name: cargo deny (advisories, bans, licenses, sources; tools/relsig/deny.toml)
+        run: cargo deny --manifest-path tools/relsig/Cargo.toml check --config tools/relsig/deny.toml
+      - name: cargo audit
+        run: cargo audit --file tools/relsig/Cargo.lock

@@ -124,6 +124,16 @@ impl Signer256 {
     }
 }
 
+/// A test that needs an external tool that is missing: say so on standard
+/// error and let the caller return; with `RELSIG_REQUIRE_TOOLS=1` (the CI
+/// job) fail instead, so a skipped test cannot pass for a run one.
+pub fn skipped(test: &str, why: &str) {
+    if std::env::var_os("RELSIG_REQUIRE_TOOLS").is_some_and(|v| v == "1") {
+        panic!("{test}: {why} (RELSIG_REQUIRE_TOOLS=1: not skipped)");
+    }
+    eprintln!("SKIPPED {test}: {why}");
+}
+
 /// The path of the `relsig` binary built for this test run.
 pub fn relsig_bin() -> &'static str {
     env!("CARGO_BIN_EXE_relsig")

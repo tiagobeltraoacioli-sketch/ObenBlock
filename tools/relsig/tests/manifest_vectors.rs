@@ -103,7 +103,7 @@ fn reference_script() -> PathBuf {
 fn python() -> Option<&'static str> {
     let ok = Command::new("python3").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
     if !ok {
-        eprintln!("SKIPPED: python3 is not installed; the Python reference was not compared");
+        common::skipped("manifest_vectors", "python3 is not installed; the Python reference was not compared");
     }
     ok.then_some("python3")
 }
