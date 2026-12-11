@@ -1,25 +1,43 @@
-# Witness key version 2: Falcon-1024 AND a hash-based one-time signature
+# Witness key version 2: ML-DSA-65 AND Falcon-1024 AND a hash-based one-time signature
 
 Status: implemented behind a gate that is `NEVER` on ObenBlock mainnet
 (`core::activation_kes_hash`). Nothing below changes a byte that an existing
 network validates or produces while the gate is at its default.
 
-Sources of the decisions recorded here:
-
-- Coordinator's brief of the post-quantum hardening round (2026-12-10),
-  package OB-KESH: add a hash-based signature next to the witnesses' lattice
-  one, standard construction only, stateful one-time keys, gated.
-- Owner decision of 2026-12-10, relayed by the coordinator while this work
-  was in progress (it replaces decision D2 of the brief for this package):
-  the new key version signs with **Falcon-1024 AND the hash-based signature**;
-  ML-DSA-65 is not part of the new key version; the Falcon half is bound to
-  the new version; the one-time leaf is a function of the duty; whether old
-  keys stay acceptable after the gate is a parameter this document defines.
+DRAFT MARKER: a value written `@@NAME@@` in §4, §9 and §11 is a measured
+number that has not been filled in yet; while one remains, this document is
+not final and §14 says what was and was not run.
 
 Code: `crates/gnb-crypto/src/core/hashsig.rs` (the standard primitive),
 `core/kes_hash.rs` (the key version), `core/activation_kes_hash.rs` (the
 gate), `node/src/powit_signer.rs` (the signer's record). Executable
 reference: `reference/obb_kes_hash.py`.
+
+## 0. Decisions this document records, in order
+
+All three are of 2026-12-10, during the post-quantum hardening round, package
+OB-KESH. The branch history shows all three; only the last is on the
+consensus path.
+
+1. **Brief, decision D2.** Keep the witnesses' hybrid ML-DSA-65 ‖ Falcon-1024
+   KES leaf and add a hash-based signature next to it; standard construction
+   only, stateful one-time keys, gated.
+2. **Owner decision relayed by the coordinator (about 20:15 local).** The new
+   key version signs with Falcon-1024 AND the hash-based signature; ML-DSA-65
+   is not part of it; the one-time leaf is a function of the duty; whether
+   old keys stay acceptable after the gate is a parameter this document
+   defines. Built as commit `fd3ce1e` (a Falcon-only leaf). That code is in
+   the branch history and nowhere on the consensus path of the tip.
+3. **Owner decision relayed by the coordinator (about 21:20 local), final for
+   this round.** ML-DSA-65 stays: the new signature is **ML-DSA-65 AND
+   Falcon-1024 AND the hash-based signature, all three must verify.** The
+   leaf of the new key version is the hybrid key pair exactly as a version 1
+   leaf has it, plus hash-based one-time keys. The key carries a **scheme
+   identifier** in what is registered and signed, so that a leaner scheme
+   (Falcon-1024 and hash-based only) can be admitted later by its own gate
+   without a new format; in this round only the triple scheme is implemented
+   and admitted and every other scheme value is refused. The lattice
+   signatures are bound to the new version and scheme.
 
 ## 1. Why
 
@@ -30,18 +48,21 @@ hybrid ML-DSA-65 ‖ Falcon-1024 leaf: two schemes of one family. A break of
 structured lattices would let anyone sign for every witness, justify and
 finalize conflicting checkpoints, and forge evidence against honest keys.
 
-A version 2 key signs every duty with two unrelated families, and both
-signatures must verify:
+A version 2 key of scheme 1 signs every duty three times, with two unrelated
+families, and all three signatures must verify:
 
-| half | scheme | rests on |
+| part | scheme | rests on |
 |---|---|---|
-| lattice | Falcon-1024, the repository's `clean` implementation, canonical compact encoding | NTRU lattices (SIS over NTRU) |
+| lattice, component 1 | ML-DSA-65 (FIPS 204), the implementation version 1 leaves and wallets use | module lattices (MLWE, MSIS) |
+| lattice, component 2 | Falcon-1024, the repository's `clean` implementation, canonical compact encoding | NTRU lattices (SIS over NTRU) |
 | hash | WOTS+ under an XMSS tree, FIPS 205 §5 and §6, SHAKE256, n = 32 | SHAKE256 only |
 
-Finality then holds if either family holds. The Falcon half, which is
-existing and reviewed code, also covers a mistake in the new hash code; the
-hash half covers a lattice break. A version 2 vote is also about 2.6 kB
-smaller than a version 1 vote (§9).
+Finality then holds if either family holds. The lattice half is the existing
+leaf, existing and reviewed code, and also covers a mistake in the new hash
+code; the hash half covers a break of both lattice schemes. Nothing of a
+version 1 signature is removed: a version 2 signature is a version 1 leaf
+signature (over bound messages, §4) plus the hash half, about 2.7 kB more
+per signature (§9).
 
 ## 2. The standard used, and why this one
 
@@ -85,17 +106,19 @@ What is **not** from FIPS 205 is listed in §12 for external review.
 ## 3. The key
 
 `d` is the key's depth (`1..=16`, default 12 = 4,096 epochs, as version 1);
-`chain_id` the chain's 32-bit id. SHA3-256 with a domain tag, as version 1:
+`chain_id` the chain's 32-bit id; `scheme` the key's scheme identifier (one
+byte; `0x01` in this round). SHA3-256 with a domain tag, as version 1; no
+tag is a prefix of another:
 
 ```
 seed_{e+1} = SHA3("OBB-KES-v2/step"   ‖ seed_e)                       32 bytes, secret
-fseed_e    = SHA3("OBB-KES-v2/falcon" ‖ seed_e)                       seeds epoch e's Falcon-1024 key generation
+lseed_e    = SHA3("OBB-KES-v2/leaf"   ‖ seed_e)                       seeds epoch e's hybrid key generation
 SK.seed_e  = SHA3("OBB-KES-v2/xmss"   ‖ seed_e)                       epoch e's one-time secrets
-PK.seed    = SHA3("OBB-KES-v2/pkseed" ‖ u32le(chain_id) ‖ u8(d) ‖ seed_0)   public
+PK.seed    = SHA3("OBB-KES-v2/pkseed" ‖ u32le(chain_id) ‖ u8(scheme) ‖ u8(d) ‖ seed_0)   public
 
-FL_e        = SHA3("OBB-KES-v2/fpk"   ‖ falcon_pk_e)                  falcon_pk_e: 1,793 bytes
-fnode       = SHA3("OBB-KES-v2/fnode" ‖ left ‖ right)
-falcon_root = Merkle root over FL_0 .. FL_{2^d - 1}
+L_e         = SHA3("OBB-KES-v2/lpk"   ‖ pk_e)                         pk_e: 3,749 bytes
+node        = SHA3("OBB-KES-v2/node"  ‖ left ‖ right)
+leaf_root   = Merkle root over L_0 .. L_{2^d - 1}
 
 xmss_root   = root of the FIPS 205 XMSS tree of height h' = d + 4, layer
               address 0, tree address 0, whose leaf 16·e + s is the WOTS+
@@ -103,36 +126,68 @@ xmss_root   = root of the FIPS 205 XMSS tree of height h' = d + 4, layer
                 leaf(16e + s)  = wots_pkGen(SK.seed_e, PK.seed, ADRS{WOTS_HASH, key pair 16e + s})
                 node(z, i)     = H(PK.seed, ADRS{TREE, height z, index i}, node(z-1, 2i) ‖ node(z-1, 2i+1))
 
-root        = SHA3("OBB-KES-v2/root" ‖ u32le(chain_id) ‖ u8(d) ‖ falcon_root ‖ PK.seed ‖ xmss_root)
+root        = SHA3("OBB-KES-v2/root" ‖ u32le(chain_id) ‖ u8(scheme) ‖ u8(d) ‖ leaf_root ‖ PK.seed ‖ xmss_root)
 ```
 
-Epoch `e`'s Falcon-1024 key pair is the output of the repository's key
-generator run on the seeded stream of `fseed_e`
-(`pqcrypto_internals::with_seeded_rng_scope`, the mechanism version 1 leaves
-and wallets use).
+**The leaf of an epoch is a version 1 leaf.** `pk_e` is the hybrid
+ML-DSA-65 ‖ Falcon-1024 public key in its suite 0x0001 envelope
+(`B1 0C 01 00 ‖ mldsa_pk[1,952] ‖ falcon_pk[1,793]`, 3,749 bytes), and the
+key pair is the output of `crypto::generate_keypair_from_seed_secret(lseed_e)`,
+the function `kes::leaf_keypair` calls for a version 1 leaf. Only the seed
+differs: it comes from this key version's own chain (tags `OBB-KES-v2/…`),
+so the same 32 root bytes used as a version 1 and as a version 2 seed give
+unrelated leaves.
 
 The epoch's sixteen one-time keys form the subtree of height 4 whose root is
 `node(4, e) = xmss_node(SK.seed_e, e, 4, PK.seed, ADRS)`, the standard's own
 function. A signer needs `SK.seed_e` for nothing outside that subtree.
 
-**Public key.** A witness key stays a `KesPublic { depth: u8, root: [u8; 32] }`
-with no change of any wire format:
+**Public key and scheme tag.** A witness key stays a
+`KesPublic { depth: u8, root: [u8; 32] }` with no change of any wire format.
+The byte that carried the depth is the key byte:
 
 ```
-depth = 0x80 | d        bit 7: key version 2; bits 5-6: zero; bits 0-4: d (1..=16)
-root  = the commitment above
-witness id = SHA3("GNB-KES-v1/id" ‖ u8(depth) ‖ root)[0..20]     (formula unchanged)
+key byte = 1 s s d d d d d
+           bit 7      : key version 2
+           bits 6-5   : scheme     01 = scheme 1: ML-DSA-65 AND Falcon-1024 AND hash-based (this document)
+                                   10 = scheme 2: reserved for Falcon-1024 AND hash-based; not implemented, refused
+                                   00, 11: no key
+           bits 4-0   : d, 1..=16
+           example    : scheme 1, d = 12  ->  0xAC
+root     = the commitment above
+witness id = SHA3("GNB-KES-v1/id" ‖ u8(key byte) ‖ root)[0..20]     (formula unchanged)
 ```
 
-A depth byte with bit 7 set was never a valid key (`kes::verify` requires
+`kes_hash::key_version` is the one place that reads the byte: bit 7 clear
+and bits 6-5 zero and `1 <= d <= 16` is a version 1 key (exactly the bytes
+`kes::verify` accepts today); bit 7 set, scheme `01` and `1 <= d <= 16` is a
+version 2 key of scheme 1; **every other byte is no key**, at any height on
+any network, including the reserved scheme 2. Of the 256 values, 16 + 16
+are keys.
+
+A key byte with bit 7 set was never a valid key (`kes::verify` requires
 `1 <= depth <= 16`), so below the gate a version 2 key is rejected by the
-code path that always rejected it. Every existing message already commits
-`u8(depth) ‖ root`: the PoCI v3 vote, the exit and the rejoin therefore
-commit the key version, the chain, both trees and `PK.seed` without a new
-message format. Registration needs no new transaction: a witness is
-registered by the share work credited to its 20-byte id, and the id commits
-the depth byte and the root, hence the hash-based root next to the Falcon
-root.
+code path that always rejected it.
+
+**The scheme is in what is registered and in what is signed**, without a new
+format:
+
+- *registered*: a witness is registered by the share work credited to its
+  20-byte id; the id commits the key byte (version, scheme, depth) and the
+  root, and the root commits the scheme again together with the chain, both
+  trees and `PK.seed`. No new transaction.
+- *signed*: every existing message already commits `u8(key byte) ‖ root`
+  (the PoCI v3 vote, the exit, the rejoin), so each duty digest names the
+  scheme; the two lattice signatures sign it once more in their component
+  messages (§4); the hash half is keyed by `PK.seed`, which commits it.
+
+**Admitting scheme 2 later** needs: its own gate next to
+`core::activation_kes_hash`, one more arm in `key_version`, a leaf of its
+own (a Falcon-1024 key alone) under the same tags with `scheme = 0x02`, and
+its verification. No message, wire format, record or RPC field changes: the
+key byte, `PK.seed`, the root and the component messages already carry the
+scheme. A scheme 1 and a scheme 2 key from one seed are unrelated keys
+(other `PK.seed`, other root, other id).
 
 ## 4. What is signed, and the signature
 
@@ -141,28 +196,37 @@ exists today and is unchanged:
 
 | duty | `m` | defined in |
 |---|---|---|
-| vote | `SHA3(u32le(18) ‖ "OBB-POCI-v1/attest" ‖ u32le(chain_id) ‖ config_id ‖ u8(depth) ‖ root ‖ source ‖ target)` | DESIGN-obenblock-poci.md §2 |
-| exit | `SHA3(u32le(17) ‖ "OBB-POWIT-v1/exit" ‖ u32le(chain_id) ‖ u8(depth) ‖ root ‖ u64le(epoch))` | DESIGN-obenblock.md §5.2 |
-| rejoin | `SHA3(u32le(18) ‖ "OBB-POCI-v1/rejoin" ‖ u32le(chain_id) ‖ u8(depth) ‖ root ‖ u64le(epoch))` | DESIGN-obenblock-poci.md §4.1 |
+| vote | `SHA3(u32le(18) ‖ "OBB-POCI-v1/attest" ‖ u32le(chain_id) ‖ config_id ‖ u8(key byte) ‖ root ‖ source ‖ target)` | DESIGN-obenblock-poci.md §2 |
+| exit | `SHA3(u32le(17) ‖ "OBB-POWIT-v1/exit" ‖ u32le(chain_id) ‖ u8(key byte) ‖ root ‖ u64le(epoch))` | DESIGN-obenblock.md §5.2 |
+| rejoin | `SHA3(u32le(18) ‖ "OBB-POCI-v1/rejoin" ‖ u32le(chain_id) ‖ u8(key byte) ‖ root ‖ u64le(epoch))` | DESIGN-obenblock-poci.md §4.1 |
 
 (Witness shares are proofs of work that name a witness id. They carry no
-signature and are untouched.)
+signature and are untouched: their size does not change.)
 
 For a duty with digest `m`, signed in epoch `e` with one-time slot `s` (§5):
 
-- **Falcon half.** Epoch `e`'s Falcon-1024 key signs the 47 bytes
+- **Lattice half.** Each component of epoch `e`'s hybrid key signs its own
+  48 bytes:
 
   ```
-  "OBB-KES-v2/sig" (14 bytes) ‖ 0x02 ‖ m (32 bytes)
+  ML-DSA-65   signs  "OBB-KES-v2/sig" (14 bytes) ‖ u8(scheme) ‖ 0x01 ‖ m (32 bytes)
+  Falcon-1024 signs  "OBB-KES-v2/sig" (14 bytes) ‖ u8(scheme) ‖ 0x02 ‖ m (32 bytes)
   ```
 
-  `0x02` is the component tag suite signatures use for Falcon-1024. This is
-  the technique of suite 0x0003 (a version-specific tag inside what Falcon
-  signs, `crypto::bound_component_message` = `"GNB-TXSIG-v3" ‖ suite ‖
-  component ‖ digest`): no other Falcon signer of this repository signs a
-  message with this prefix, so the half cannot be moved into or out of a
-  suite 0x0001 signature (legacy or sighash v3), a suite 0x0003 signature or
-  a version 1 leaf signature (§10, tests).
+  `0x01` / `0x02` are the component ids suite signatures use
+  (`crypto::COMPONENT_MLDSA65`, `COMPONENT_FALCON1024`). This is the
+  repository's suite-bound context technique (`crypto::bound_component_message`
+  = `"GNB-TXSIG-v3" ‖ u16le(suite) ‖ component ‖ digest`, 47 bytes) with this
+  key version's own tag and the scheme where the suite stands. A version 1
+  leaf signs the bare digest `m` with both components; a suite 0x0001 or
+  0x0002 transaction signs the bare sighash (legacy) or a message starting
+  with `"GNB-TXSIG-v3"`; suite 0x0003's Falcon half signs a message starting
+  with `"GNB-TXSIG-v3"`. No other signer of this repository signs a message
+  with the prefix `"OBB-KES-v2/sig"`, so neither lattice signature can be
+  moved into or out of a version 1 leaf signature, a suite 0x0001 signature
+  (legacy or sighash v3), a suite 0x0002 signature or a suite 0x0003
+  signature, and a signature made for one scheme or component is not one for
+  another (§10, tests in every direction).
 - **Hash half.** `SIG_XMSS = xmss_sign(m, SK.seed_e, 16e + s, PK.seed, ADRS)`
   for the tree of height `d + 4`: the WOTS+ signature of `m` by leaf
   `16e + s` and its authentication path. WOTS+ signs `m` itself; the one-time
@@ -172,36 +236,47 @@ The signature travels in the existing `KesSignature`:
 
 ```
 index    u32      = e
-leaf_pk  bytes    = falcon_pk_e, exactly 1,793 bytes
-path     [32]·d   = the Falcon tree's sibling hashes of leaf e, bottom up
-sig      bytes    = u16le(falcon_len) ‖ falcon_sig ‖ PK.seed[32] ‖ sig_wots[2,144] ‖ AUTH[(d + 4)·32]
+leaf_pk  bytes    = pk_e, exactly 3,749 bytes (suite 0x0001 envelope, as a version 1 leaf)
+path     [32]·d   = the leaf tree's sibling hashes of leaf e, bottom up
+sig      bytes    = u16le(lattice_len) ‖ lattice_sig ‖ PK.seed[32] ‖ sig_wots[2,144] ‖ AUTH[(d + 4)·32]
+
+lattice_sig       = B1 0C 01 00 ‖ mldsa_sig[3,309] ‖ falcon_sig
 ```
 
-`falcon_sig` is the canonical compact encoding (header `0x3A`, 40-byte
-nonce, compressed coefficients; the padded form is refused).
-`sig_wots` is `len · n = 67 · 32` bytes, `AUTH` holds `d + 4` nodes bottom
-up. The length of `sig` must be exactly `2 + falcon_len + 32 + 2,144 +
-32 (d + 4)`. Wire encoding of a `KesSignature` (unchanged):
+`lattice_sig` has the encoding of a version 1 leaf signature (the canonical
+suite 0x0001 signature envelope): `mldsa_sig` is the fixed-length ML-DSA-65
+signature, `falcon_sig` the canonical compact Falcon-1024 encoding (header
+`0x3A`, 40-byte nonce, compressed coefficients; the padded form is refused).
+`lattice_len <= 4 + 3,309 + @@FALCON_MAX@@`. `sig_wots` is `len · n = 67 · 32`
+bytes, `AUTH` holds `d + 4` nodes bottom up. The length of `sig` must be
+exactly `2 + lattice_len + 32 + 2,144 + 32 (d + 4)`. Wire encoding of a
+`KesSignature` (unchanged):
 `u32le index ‖ varint ‖ leaf_pk ‖ varint ‖ sig ‖ u8 path_len ‖ path`.
 
-**Verification** of `(depth, root)`, epoch `e`, slot `s`, digest `m`
+**Verification** of `(key byte, root)`, epoch `e`, slot `s`, digest `m`
 (`kes_hash::verify`):
 
-1. `depth & 0xE0 == 0x80` and `d = depth & 0x1F` in `1..=16`; `e < 2^d`;
-   `s < 16`.
-2. `index == e`; `path` has `d` entries; `leaf_pk` is 1,793 bytes; `sig` has
-   the exact length for `d`.
-3. `falcon_root'` = the root of the path from `SHA3("OBB-KES-v2/fpk" ‖ leaf_pk)`
+1. The key byte is a version 2 key of an admitted scheme (scheme 1) with
+   `d` in `1..=16`; `e < 2^d`; `s < 16`.
+2. `index == e`; `path` has `d` entries; `leaf_pk` is 3,749 bytes; `sig` has
+   the exact length for `d` and its `lattice_len`.
+3. `leaf_root'` = the root of the path from `SHA3("OBB-KES-v2/lpk" ‖ leaf_pk)`
    at index `e`.
 4. `xmss_root' = xmss_pkFromSig(16e + s, sig_wots ‖ AUTH, m, PK.seed, ADRS)`
    (FIPS 205 Algorithm 11, height `d + 4`).
-5. `SHA3("OBB-KES-v2/root" ‖ u32le(chain_id) ‖ u8(d) ‖ falcon_root' ‖ PK.seed ‖ xmss_root') == root`.
-6. Falcon-1024 verifies `falcon_sig` (canonical) under `leaf_pk` over
-   `"OBB-KES-v2/sig" ‖ 0x02 ‖ m`.
+5. `SHA3("OBB-KES-v2/root" ‖ u32le(chain_id) ‖ u8(scheme) ‖ u8(d) ‖ leaf_root' ‖ PK.seed ‖ xmss_root') == root`.
+6. `lattice_sig` is a canonical suite 0x0001 signature encoding and
+   `leaf_pk` a suite 0x0001 public key.
+7. ML-DSA-65 verifies `mldsa_sig` under the key's ML-DSA part over
+   `"OBB-KES-v2/sig" ‖ u8(scheme) ‖ 0x01 ‖ m`.
+8. Falcon-1024 verifies `falcon_sig` (canonical) under the key's Falcon part
+   over `"OBB-KES-v2/sig" ‖ u8(scheme) ‖ 0x02 ‖ m`.
 
-All six must hold. Steps 3 to 5 bind the Falcon key of the epoch, `PK.seed`
+All eight must hold. Steps 3 to 5 bind the hybrid key of the epoch, `PK.seed`
 and the one-time key of the slot to the witness key in one commitment; a
-half taken from another epoch, slot, witness or chain fails step 5.
+part taken from another epoch, slot, witness, scheme or chain fails step 5.
+Steps 7 and 8 are both evaluated (no early exit between the two lattice
+components).
 
 ## 5. One-time keys: the leaf is the duty
 
@@ -252,7 +327,7 @@ Three layers, each sufficient for an honest single signer:
    `PK.seed`; another chain's id is refused, since every message would
    differ under the same one-time keys), and remembers for its lifetime the
    digest each leaf signed: another digest for the same leaf is refused. A
-   signature that does not verify is not returned.
+   signature that does not verify (all three parts) is not returned.
 2. **The vote record** (`node/src/powit_signer.rs`). For a version 2 key
    the record (`powit-votes-<keyid>.json`, format
    `gnb-powit-vote-record/2`) carries a list `leaves`: one entry per
@@ -278,7 +353,7 @@ that sees neither chain nor pool) and signs a second, different vote for a
 target height: (a) the pair is a PoCI double vote and the key is banned for
 100 epochs (§7), as for version 1; (b) the two WOTS+ signatures reveal, per
 chain, the lower of the two positions, so the hash half of that one leaf no
-longer protects further messages for that same target height. The Falcon
+longer protects further messages for that same target height. The lattice
 half of the leaf and every other leaf are unaffected.
 
 ## 7. Evidence
@@ -293,8 +368,9 @@ No new rule. The existing ones, and how one-time keys map onto them:
   votes under one one-time key are therefore two votes for one target
   height. If they name the same configuration and different targets, that
   is the existing double vote, and the existing ban applies. The evidence
-  carries both halves of both votes; forging evidence against an honest
-  version 2 key needs a Falcon forgery AND a WOTS+ forgery.
+  carries all three signatures of both votes; forging evidence against an
+  honest version 2 key needs an ML-DSA-65 forgery AND a Falcon-1024 forgery
+  AND a WOTS+ forgery.
 - Two votes for one target height that differ only in source, or that name
   different configurations, are not evidence today (DESIGN-obenblock-poci.md
   §5 explains why: a vote naming another configuration counts nowhere).
@@ -315,7 +391,7 @@ height, or the opening height of an exit's or rejoin's epoch. The rule
 needs no block context, so a block, the pool and a finality certificate
 judge a signature identically.
 
-| | activation `A`: version 2 valid iff duty height >= `A` | legacy sunset `S`: version 1 valid iff duty height < `S` |
+| | activation `A`: version 2 (scheme 1) valid iff duty height >= `A` | legacy sunset `S`: version 1 valid iff duty height < `S` |
 |---|---|---|
 | ObenBlock mainnet | `NEVER` | `NEVER` |
 | ObenBlock regtest | `0` | `NEVER` |
@@ -326,6 +402,10 @@ with the arguments they had before; a version 2 key is a key with an
 out-of-range depth byte, invalid as before. No message, id, `config_id` or
 vector changes at any gate value: the formats are unchanged, and
 configurations name witness ids, not key versions.
+
+The gate admits **scheme 1 only**. The reserved scheme 2 has no gate and no
+code: its key byte is no key at any height on any network. Admitting it is
+a separate hard fork with its own height (§3).
 
 **The transition parameter.** The default, `S = NEVER`, means: *a version 1
 key stays valid until its witness registers a version 2 key and moves its
@@ -354,41 +434,74 @@ Scheduling `A` and later `S` are hard forks and the owner's decision.
 
 ## 9. Sizes and limits
 
-Measured by `crates/gnb-crypto/tests/kes_hash_cost.rs` on the machine of §11
-(depth 12; a Falcon-1024 compact signature varies by a few bytes around
-@@FALCON_LEN@@):
+A version 2 signature is a version 1 signature plus the hash half, so every
+object that carries a witness signature **grows**. What the hash half adds
+to one signature does not depend on the Falcon signature's length:
 
-| object | version 1 | version 2 |
-|---|---|---|
-| leaf public key carried | 3,749 (enveloped ML-DSA-65 ‖ Falcon-1024) | 1,793 (Falcon-1024) |
-| `sig` field | @@V1_SIG@@ | @@V2_SIG@@ (= 2 + falcon + 32 + 2,144 + 512) |
-| vote (attestation), wire | @@V1_VOTE@@ | @@V2_VOTE@@ |
-| exit / rejoin, wire | @@V1_EXIT@@ | @@V2_EXIT@@ |
-| PoCI evidence (two votes) | @@V1_EVIDENCE@@ | @@V2_EVIDENCE@@ |
-| witness share | unchanged | unchanged (no signature) |
+```
+2 (length prefix) + 32 (PK.seed) + 2,144 (WOTS+) + 32 (d + 4) (XMSS path)
+= 2,690 bytes at d = 12, 2,818 bytes at d = 16
+```
 
-Every version 2 object is smaller than its version 1 counterpart, so no
-limit that holds for version 1 can be exceeded by version 2:
+Measured by `crates/gnb-crypto/tests/kes_hash_cost.rs` (`sizes_fit_every_limit`),
+depth 12. A Falcon-1024 compact signature varies by a few bytes from one
+signature to the next; "longest" puts the longest one the implementation can
+return (@@FALCON_MAX@@ bytes) in every signature:
 
-| limit | value | largest version 2 use |
-|---|---|---|
-| `kes::MAX_LEAF_PK_LEN` | 8,192 | 1,793 |
-| `kes::MAX_LEAF_SIG_LEN` | 8,192 | 4,280 at `d = 16` with the longest Falcon signature (compile-time assertion) |
-| KES path entries | 16 | `d` |
-| P2P PoWit item (`network::MAX_WIRE_POWIT_ITEM`) | 40,960 | evidence, @@V2_EVIDENCE@@ |
-| PoWit section of a block: 32 votes + 4 evidence + 4 exits + 4 rejoins | counts, then bytes against `MAX_BLOCK_SIZE` = 1,000,000 | @@V2_SECTION@@ (version 1: @@V1_SECTION@@) |
-| block template | the section's real bytes are subtracted from the transaction budget (`node/src/template.rs`) | no change of rule |
-| body commitment | covers the whole section, both halves of every signature included | no change of rule |
-| finality certificate | no byte limit; one entry per voter | @@V2_CERT_ENTRY@@ per voter (version 1: @@V1_CERT_ENTRY@@) |
-| `getfinalitycertificate` | returns the certificate's wire bytes as hex; no limit of its own | smaller |
+| object | version 1, measured | version 2, measured | version 1, longest | version 2, longest |
+|---|---|---|---|---|
+| leaf public key carried | 3,749 | 3,749 (the same hybrid key) | | |
+| `sig` field | @@V1_SIG@@ | @@V2_SIG@@ | @@V1_SIG_MAX@@ | @@V2_SIG_MAX@@ |
+| vote (attestation), wire | @@V1_VOTE@@ | @@V2_VOTE@@ | @@V1_VOTE_MAX@@ | @@V2_VOTE_MAX@@ |
+| exit, wire | @@V1_EXIT@@ | @@V2_EXIT@@ | @@V1_EXIT_MAX@@ | @@V2_EXIT_MAX@@ |
+| rejoin, wire | @@V1_REJOIN@@ | @@V2_REJOIN@@ | @@V1_REJOIN_MAX@@ | @@V2_REJOIN_MAX@@ |
+| PoCI evidence (two votes) | @@V1_EVIDENCE@@ | @@V2_EVIDENCE@@ | @@V1_EVIDENCE_MAX@@ | @@V2_EVIDENCE_MAX@@ |
+| certificate entry (one voter) | @@V1_CERT@@ | @@V2_CERT@@ | @@V1_CERT_MAX@@ | @@V2_CERT_MAX@@ |
+| witness share | unchanged | unchanged (no signature) | | |
+
+Every limit such an object meets, with the longest signatures:
+
+| limit | value | largest version 2 use | must it grow? |
+|---|---|---|---|
+| `kes::MAX_LEAF_PK_LEN` | 8,192 | 3,749 | no |
+| `kes::MAX_LEAF_SIG_LEN` | 8,192 | @@V2_SIG_MAX16@@ at `d = 16` (compile-time assertion in `kes_hash`) | no |
+| KES path entries (`kes::MAX_DEPTH`) | 16 | `d` | no |
+| P2P PoWit item (`network::MAX_WIRE_POWIT_ITEM`) | 40,960 | evidence, @@V2_EVIDENCE_MAX16@@ at `d = 16` | no |
+| P2P frame (`transport::MAX_FRAME_PAYLOAD`) | 4,194,304 | a block, at most 1,000,000 | no |
+| PoWit section of a block, counts | 32 votes, 4 evidence, 4 exits, 4 rejoins | unchanged | no |
+| block size (`MAX_BLOCK_SIZE`) | 1,000,000 | a block full of version 2 items: @@V2_SECTION_MAX12@@ at `d = 12`, @@V2_SECTION_MAX16@@ at `d = 16` (version 1: @@V1_SECTION_MAX12@@ / @@V1_SECTION_MAX16@@) | no, see below |
+| block template | the section's real bytes are subtracted from the transaction budget (`node/src/template.rs`) | no change of rule | no |
+| body commitment | covers the whole section, all three signatures of every vote included | no change of rule | no |
+| finality certificate | no byte limit; one entry per voter | grows by the hash half per voter | no |
+| `getfinalitycertificate` | returns the certificate's wire bytes as hex; no limit of its own | twice the certificate's size in characters | no |
+
+**No constant has to grow for a version 2 vote to be valid, relayed, mined
+and certified**, at any depth up to 16 and with the longest signatures.
+
+**What does change is the room left for transactions** in a block whose
+PoWit section is full. The count limits are unchanged, each item is larger,
+and the template takes the section's bytes off the transaction budget: with
+every one of the 44 items present and of version 2, the section takes
+@@V2_SECTION_MAX12@@ bytes (version 1: @@V1_SECTION_MAX12@@), that is
+@@SECTION_DELTA12@@ bytes fewer for transactions in that block. Such a block
+is the worst case (32 distinct votes need 32 witnesses voting in one block,
+plus four evidence pairs, four exits and four rejoins at once); an ordinary
+block carries the votes of one slot. If the owner wants that worst case to
+leave as much transaction room as today, the constants to change behind the
+activation gate would be `MAX_BLOCK_SIZE` (+@@SECTION_DELTA16@@ bytes covers
+`d = 16`) or the per-block counts. Neither is changed here: block capacity
+is fee-market policy and not this package's to decide.
 
 ## 10. Security argument
 
-- **Unforgeability.** A valid version 2 signature needs a Falcon-1024
-  signature under the epoch's key and a WOTS+ signature under the duty's
-  one-time key, both bound to the witness key by one SHA3-256 commitment.
-  An attacker who breaks lattices still needs a WOTS+ forgery; one who
-  breaks the hash construction still needs a Falcon forgery.
+- **Unforgeability.** A valid version 2 signature needs an ML-DSA-65
+  signature and a Falcon-1024 signature under the epoch's hybrid key and a
+  WOTS+ signature under the duty's one-time key, all bound to the witness
+  key by one SHA3-256 commitment. An attacker who breaks both lattice
+  schemes still needs a WOTS+ forgery; one who breaks the hash construction
+  still needs both lattice forgeries. Compared with version 1 nothing is
+  weaker: the lattice half is the version 1 leaf signature over a bound
+  message.
 - **Hash half.** WOTS+ with tweakable hashing is the scheme whose security
   FIPS 205 relies on; forging under an unused key or forging a second
   message under a used key needs a (second) preimage or a target-collision
@@ -399,23 +512,29 @@ limit that holds for version 1 can be exceeded by version 2:
   security relies on the collision resistance of SHA3-256, which every
   signature of this chain already relies on. This is an assumption on top
   of FIPS 205, where WOTS+ signs values the signer computed itself; see §12.
-- **Falcon half not liftable.** Tests place one Falcon-1024 key pair in a
-  suite 0x0001 key, a suite 0x0003 key and a version 2 leaf, and show that
-  the Falcon signature made in any one context verifies in no other
-  (`the_falcon_half_is_not_liftable_in_any_direction`). The boundary of the
-  technique is stated as a test too: suite 0x0001's legacy signer signs any
-  bytes it is given; no consensus context signs 47 bytes of this form, and a
-  version 2 leaf key exists only inside the signer, which signs nothing
-  else.
-- **Forward security.** A signer at epoch `e` holds `seed_e`. The Falcon
-  secret key and the WOTS+ secrets of every earlier epoch derive from
+- **Lattice signatures not liftable.** Tests place one hybrid key pair
+  (ML-DSA-65 key M, Falcon-1024 key F) in a version 1 KES leaf, a suite
+  0x0001 key, M alone in a suite 0x0002 key, F in a suite 0x0003 key, and a
+  version 2 leaf, and show that a signature M or F makes in any one context
+  verifies in no other, whole or component by component, in both directions;
+  that a component signed under the other component's id is refused; and
+  that signatures made for another scheme value are refused
+  (`the_lattice_signatures_are_not_liftable_in_any_direction`). The boundary
+  of the technique is stated as a test too
+  (`the_boundary_of_the_tag_is_the_legacy_raw_signer`): the legacy signers of
+  suites 0x0001 and 0x0002 sign any bytes they are given; no consensus
+  context signs 48 bytes of this form, and a version 2 leaf key exists only
+  inside the signer, which signs nothing else.
+- **Forward security.** A signer at epoch `e` holds `seed_e`. The lattice
+  secret keys and the WOTS+ secrets of every earlier epoch derive from
   earlier seeds through SHA3-256, which the step erased, on disk first
   (the key file is rewritten durably before the signature is produced).
   An attacker who takes the machine at epoch `e` cannot sign epochs `< e`
-  with either half.
-- **Chain separation.** `chain_id` enters `PK.seed` and the root: the same
-  root seed on two chains gives two unrelated keys with unrelated one-time
-  keys, and a signature made on one chain fails step 5 on the other.
+  with any of the three.
+- **Chain and scheme separation.** `chain_id` and `scheme` enter `PK.seed`
+  and the root: the same root seed on two chains, or under two schemes,
+  gives unrelated keys with unrelated one-time keys, and a signature made
+  for one fails step 5 for the other.
 
 ## 11. Verification of the implementation, and cost
 
@@ -427,19 +546,23 @@ limit that holds for version 1 can be exceeded by version 2:
 | same, sigVer, 14 cases (2 valid) | NIST | `wots_pk_from_sig`, `xmss_pk_from_sig` on valid and modified signatures |
 | same, sigGen, 5 cases = 67 XMSS signatures | NIST | `wots_sign`, `xmss_sign` byte for byte, heights 4 and 8, 17 layer addresses |
 | `tests/hashsig_differential.rs` | RustCrypto `slh-dsa` (SLH-DSA-SHAKE-256f) | the same on pseudo-random keys; identical verdicts on mutations |
-| `tests/kes_hash_vectors.rs` | `reference/obb_kes_hash.py`, written from the text of FIPS 205 | the primitive again, and every byte of §3 to §5 except Falcon's own |
+| `tests/kes_hash_vectors.rs` | `reference/obb_kes_hash.py`, written from the text of FIPS 205 | the primitive again, and every byte of §3 to §5 except the lattice keys and signatures themselves |
 | `reference/obb_kes_hash_test.py` | NIST | the reference itself against the same NIST cases |
+
+The lattice half has no new primitive code: key generation, signing and
+verification are the calls a version 1 leaf and suite 0x0001 make.
 
 **Cost**, measured on @@MACHINE@@ (`tests/kes_hash_cost.rs`, @@PROFILE@@):
 
-| operation | time |
-|---|---|
-| key generation, whole key at depth 12 (4,096 Falcon key pairs + 65,536 one-time keys) | @@KEYGEN12@@ |
-| of which the hash tree | @@KEYGEN12_HASH@@ |
-| sign one duty (Falcon key generation and signature, the epoch's subtree, the paths, self-verification) | @@SIGN@@ |
-| verify one signature (both halves) | @@VERIFY@@ |
-| of which the hash half | @@VERIFY_HASH@@ |
-| version 1 verification, for comparison | @@VERIFY_V1@@ |
+| operation | version 2 | version 1 |
+|---|---|---|
+| key generation per epoch (one hybrid key pair; version 2 adds sixteen WOTS+ key pairs) | @@KEYGEN_EPOCH_V2@@ | @@KEYGEN_EPOCH_V1@@ |
+| of which the one-time subtree | @@KEYGEN_SUBTREE@@ | |
+| key generation, whole key at depth 12 (4,096 hybrid key pairs; version 2 adds 65,536 one-time keys) | @@KEYGEN12_V2@@ | @@KEYGEN12_V1@@ |
+| sign one duty | @@SIGN_V2@@ | @@SIGN_V1@@ |
+| verify one signature | @@VERIFY_V2@@ | @@VERIFY_V1@@ |
+| of which the hash half | @@VERIFY_HASH@@ | |
+| verify a block's 32 votes | @@VERIFY32_V2@@ | @@VERIFY32_V1@@ |
 
 ## 12. Fixed by this design, for external review
 
@@ -455,20 +578,26 @@ FIPS 205 defines the algorithms; these choices are ObenBlock's:
    chain (the forward-secure XMSS of Buchmann, Dahmen and Hülsing, 2011).
    Verification is the standard's, unchanged; only where the signer's
    secrets come from differs.
-3. **`PK.seed` derived from `seed_0`** with the chain id and depth, instead
-   of sampled independently.
+3. **`PK.seed` derived from `seed_0`** with the chain id, scheme and depth,
+   instead of sampled independently.
 4. **WOTS+ signs the duty digest directly** (§10), without a randomized
    message hash. One-time security against a chosen message is then the
    adaptive one; the known reduction to the tweakable hash loses a factor of
    about `len · w` (2^10), which n = 32 absorbs.
-5. **The Falcon message** `"OBB-KES-v2/sig" ‖ 0x02 ‖ m` and the SHA3-256
-   tags of §3.
-6. **The key commitment** and the use of bit 7 of the depth byte as the
-   version.
+5. **The component messages** `"OBB-KES-v2/sig" ‖ u8(scheme) ‖ u8(component)
+   ‖ m` (48 bytes) and the SHA3-256 tags of §3.
+6. **The key commitment**, and the key byte: bit 7 as the version, bits 6-5
+   as the scheme, the two scheme values assigned (1 = triple, 2 = reserved).
 7. **The duty to slot mapping** of §5 and the 16 slots per epoch.
-8. **The Falcon tree** is a second SHA3-256 Merkle tree with the structure
-   of version 1 and new tags, kept apart from the XMSS tree so that the
-   Falcon half does not depend on one-time state.
+8. **The leaf tree** is a second SHA3-256 Merkle tree with the structure of
+   version 1 and new tags, kept apart from the XMSS tree so that the lattice
+   half does not depend on one-time state.
+9. **The hybrid signature keeps the suite 0x0001 envelope** (`B1 0C 01 00`)
+   inside the version 2 signature although its components sign other
+   messages than a suite 0x0001 signature's: the envelope names the
+   encoding (which components, in which order, which canonical form), the
+   message tag names the context. A reviewer may prefer an envelope of its
+   own; the binding does not depend on it (§10).
 
 ## 13. Tests
 
@@ -477,8 +606,13 @@ In `crates/gnb-crypto`: `core/hashsig.rs` (unit), `core/kes_hash/tests.rs`,
 vector tests of §11. In `node`: `tests/kes_hash_signer.rs`.
 
 - Known-answer tests (§11).
-- A forged or altered leaf: every region of the signature, lengths, random
+- The key byte: the 32 bytes that are keys; scheme values 0, 2 and 3 are no
+  key, and nothing "signed" for such a key verifies.
+- A forged or altered leaf: every region of the signature (envelope, ML-DSA
+  part, Falcon part, `PK.seed`, chains, both paths), lengths, random
   one-time signature.
+- Each of the three signatures required on its own: with one of them
+  invalid and the other two valid, no vote.
 - The leaf of another epoch or slot; halves of two epochs mixed.
 - Authentication path substitution, both trees.
 - A signature moved between witnesses, between configurations, between
@@ -487,13 +621,54 @@ vector tests of §11. In `node`: `tests/kes_hash_signer.rs`.
   a simulated restore; exhaustion.
 - Forward security: the state after a step, refusal to go back, a rolled
   back epoch number refused against the trees.
-- The Falcon half in every other signature context, both directions.
-- The PoCI state machine with both key versions: one quorum, half-valid
-  votes rejected and not counted (valid Falcon with invalid hash half, and
-  the reverse), evidence, exits, and every gate value.
+- Both lattice components in every other signature context, both
+  directions; between components; between scheme values.
+- The PoCI state machine with both key versions: one quorum; a vote with a
+  valid lattice half and an invalid hash half, and a vote with a valid hash
+  half and one invalid lattice signature (each of the two), rejected,
+  invalidating a block and counted towards no quorum; evidence; exits; and
+  every gate value.
 - With the gates at their defaults the existing PoWit, PoCI, liveness and
   partition tests and every consensus vector pass unchanged.
 
 ## 14. Not done / not proven
 
-@@NOT_DONE@@
+Stated as of the last commit that touched this document; the package report
+(OB-KESH) carries the state of the test runs.
+
+1. **No external review.** The nine choices of §12 are this design's and
+   have been reviewed by nobody outside it. In particular nobody has checked
+   the adaptive one-time security claim of §12.4 beyond the citation, nor
+   the per-epoch `SK.seed` construction against the forward-secure XMSS
+   literature line by line.
+2. **No security proof** of the composition (hybrid leaf AND one-time
+   signature under one SHA3-256 commitment) is given; §10 is an argument.
+3. **Tree heights above 8 have no official vectors.** NIST's vectors cover
+   XMSS heights 4 and 8. Heights up to 20 are covered by the independent
+   Python reference (heights 5 to 7 in the vector file) and by the
+   algorithm being the same at every height, not by a third-party vector.
+4. **The witness id stays 20 bytes** (`SHA3(...)[0..20]`), as for version 1:
+   160 bits against a classical second preimage, about 80 bits against a
+   quantum collision search between two keys of one attacker. Unchanged by
+   this design and not improved by it.
+5. **Scheme 2 (Falcon-1024 AND hash-based) is reserved, not implemented.**
+   No code path accepts it and no test exercises a real scheme 2 key. The
+   Falcon-only leaf built under decision 2 (§0) is in the branch history
+   (`fd3ce1e`), not on the tip.
+6. **Suite 0x0004** (if another package of this round adds one) is not in
+   the non-liftability tests: it did not exist on this branch.
+7. **Full restore.** A restore of the key directory AND the data directory
+   to a state before a vote that the node then never sees again is not
+   detectable by any local file; it is caught only by evidence (§6).
+8. **The command-line exit and rejoin** (`gnb-cli powitexit`, `powitrejoin`)
+   rely on their message being a function of (chain, key, epoch), which
+   makes a second message under their one-time key impossible by
+   construction; they do not write the leaf ledger the node's duty writes.
+9. **Constant time.** The hash half is not written to be constant time
+   beyond what the SHAKE256 implementation gives; WOTS+ chain lengths depend
+   on the (public) message digest only. No side-channel analysis was done.
+10. **No network rehearsal.** Nothing was run on a multi-node network; the
+    node tests run in one process.
+11. **Activation is not scheduled** and no activation plan (how witnesses
+    generate and register version 2 keys, how weight moves, when a sunset
+    could be considered) is written beyond §8.

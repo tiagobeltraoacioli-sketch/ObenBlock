@@ -1,5 +1,6 @@
-//! Signer protection for witness key version 2 (Falcon-1024 AND hash-based
-//! one-time signatures; docs/DESIGN-powit-kes-hash.md §6).
+//! Signer protection for witness key version 2 (scheme 1: ML-DSA-65 AND
+//! Falcon-1024 AND hash-based one-time signatures;
+//! docs/DESIGN-powit-kes-hash.md §6).
 //!
 //! A version 2 key signs each duty with a one-time key that is a function
 //! of the duty (a vote: the target's slot; an exit; a rejoin). A one-time
@@ -150,7 +151,7 @@ fn the_one_time_key_is_on_disk_before_the_signature_exists() {
         sign(&s, &CFG, src, tgt)
     }).unwrap());
     assert!(on_disk_first.get(), "the one-time key was recorded before the signer ran, the vote was not yet");
-    assert!(matches!(kes_hash::key_version(&att.witness), Some(KeyVersion::V2 { depth: DEPTH })));
+    assert!(matches!(kes_hash::key_version(&att.witness), Some(KeyVersion::V2 { scheme: kes_hash::SCHEME_TRIPLE, depth: DEPTH })));
     assert!(att.verify_signature_v3(&PP, &CFG), "both halves verify");
     let rec = w.record_v2();
     assert_eq!((rec.votes.len(), rec.leaves.clone()), (1, vec![w.entry(&CFG, src, tgt)]));
@@ -331,8 +332,8 @@ fn a_restored_record_does_not_free_a_one_time_key() {
     // (iii) The limit, stated: with every file restored and the vote never
     // seen again by this node, nothing local can know. The signer then
     // signs, the two votes are a double vote under the existing PoCI
-    // evidence rule (the key is banned), and both still need the Falcon
-    // half, which one-time key reuse does not weaken
+    // evidence rule (the key is banned), and both still need the two
+    // lattice signatures, which one-time key reuse does not weaken
     // (docs/DESIGN-powit-kes-hash.md §6 and §10).
     std::fs::copy(backup.join("record"), w.record()).unwrap();
     std::fs::copy(backup.join("highwater"), w.highwater()).unwrap();
@@ -510,7 +511,7 @@ fn the_cli_makes_a_version_2_key_and_never_reuses_a_one_time_key_across_a_crash(
     let file = WitnessKeyFile::load(&key).unwrap();
     let WitnessKeyFile::V2(f) = &file else { panic!("a version 2 key file") };
     assert_eq!((f.chain_id, f.version), (PP.chain_id, kes_hash::KEY_FILE_VERSION));
-    assert!(matches!(kes_hash::key_version(&file.public()), Some(KeyVersion::V2 { depth: 3 })));
+    assert!(matches!(kes_hash::key_version(&file.public()), Some(KeyVersion::V2 { scheme: kes_hash::SCHEME_TRIPLE, depth: 3 })));
     let id = file.public().witness_id();
     // GnB has no version 2 keys.
     let gnb = std::process::Command::new(env!("CARGO_BIN_EXE_gnb-cli"))
