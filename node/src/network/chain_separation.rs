@@ -22,10 +22,19 @@
 //! layer, the post-quantum transport included (`/obenblock/pq/1.0.0`,
 //! [`ChainProtocols::transport`]): a GnB node and an ObenBlock node do not
 //! even complete a connection.
+//!
+//! Handshake version 3 (`transport::handshake_v3`) has its own id on every
+//! network ([`ChainProtocols::transport_v3`]), named after the handshake
+//! version on all of them: `/gnb/pq/3.0.0`, `/obenblock/pq/3.0.0`,
+//! `/obenblock-regtest/pq/3.0.0` (ObenBlock's version 2 id is
+//! `/obenblock/pq/1.0.0`; there is no `/obenblock/pq/2.0.0`). Which versions
+//! a node of a network offers by default is that network's
+//! [`ChainProtocols::handshake_versions`].
 
 use libp2p::StreamProtocol;
 
 use crate::core::ChainId;
+use crate::transport::upgrade::HandshakeVersions;
 
 /// The protocol identifiers of one network.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,7 +51,23 @@ pub struct ChainProtocols {
     pub sync_protocol: StreamProtocol,
     /// multistream-select id of the post-quantum transport upgrade
     /// (`transport::upgrade::PqConfig`), `core::chain::ChainParams::transport_protocol`.
+    /// Handshake version 2.
     pub transport: &'static str,
+    /// multistream-select id of handshake version 3
+    /// (`transport::handshake_v3`). It is hashed into the version 3
+    /// transcript, so the handshake itself is bound to the network.
+    pub transport_v3: &'static str,
+    /// The handshake versions a node of this network offers unless its
+    /// operator narrows them (`--p2p-min-handshake-version`,
+    /// `--p2p-max-handshake-version`); the lowest is the minimum accepted
+    /// version. Every network offers 2 and 3 today: nodes that have not
+    /// upgraded keep connecting (no network split), and two upgraded nodes
+    /// always run version 3. Not a consensus rule.
+    ///
+    /// A network with no version 2 nodes to keep (a relaunch from a new
+    /// genesis) should require version 3 from its first block:
+    /// `HandshakeVersions::V3_ONLY` here.
+    pub handshake_versions: HandshakeVersions,
 }
 
 /// Mainnet: the identifiers every released node uses.
@@ -53,6 +78,8 @@ pub const MAINNET: ChainProtocols = ChainProtocols {
     sync_topic: super::TOPIC_SYNC,
     sync_protocol: super::sync_rr::SYNC_PROTOCOL,
     transport: crate::transport::upgrade::PQ_PROTOCOL_ID,
+    transport_v3: crate::transport::handshake_v3::PQ_PROTOCOL_ID_V3,
+    handshake_versions: HandshakeVersions::V2_AND_V3,
 };
 
 /// Testnet: every identifier names the network.
@@ -63,6 +90,8 @@ pub const TESTNET: ChainProtocols = ChainProtocols {
     sync_topic: "gnb-testnet/sync/1",
     sync_protocol: StreamProtocol::new("/gnb-testnet/sync/1"),
     transport: crate::transport::upgrade::PQ_PROTOCOL_ID,
+    transport_v3: crate::transport::handshake_v3::PQ_PROTOCOL_ID_V3,
+    handshake_versions: HandshakeVersions::V2_AND_V3,
 };
 
 /// ObenBlock mainnet.
@@ -73,6 +102,8 @@ pub const OBENBLOCK_MAINNET: ChainProtocols = ChainProtocols {
     sync_topic: "obenblock/sync/1",
     sync_protocol: StreamProtocol::new("/obenblock/sync/1"),
     transport: crate::core::chain::OBENBLOCK_MAINNET.transport_protocol,
+    transport_v3: "/obenblock/pq/3.0.0",
+    handshake_versions: HandshakeVersions::V2_AND_V3,
 };
 
 /// ObenBlock regtest: every identifier names the network.
@@ -83,6 +114,8 @@ pub const OBENBLOCK_REGTEST: ChainProtocols = ChainProtocols {
     sync_topic: "obenblock-regtest/sync/1",
     sync_protocol: StreamProtocol::new("/obenblock-regtest/sync/1"),
     transport: crate::core::chain::OBENBLOCK_REGTEST.transport_protocol,
+    transport_v3: "/obenblock-regtest/pq/3.0.0",
+    handshake_versions: HandshakeVersions::V2_AND_V3,
 };
 
 /// The protocol identifiers of `chain`.
@@ -93,6 +126,17 @@ pub const fn chain_protocols(chain: ChainId) -> ChainProtocols {
         ChainId::ObenBlockMainnet => OBENBLOCK_MAINNET,
         ChainId::ObenBlockRegtest => OBENBLOCK_REGTEST,
     }
+}
+
+/// The handshake versions a node of `chain` offers: the chain's default
+/// ([`ChainProtocols::handshake_versions`]) with the operator's minimum
+/// and / or maximum in place of the chain's
+/// (`--p2p-min-handshake-version`, `--p2p-max-handshake-version`). An error
+/// names a version this build does not implement or a minimum above the
+/// maximum; the node then refuses to start instead of guessing.
+pub fn resolve_handshake_versions(chain: ChainId, min: Option<u8>, max: Option<u8>) -> Result<HandshakeVersions, String> {
+    let default = chain_protocols(chain).handshake_versions;
+    HandshakeVersions::new(min.unwrap_or(default.min()), max.unwrap_or(default.max()))
 }
 
 /// `true` iff a peer whose identify protocol version is `theirs` runs the
@@ -249,6 +293,65 @@ mod tests {
         assert!(!same_network(&OBENBLOCK_MAINNET, MAINNET.identify));
         assert!(!same_network(&MAINNET, OBENBLOCK_MAINNET.identify));
         assert!(!same_network(&OBENBLOCK_MAINNET, OBENBLOCK_REGTEST.identify));
+    }
+
+    /// Handshake version 3 has its own transport id on every network: none
+    /// is an id of another network or of version 2, GnB keeps one id for
+    /// mainnet and testnet (as for version 2), and every id names the
+    /// handshake version.
+    #[test]
+    fn handshake_v3_transport_ids_name_the_network_and_the_version() {
+        assert_eq!(MAINNET.transport_v3, "/gnb/pq/3.0.0");
+        assert_eq!(TESTNET.transport_v3, MAINNET.transport_v3, "GnB keeps one transport id per version");
+        assert_eq!(OBENBLOCK_MAINNET.transport_v3, "/obenblock/pq/3.0.0");
+        assert_eq!(OBENBLOCK_REGTEST.transport_v3, "/obenblock-regtest/pq/3.0.0");
+        let protos = ChainId::ALL.map(chain_protocols);
+        for p in &protos {
+            assert!(p.transport_v3.ends_with("/pq/3.0.0"), "{}", p.transport_v3);
+            assert_ne!(p.transport_v3, p.transport, "the id is how the version is chosen");
+            for q in &protos {
+                assert_ne!(p.transport_v3, q.transport, "{} is a version 2 id", p.transport_v3);
+                assert!(!fields(q).contains(&p.transport_v3));
+                if (p.transport != q.transport) != (p.transport_v3 != q.transport_v3) {
+                    panic!("versions 2 and 3 must separate the same networks: {p:?} {q:?}");
+                }
+            }
+        }
+    }
+
+    /// The chain-level default: every network offers handshake versions 3
+    /// and 2 and accepts 2 as its minimum, so a node that does not opt in
+    /// to anything keeps connecting to every node it connected to before.
+    /// (A relaunched ObenBlock should set `V3_ONLY`; that is a change of
+    /// this constant, deliberately not made here.)
+    #[test]
+    fn every_network_still_accepts_handshake_version_2_by_default() {
+        for id in ChainId::ALL {
+            let v = chain_protocols(id).handshake_versions;
+            assert_eq!(v, HandshakeVersions::V2_AND_V3, "{id:?}");
+            assert_eq!((v.min(), v.max()), (2, 3));
+            assert_eq!(v.offered(), [3, 2]);
+        }
+    }
+
+    /// The operator's choice replaces the chain's bound it names and only
+    /// that one; a version this build lacks, or a minimum above the
+    /// maximum, is an error (the node does not start).
+    #[test]
+    fn operator_handshake_versions_override_the_chain_default_or_fail() {
+        for id in ChainId::ALL {
+            assert_eq!(resolve_handshake_versions(id, None, None), Ok(HandshakeVersions::V2_AND_V3));
+            assert_eq!(resolve_handshake_versions(id, Some(3), None), Ok(HandshakeVersions::V3_ONLY));
+            assert_eq!(resolve_handshake_versions(id, None, Some(2)), Ok(HandshakeVersions::V2_ONLY));
+            assert_eq!(resolve_handshake_versions(id, Some(2), Some(3)), Ok(HandshakeVersions::V2_AND_V3));
+            assert_eq!(resolve_handshake_versions(id, Some(2), Some(2)), Ok(HandshakeVersions::V2_ONLY));
+            assert_eq!(resolve_handshake_versions(id, Some(3), Some(3)), Ok(HandshakeVersions::V3_ONLY));
+            assert!(resolve_handshake_versions(id, Some(3), Some(2)).unwrap_err().contains("above the maximum"));
+            for bad in [0u8, 1, 4, 255] {
+                assert!(resolve_handshake_versions(id, Some(bad), None).unwrap_err().contains("not implemented"));
+                assert!(resolve_handshake_versions(id, None, Some(bad)).unwrap_err().contains("not implemented"));
+            }
+        }
     }
 
     #[test]

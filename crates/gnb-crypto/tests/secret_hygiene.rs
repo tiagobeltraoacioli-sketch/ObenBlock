@@ -29,6 +29,18 @@ const FORBIDDEN: &[&str] = &[
     "mlkem768::keypair(",
     "mlkem768::encapsulate(",
     "mlkem768::decapsulate(",
+    // P2P handshake version 3: ML-KEM-1024 and HQC-256, the same `Copy`
+    // wrapper types (`gnb_secret::pq::mlkem1024_*`, `hqc256_*`). The HQC
+    // wrapper's `decapsulate` also PANICS on a ciphertext that fails
+    // decapsulation (it asserts on the C return code): a peer could stop a
+    // thread of a node that called it (`gnb_secret::pq::hqc256_decapsulate`
+    // returns an error instead).
+    "mlkem1024::keypair(",
+    "mlkem1024::encapsulate(",
+    "mlkem1024::decapsulate(",
+    "hqc256::keypair(",
+    "hqc256::encapsulate(",
+    "hqc256::decapsulate(",
 ];
 
 /// Compatibility key-generation entry points that hand the secret key out as

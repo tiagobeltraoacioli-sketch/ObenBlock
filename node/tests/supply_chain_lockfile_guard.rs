@@ -111,6 +111,44 @@ fn hickory_is_at_a_fixed_release() {
     assert!(!versions_of("hickory-proto").is_empty(), "the guard must see hickory-proto");
 }
 
+// ── HQC-256 of P2P handshake version 3: one reviewed release ─────────────────
+
+/// `pqcrypto-hqc` is pinned to the exact release whose C code was reviewed
+/// for handshake version 3 (docs/DESIGN-p2p-handshake-v-next.md): 0.2.2 from
+/// crates.io, with the archive digest recorded there. The release fixes the
+/// HQC revision (hqc-submission_2023-04-30, not the future FIPS 207) and
+/// contains PQClean's decapsulation fix (CVE-2024-54137, absent before
+/// 0.2.1). Another release is another algorithm revision or another
+/// implementation: a crypto-review event and a new handshake version, never
+/// a `cargo update`.
+#[test]
+fn pqcrypto_hqc_is_the_reviewed_release() {
+    const VERSION: &str = "0.2.2";
+    const CHECKSUM: &str = "41b53d94e26b7e7e625a4bd379b7237987b986e7791e07bee4081d9478c20a0f";
+    let entries: Vec<LockPackage> = lock_packages().into_iter().filter(|p| p.name == "pqcrypto-hqc").collect();
+    assert_eq!(entries.len(), 1, "exactly one pqcrypto-hqc expected in Cargo.lock");
+    let e = &entries[0];
+    assert_eq!(e.version, VERSION, "pqcrypto-hqc must stay at the reviewed release");
+    assert_eq!(e.source, "registry+https://github.com/rust-lang/crates.io-index");
+    let lock_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../Cargo.lock");
+    let lock = std::fs::read_to_string(lock_path).unwrap();
+    let block = lock
+        .split("[[package]]")
+        .find(|b| b.lines().any(|l| l == "name = \"pqcrypto-hqc\""))
+        .expect("pqcrypto-hqc block");
+    assert!(
+        block.lines().any(|l| l == format!("checksum = \"{CHECKSUM}\"")),
+        "pqcrypto-hqc {VERSION} archive digest changed"
+    );
+    // It links nothing but the vendored internals and the traits crate
+    // (plus libc and its build tools): no second PQClean copy of fips202.
+    let mut deps: Vec<&str> = e.dependencies.iter().map(|d| d.split(' ').next().unwrap()).collect();
+    deps.sort_unstable();
+    assert_eq!(deps, ["cc", "glob", "libc", "pqcrypto-internals", "pqcrypto-traits"]);
+    // The pin of the ML-KEM crate the same handshake uses is exact too.
+    assert_eq!(versions_of("pqcrypto-mlkem"), ["0.1.1"]);
+}
+
 // ── Audit CRY-6: crates removed from the build stay removed ──────────────────
 
 /// `blst` and `secp256k1` were declared by the node, used by no source file,

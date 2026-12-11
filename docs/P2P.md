@@ -1,13 +1,50 @@
 # ObenBlock peer-to-peer security
 
-The protocol ids, topics and ports below are GnB's, as the code runs today.
-ObenBlock's (`/obenblock/pq/1.0.0`, ports 18110 and 18210) are specified in
-[DESIGN-obenblock.md](DESIGN-obenblock.md) §2 and not implemented yet.
+The protocol ids, topics and ports below are GnB's. Every network has its
+own (`node/src/network/chain_separation.rs`,
+`crates/gnb-crypto/src/core/chain.rs`): ObenBlock negotiates
+`/obenblock/pq/1.0.0` (handshake version 2) and `/obenblock/pq/3.0.0`
+(version 3) on ports 18110 and 18210
+([DESIGN-obenblock.md](DESIGN-obenblock.md) §2), its regtest
+`/obenblock-regtest/pq/1.0.0` and `/obenblock-regtest/pq/3.0.0`.
 
-## Transport: `/gnb/pq/2.0.0`
+## Transport: `/gnb/pq/3.0.0` and `/gnb/pq/2.0.0`
 
-Every connection (TCP and WebSocket) is secured by a post-quantum handshake
-(`node/src/transport/upgrade.rs`):
+Every connection (TCP and WebSocket) is secured by a post-quantum handshake.
+There are two versions. A node offers both by default, version 3 first: two
+nodes that have version 3 run it, and a node that has only version 2 is still
+served on version 2 (section "Handshake versions" below).
+
+### Version 3 (`node/src/transport/handshake_v3.rs`)
+
+Design, byte layouts, security argument and measurements:
+[DESIGN-p2p-handshake-v-next.md](DESIGN-p2p-handshake-v-next.md).
+
+| Part | Construction |
+| --- | --- |
+| Key exchange | X25519 **and** ML-KEM-1024 (FIPS 203) **and** HQC-256, all ephemeral. HQC-256 is the round-4 revision of 2023-04-30 (`pqcrypto-hqc` 0.2.2), **not** the future FIPS 207: a standardized HQC will be another handshake version. Session keys come from HKDF-SHA-512 over the three shared secrets, salted with the transcript hash, so the session stays confidential unless all three are broken. |
+| Transcript | SHA3-512 over every field of both opening messages, each with its length: the suite name, the negotiated protocol id (which names the chain), both sides' lists of offered versions, every ephemeral key and ciphertext, both identity keys of both sides, both nonces. |
+| Authentication | As in version 2: each side signs the transcript with its libp2p key (Ed25519) **and** its PQ identity key (hybrid ML-DSA-65 ‖ Falcon-1024, strict enveloped canonical form), under a context string of its role. |
+| Mutual binding | As in version 2: the responder signs the transcript of both opening messages, the initiator signs the full transcript in a third message. |
+| Cipher | As in version 2. |
+
+Rejected outright, besides everything version 2 rejects: a message that is
+not in its one canonical encoding (a length written in more bytes than
+needed, trailing bytes), a frame over its exact limit (`Init` 12,682 bytes,
+`Resp` 24,701, `Finish` 4,843), an ML-KEM-1024 key that fails the modulus
+check of FIPS 203 section 7.2, an HQC-256 key or ciphertext of the wrong size
+or with a set bit above its vector, an HQC-256 ciphertext that is not a valid
+encapsulation to the ephemeral key (explicit rejection), a libp2p key that is
+not Ed25519 in its canonical protobuf encoding, a malformed list of offered
+versions, and a handshake whose version is not the highest both sides offer.
+
+An inbound version 3 handshake costs more CPU before the peer has proved
+anything (one HQC-256 encapsulation above all). At most two of them (one on
+a machine with fewer than four cores) do that work at the same time,
+process-wide; the others wait their turn within the usual limits (pending
+inbound connections, the 10 s upgrade timeout).
+
+### Version 2 (`node/src/transport/upgrade.rs`)
 
 | Part | Construction |
 | --- | --- |
@@ -17,13 +54,53 @@ Every connection (TCP and WebSocket) is secured by a post-quantum handshake
 | Cipher | ChaCha20-Poly1305, monotonic counters (replay and reorder rejected), frame length bound into the AEAD. |
 
 Rejected outright: other handshake versions, a non-hybrid PQ key, a low-order
-X25519 point, a wrong-size ML-KEM key, oversized handshake frames, and
-connections to oneself.
+X25519 point, a wrong-size ML-KEM key, an ML-KEM-768 key that fails the
+modulus check of FIPS 203 section 7.2 (a 12-bit coefficient not below
+q = 3,329), oversized handshake frames, and connections to oneself.
 
-The ephemeral ML-KEM-768 decapsulation key and both shared secrets live in
+The modulus check is new in this release, in both versions: the linked
+ML-KEM code (PQClean, through `pqcrypto-mlkem`) does not make the input checks
+of FIPS 203 (RUSTSEC-2026-0585), so the handshake makes the one that applies
+to it. No key generator produces a key that fails it, so no node of an
+earlier release is refused. The other check of that advisory, on a stored
+decapsulation key, has no object here: the transport's ML-KEM keys are
+generated for one handshake, kept in memory only and wiped after one use
+(`docs/DESIGN-p2p-handshake-v-next.md`, section 4.6).
+
+### Handshake versions
+
+| Setting | Offers | Meaning |
+| --- | --- | --- |
+| default of every network | 3, then 2 | version 3 with every peer that has it, version 2 with the others |
+| `--p2p-min-handshake-version 3` | 3 | version 3 required: a node that only has version 2 cannot connect, in either direction |
+| `--p2p-max-handshake-version 2` | 2 | version 3 off: the node sends exactly what a release from before version 3 sends (it still makes the FIPS 203 key check above) |
+
+The lowest offered version is the node's minimum accepted version. The
+network's default is `ChainProtocols::handshake_versions`
+(`node/src/network/chain_separation.rs`); the options override it; an
+impossible choice stops the node at start. This is not a consensus rule.
+
+No downgrade: the protocol negotiation that picks the version is not
+authenticated, so someone on the path could answer "not available" for
+version 3. Two nodes that both offer version 3 then do **not** fall back:
+the connection fails. In version 3 both lists of offered versions are inside
+the signed transcript. In version 2, which has no room for a list, a node
+that also offers version 3 puts a fixed mark in the last 8 bytes of its
+nonce (`GNBPQv3+`; the nonce is under both signatures), and two nodes that
+see each other's mark refuse to complete version 2. A node of an earlier
+release ignores the nonce's content and is unaffected.
+
+A network with no version 2 nodes left (or a new one launched from a build
+that has version 3) should require version 3; see the design document,
+section 5.5.
+
+### Secret memory
+
+The ephemeral ML-KEM decapsulation key (ML-KEM-768 in version 2, ML-KEM-1024
+in version 3), the ephemeral HQC-256 secret key and the shared secrets live in
 locked, wiped `SecretBytes` regions (audit CRY-4: the `pqcrypto` wrapper's
-were `Copy` arrays kept unwiped in the handshake's state); the
-decapsulation key is wiped as soon as it is used, and the stack the C code
+were `Copy` arrays kept unwiped in the handshake's state); each ephemeral
+key is wiped as soon as it is used, and the stack the C code
 used is scrubbed after each KEM call. The PQ identity key is held the same
 way for the node's whole run (`docs/RUNNING.md`, "Secret key memory"). The
 connection's ChaCha20-Poly1305 stream keys and the libp2p Ed25519 identity
@@ -44,8 +121,15 @@ key are not (wiped on drop, not locked; same section).
 The node logs its PQ fingerprint at start. To rotate a node's PQ key, its
 peers must remove its entry from their pin files.
 
+Both handshake versions use the same identity files and the same pin file: a
+peer pinned under version 2 is the same pinned peer under version 3.
+
 Not claimed: identity hiding (identities travel in clear), traffic-analysis
-resistance, a formal proof, a third-party audit.
+resistance, a formal proof, a third-party audit. HQC-256 is a pre-standard
+revision in unmaintained code; the session keys do not rest on it alone (the
+design document, sections 2 and 11, says what was and was not checked).
+Miners connect through Stratum, which is a separate channel with its own
+security (docs/STRATUM.md) and is not covered by this handshake.
 
 ## Blocks at the network edge
 

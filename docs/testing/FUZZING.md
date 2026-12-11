@@ -62,6 +62,24 @@ Round trips alone are not evidence of independent script or checksum equality.
 The reusable fuzz workflow discovers this target from Cargo.toml; a configured
 target does not establish that a campaign has completed.
 
+P2P handshake version 3 (`docs/DESIGN-p2p-handshake-v-next.md`) adds
+`pq_handshake_v3_decode`:
+
+| Target | Entry points | What it checks |
+| --- | --- | --- |
+| `pq_handshake_v3_decode` | `transport::handshake_v3::{parse_init, parse_resp, parse_finish}` (what a not-yet-authenticated peer's bytes go through first), the transcript hashes `th_init` / `th_resp` / `th_finish`, `check_versions`, and the plain bincode decode of `InitV3` / `RespV3` | no panic; an accepted message is within its exact size limit and is the one encoding of itself (encoding it again gives the input); its list of offered versions is strictly descending and contains 3; both KEM values, both identity keys and both signatures have the sizes the handshake relies on; the libp2p key is in its canonical protobuf form |
+
+Its ten seeds are generated, checked against the committed files and replayed
+on stable by `node/tests/pq_handshake_v3_seed_corpus.rs`: five accepted
+messages (an `Init` with the default list, with one entry and with eight, the
+largest `Init` there is; a `Resp` with the longest signature; a `Finish`) and
+five refused ones, each for its own reason (truncated, a length written in
+more bytes than needed, an ML-KEM coefficient equal to q, a set bit above the
+HQC ciphertext's vector, a version 2 message). The fields are deterministic
+filler with the form the checks require, and fixed test keys; no secret is
+included. No campaign of this target has been run yet: the seeds and the
+stable replay are all the evidence there is.
+
 The seed corpora of eight of the nine original targets are generated (and
 replayed on stable Rust) by `node/tests/parser_corpus_floor.rs`; those of
 `header_parse`, of the nine targets added in October 2026 and of the six

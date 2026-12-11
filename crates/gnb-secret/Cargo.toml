@@ -16,6 +16,12 @@ test-support = []
 # buffers (the node's P2P handshake). Off by default: the wallet crates and
 # the WebAssembly wallet do not link ML-KEM.
 mlkem = ["dep:pqcrypto-mlkem"]
+# HQC-256 key generation, encapsulation and decapsulation on secret buffers
+# (the node's P2P handshake version 3, next to X25519 and ML-KEM-1024). The
+# revision is the round-4 submission of 2023-04-30 as shipped by
+# pqcrypto-hqc 0.2.2, NOT the future FIPS 207 (`pq::HQC256_REVISION`,
+# docs/DESIGN-p2p-handshake-v-next.md). Off by default, like `mlkem`.
+hqc = ["dep:pqcrypto-hqc"]
 
 [dependencies]
 zeroize = "1"
@@ -29,6 +35,15 @@ pqcrypto-falcon = { version = "=0.4.1", default-features = false, features = ["s
 # The node's exact pin (node/Cargo.toml); the portable `clean` functions are
 # called directly (see `pq`).
 pqcrypto-mlkem  = { version = "=0.1.1", default-features = false, features = ["std"], optional = true }
+# HQC-256 (feature `hqc`). Pinned exact: the release fixes the algorithm
+# revision (hqc-submission_2023-04-30) and carries PQClean's decapsulation
+# fix of 2024-12-10 (CVE-2024-54137). The crate builds PQClean's `clean`
+# implementation only (its build script has no other variant and the crate
+# has no avx2 / neon feature); scripts/falcon-clean-guard.sh and the symbol
+# test in tests/kem_kat.rs keep it that way. Unmaintained upstream
+# (RUSTSEC-2026-0168, PQClean archived): accepted in deny.toml with its
+# reason; a bump is a crypto-review event and a new handshake version.
+pqcrypto-hqc    = { version = "=0.2.2", default-features = false, features = ["std"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -37,3 +52,10 @@ libc = "0.2"
 # Equivalence tests against the pqcrypto wrappers under a seeded RNG.
 pqcrypto-traits    = "0.3"
 pqcrypto-internals = "0.2"
+# tests/kem_kat.rs: the NIST ACVP fixture (JSON, hex), fixture digests, and
+# SHAKE-256 from a second Keccak implementation for the HQC known-answer
+# randomness (versions already in Cargo.lock).
+serde_json = "1"
+hex        = "0.4"
+sha2       = "0.10"
+sha3       = "0.10"

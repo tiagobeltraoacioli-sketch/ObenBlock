@@ -366,6 +366,85 @@ mod pq_upgrade_tests {
         assert!(matches!(respond_to(&r, frame(&init)), PqUpgradeError::BadKemPk));
     }
 
+    /// FIPS 203 section 7.2, modulus check on the initiator's ML-KEM-768
+    /// key: an encapsulation key with a 12-bit coefficient that is not below
+    /// q = 3329 is refused with `BadKemPk`. The linked ML-KEM code (PQClean)
+    /// reduces such a coefficient silently and encapsulates
+    /// (RUSTSEC-2026-0585), so the handshake makes the check itself. The
+    /// largest reduced value, q - 1, is a valid encoding and is not refused
+    /// for its key.
+    #[test]
+    fn kem_key_with_a_coefficient_not_below_q_is_refused() {
+        let r = node();
+        let n = 1184 - 32; // the coefficients; the last 32 bytes are the seed rho
+        // First coefficient: byte 0 and the low half of byte 1. Second: the
+        // high half of byte 1 and byte 2. Last one of the last polynomial:
+        // the high half of byte n - 2 and byte n - 1.
+        let with_first = |v: u16| {
+            let mut init = crafted_init();
+            init.mlkem_pk[0] = v as u8;
+            init.mlkem_pk[1] = (init.mlkem_pk[1] & 0xF0) | (v >> 8) as u8;
+            init
+        };
+        let with_second = |v: u16| {
+            let mut init = crafted_init();
+            init.mlkem_pk[1] = (init.mlkem_pk[1] & 0x0F) | ((v & 0x0F) as u8) << 4;
+            init.mlkem_pk[2] = (v >> 4) as u8;
+            init
+        };
+        let with_last = |v: u16| {
+            let mut init = crafted_init();
+            init.mlkem_pk[n - 2] = (init.mlkem_pk[n - 2] & 0x0F) | ((v & 0x0F) as u8) << 4;
+            init.mlkem_pk[n - 1] = (v >> 4) as u8;
+            init
+        };
+        for v in [3329u16, 3330, 4095] {
+            for (place, init) in [("first", with_first(v)), ("second", with_second(v)), ("last", with_last(v))] {
+                assert_eq!(init.mlkem_pk.len(), 1184);
+                assert!(!gnb_secret::pq::mlkem_encapsulation_key_is_canonical(&init.mlkem_pk));
+                let e = respond_to(&r, frame(&init));
+                assert!(matches!(e, PqUpgradeError::BadKemPk), "{place} coefficient = {v}: {e}");
+            }
+        }
+        // q - 1 = 3328 and 0 are reduced: the key is accepted and the
+        // responder goes on. It then fails for another reason (the crafted
+        // initiator never sends Finish), never for the key.
+        for init in [with_first(3328), with_second(3328), with_last(3328), with_first(0)] {
+            assert!(gnb_secret::pq::mlkem_encapsulation_key_is_canonical(&init.mlkem_pk));
+            let e = respond_to(&r, frame(&init));
+            assert!(!matches!(e, PqUpgradeError::BadKemPk), "a reduced coefficient was refused: {e}");
+        }
+        // The 32-byte seed after the coefficients is not a coefficient.
+        let mut init = crafted_init();
+        init.mlkem_pk[n..].fill(0xFF);
+        let e = respond_to(&r, frame(&init));
+        assert!(!matches!(e, PqUpgradeError::BadKemPk), "the seed is free: {e}");
+    }
+
+    /// The other half of the rule: every honestly generated ML-KEM-768 key
+    /// passes the check, so the new refusal reaches no honest peer. Keys
+    /// from the pqcrypto wrapper (whichever variant it picks on this
+    /// machine) and from the function the node calls are all canonical, and
+    /// complete handshakes between honest nodes keep succeeding.
+    #[test]
+    fn honestly_generated_kem_keys_pass_the_modulus_check() {
+        use pqcrypto_traits::kem::PublicKey as _;
+        for _ in 0..100 {
+            let (pk, _) = pqcrypto_mlkem::mlkem768::keypair();
+            assert!(gnb_secret::pq::mlkem_encapsulation_key_is_canonical(pk.as_bytes()));
+            let mut pk = vec![0u8; gnb_secret::pq::MLKEM768_PUBLIC_KEY_BYTES];
+            let mut sk = vec![0u8; gnb_secret::pq::MLKEM768_SECRET_KEY_BYTES];
+            gnb_secret::pq::mlkem768_keypair(&mut pk, &mut sk).unwrap();
+            assert!(gnb_secret::pq::mlkem_encapsulation_key_is_canonical(&pk));
+        }
+        for _ in 0..5 {
+            let (i, r) = (node(), node());
+            let (a, b) = duplex();
+            let (ri, rr) = handshake(&i, &r, a, b);
+            assert!(ri.is_ok() && rr.is_ok(), "an honest version 2 handshake was refused");
+        }
+    }
+
     #[test]
     fn oversized_handshake_frame_is_refused_before_allocation() {
         let r = node();

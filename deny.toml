@@ -44,6 +44,22 @@ ignore = [
     # the FIPS 203 wire format but swaps the implementation under every
     # peer's handshake: a reviewed change, not a `cargo update`.
     "RUSTSEC-2026-0161", # pqcrypto-mlkem unmaintained (PQClean archived)
+    # pqcrypto-hqc (pinned =0.2.2, gnb-secret feature `hqc`): HQC-256 is the
+    # third, additive key-encapsulation mechanism of P2P handshake version 3
+    # (node/src/transport/handshake_v3.rs,
+    # docs/DESIGN-p2p-handshake-v-next.md), next to X25519 and ML-KEM-1024;
+    # the session keys hold if any one of the three holds. Flagged
+    # unmaintained for the same reason as the crates above (PQClean
+    # archived). The pinned release is the round-4 revision
+    # hqc-submission_2023-04-30 with PQClean's decapsulation fix of
+    # 2024-12-10 (CVE-2024-54137); its known-answer case is rebuilt and
+    # compared by scripts/pq-kem-kat.sh and checked in
+    # crates/gnb-secret/tests/kem_kat.rs. No maintained crate implements this
+    # revision (`hqc-kem` is a release candidate of a later, incompatible
+    # one). HQC is not a NIST standard yet (FIPS 207 unpublished): the
+    # standardized algorithm will be a new handshake version, not a bump of
+    # this pin.
+    "RUSTSEC-2026-0168", # pqcrypto-hqc unmaintained (PQClean archived)
     # ── Unmaintained, no runtime alternative needed ────────────────────────
     # bincode 2.0.1 is unmaintained (no advisory against its code). Used for
     # the node's local caches and the bounded gossip decoder

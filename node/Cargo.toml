@@ -128,8 +128,10 @@ pqcrypto-traits  = "0.3"
 # like the other PQClean crates.
 pqcrypto-mlkem   = "=0.1.1"
 # CRY-4: locked, wiped secret buffers for the node's long-lived secrets (P2P
-# identity key, witness-key password) and ML-KEM-768 on them (handshake).
-gnb-secret       = { path = "../crates/gnb-secret", features = ["mlkem"] }
+# identity key, witness-key password) and the handshake's key encapsulation
+# on them: ML-KEM-768 (version 2), ML-KEM-1024 and HQC-256 (version 3; the
+# HQC revision and its exact pin are in crates/gnb-secret/Cargo.toml).
+gnb-secret       = { path = "../crates/gnb-secret", features = ["mlkem", "hqc"] }
 x25519-dalek     = { version = "2", features = ["static_secrets", "zeroize"] }
 # Sprint T.1: direct dep on pqcrypto-internals so KATs can call `with_seeded_rng_scope`
 # from the pqcrypto-internals fork (see [patch.crates-io] at bottom). Upstream also
@@ -238,8 +240,11 @@ sev = { version = "8", default-features = false, features = ["snp"], optional = 
 gnb-crypto = { path = "../crates/gnb-crypto", features = ["test-pow-limit"] }
 # CRY-4 tests read what a dropped secret leaves behind (test quarantine,
 # dead-stack probe).
-gnb-secret = { path = "../crates/gnb-secret", features = ["mlkem", "test-support"] }
+gnb-secret = { path = "../crates/gnb-secret", features = ["mlkem", "hqc", "test-support"] }
 tempfile = "3"
+# tests/p2p_handshake_cost.rs reads the thread's CPU clock
+# (clock_gettime(CLOCK_THREAD_CPUTIME_ID)); already in Cargo.lock.
+libc = "0.2"
 # test-util enables tokio::test(start_paused) for the stratum session
 # lifetime tests (virtual clock through the 600s read-poll windows).
 tokio = { version = "1", features = ["full", "test-util"] }

@@ -1,8 +1,12 @@
 //! GnB P2P transport: post-quantum security upgrade and session cipher.
 //!
-//! - [`upgrade`]: the libp2p security upgrade `/gnb/pq/2.0.0` — hybrid
-//!   ML-KEM-768 (FIPS 203) + X25519 key exchange, hybrid Ed25519 +
-//!   ML-DSA-65 ‖ Falcon-1024 mutual authentication, PQ key pinning.
+//! - [`upgrade`]: the libp2p security upgrade. Handshake version 2,
+//!   `/gnb/pq/2.0.0` — hybrid ML-KEM-768 (FIPS 203) + X25519 key exchange,
+//!   hybrid Ed25519 + ML-DSA-65 ‖ Falcon-1024 mutual authentication, PQ key
+//!   pinning — and the choice of version, with its downgrade protection.
+//! - [`handshake_v3`]: handshake version 3, `/gnb/pq/3.0.0` — X25519 +
+//!   ML-KEM-1024 + HQC-256 (round-4 revision of 2023-04-30), SHA3-512
+//!   transcript, HKDF-SHA-512; same authentication and pins.
 //! - [`identity`]: the node's PQ identity and the per-peer PQ key pins.
 //! - [`stream`] and the types below: the ChaCha20-Poly1305 session cipher
 //!   with monotonic nonce counters (replay and reorder rejected) and
@@ -13,6 +17,7 @@
 //! into the network, audit NET-17) was removed together with the
 //! `pqcrypto-kyber` dependency.
 
+pub mod handshake_v3;
 pub mod identity;
 pub mod stream;
 pub mod upgrade;
