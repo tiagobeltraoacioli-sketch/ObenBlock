@@ -889,11 +889,15 @@ impl KesHashSigner {
         }
         // The stored seed must be this key's seed of `epoch`: its hybrid
         // key and one-time subtree are the ones the trees commit to.
-        let (pk, _sk) = leaf_keypair(&seed)?;
+        let (pk, sk) = leaf_keypair(&seed)?;
+        drop(sk);
         let sk_seed = xmss_sk_seed(&seed);
-        if leaf_hash(&pk) != leaves[epoch as usize]
-            || epoch_subtree_root(&sk_seed, epoch as u32, &pk_seed) != subtree_roots[epoch as usize]
-        {
+        let subtree_root = epoch_subtree_root(&sk_seed, epoch as u32, &pk_seed);
+        drop(sk_seed);
+        // The hash states of these derivations held the seed, the key
+        // generation seed and SK.seed.
+        gnb_secret::scrub_stack();
+        if leaf_hash(&pk) != leaves[epoch as usize] || subtree_root != subtree_roots[epoch as usize] {
             return Err("kes-hash: the stored seed is not this key's seed of the stored epoch".into());
         }
         Ok(KesHashSigner { chain_id, scheme, depth, epoch, seed, pk_seed, leaves, subtree_roots, root, used: HashMap::new() })
