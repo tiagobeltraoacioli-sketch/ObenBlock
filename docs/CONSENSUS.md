@@ -2259,16 +2259,18 @@ independent RustCrypto `slh-dsa` crate
 (`docs/DESIGN-suite-0004.md`, "Not done / not proven").
 
 Cost, measured in a release build on the reference machine
-(@@M_MACHINE@@; `cargo test --release -p gnb-crypto --test suite4_cost --
+(Intel Core i9-9880H, 16 logical cores, 16 GB, macOS 26.6.2, rustc 1.94.1;
+other builds were running on it, 1-minute load average about 7;
+`cargo test --release -p gnb-crypto --test suite4_cost --
 --ignored --nocapture`, medians of 21 runs, verification 101):
 
 | | suite 0x0001 | suite 0x0003 | suite 0x0004 |
 | --- | --- | --- | --- |
 | public key | 3,749 bytes | 1,829 bytes | 1,861 bytes |
-| signature | at most 4,775 bytes | at most 9,322 bytes | at most 31,258 bytes (@@M_SIG_COLD@@ measured) |
-| key generation | @@M_KG_H@@ | @@M_KG_C@@ | @@M_KG_COLD@@ |
-| signing | @@M_SIGN_H@@ | @@M_SIGN_C@@ | @@M_SIGN_COLD@@ |
-| verification | @@M_VER_H@@ | @@M_VER_C@@ | @@M_VER_COLD@@ (@@M_RATIO_COLD@@ a hybrid one) |
+| signature | at most 4,775 bytes | at most 9,322 bytes | at most 31,258 bytes (31,064 measured) |
+| key generation | 58.9 ms | 454.6 ms | 463.1 ms |
+| signing | 13.8 ms | 3.52 s | 5.11 s |
+| verification | 0.417 ms | 3.155 ms | 6.443 ms (15.5 times a hybrid one) |
 
 Every limit a suite-0x0004 signature meets
 (`crates/gnb-crypto/tests/suite4_cost.rs` asserts each from the code's
@@ -2289,12 +2291,13 @@ limits named above:
   exceeds that for payments above about 0.0665 OBB. The fee rules
   themselves are unchanged.
 
-The worst block: 30 suite-0x0004 inputs verify in @@M_BLOCK_COLD@@ on one
-thread, against @@M_BLOCK_H@@ for the @@M_BLOCK_H_N@@ hybrid inputs and
-@@M_BLOCK_C@@ for the @@M_BLOCK_C_N@@ conservative inputs the same block
-size admits. A block of cold inputs is @@M_BLOCK_VERDICT@@ to verify than
-the worst block already valid, so the suite adds no per-block verification
-limit.
+The worst block: 30 suite-0x0004 inputs verify in 195.9 ms on one
+thread, against 49.6 ms for the 120 hybrid inputs and
+282.3 ms for the 91 conservative inputs the same block
+size admits. The conservative block is valid wherever the cold one is, so a
+block of cold inputs is cheaper to verify than the worst block already
+valid there (and four times a block of hybrid inputs), and the suite adds no
+per-block verification limit.
 
 Relay policy: where the suite is scheduled, from the next block's
 suite-0x0004 height a suite-0x0004 key-hash witness (canonical signature,
@@ -2304,9 +2307,9 @@ below the height they are non-standard
 of `blockval::check_tx_chain_rules_with_scheduled_suites`), answered with
 `Ignore` and no penalty. Where the suite is not scheduled they are what they
 were before: a non-canonical witness, refused like any unknown suite. The
-signature budget charges `COLD_VERIFY_TOKENS` = @@COLD_VERIFY_TOKENS@@
-tokens for each suite-0x0004 signature
-(`mempool::relay::input_verification_tokens`), the measured ratio rounded
+signature budget charges `COLD_VERIFY_TOKENS` = 16 tokens for each
+suite-0x0004 signature (`mempool::relay::input_verification_tokens`), the
+measured ratio to a hybrid verification (15.2 and 15.5 in two runs) rounded
 up. The verified-signature cache key carries the suite rules
 (`SuiteRules::tag`), so no entry answers across the height.
 

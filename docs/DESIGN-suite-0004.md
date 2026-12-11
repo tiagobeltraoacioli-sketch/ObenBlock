@@ -185,19 +185,20 @@ honest:
 
 ## 6. Costs
 
-Measured on the reference machine of this round (@@M_MACHINE@@), release
-build, one thread, medians of 21 runs (verification: 101):
+Measured on the reference machine of this round (Intel Core i9-9880H, 16 logical cores, 16 GB, macOS 26.6.2, rustc 1.94.1;
+other builds were running on it, 1-minute load average about 7),
+release build, one thread, medians of 21 runs (verification: 101):
 `cargo test --release -p gnb-crypto --test suite4_cost -- --ignored --nocapture`.
 
 | | 0x0001 hybrid | 0x0003 conservative | 0x0004 cold |
 | --- | --- | --- | --- |
 | public key | 3,749 B | 1,829 B | 1,861 B |
-| secret key | @@M_SK_H@@ B | 2,373 B | 2,437 B |
+| secret key | 6,341 B | 2,373 B | 2,437 B |
 | signature, at most | 4,775 B | 9,322 B | 31,258 B |
-| signature, measured | @@M_SIG_H@@ B | @@M_SIG_C@@ B | @@M_SIG_COLD@@ B |
-| key generation | @@M_KG_H@@ | @@M_KG_C@@ | @@M_KG_COLD@@ |
-| signing | @@M_SIGN_H@@ | @@M_SIGN_C@@ | @@M_SIGN_COLD@@ |
-| verification | @@M_VER_H@@ | @@M_VER_C@@ | @@M_VER_COLD@@ |
+| signature, measured | 4,580 B | 9,129 B | 31,064 B |
+| key generation | 58.9 ms | 454.6 ms | 463.1 ms |
+| signing | 13.8 ms | 3.52 s | 5.11 s |
+| verification | 0.417 ms | 3.155 ms | 6.443 ms |
 
 What the size meets (every number is asserted from the code's constants in
 `crates/gnb-crypto/tests/suite4_cost.rs`):
@@ -224,25 +225,36 @@ the minimum is the larger of that and 1% of the amount paid to others, so
 the signature size sets the fee only for payments below about 0.0665 OBB.
 
 Verification cost as a denial-of-service bound. A block holds at most 30
-cold inputs. Verified one after another on one thread they take
-@@M_BLOCK_COLD@@, against @@M_BLOCK_H@@ for the same block filled with
-hybrid inputs (@@M_BLOCK_H_N@@ of them) and @@M_BLOCK_C@@ for conservative
-ones (@@M_BLOCK_C_N@@). Through the node's real block connect the full cold
-block took @@M_CONNECT_COLD@@ and the full hybrid block @@M_CONNECT_H@@
-(`node/tests/fix_suite4_cold.rs`,
-`measure_a_full_block_of_cold_inputs_through_block_connect`). A block of
-cold inputs is therefore @@M_BLOCK_VERDICT@@ to verify than the worst block
-the chain already admits: the large signature buys few verifications per
-byte. No new per-block verification limit is needed, and none was added.
+cold inputs. Verified one after another on one thread they take 195.9 ms,
+against 49.6 ms for the same block filled with hybrid inputs (120 of them)
+and 282.3 ms for conservative ones (91). Through the node's real block
+connect the full cold block took 537.7 ms and the full hybrid block (115
+inputs) 189.9 ms (`node/tests/fix_suite4_cold.rs`,
+`measure_a_full_block_of_cold_inputs_through_block_connect`; that run was
+made at a 1-minute load average of 45, so both figures are high). A block of
+cold inputs therefore costs four times a block of hybrid inputs and about
+0.7 of a block of conservative inputs. The conservative block is valid
+wherever the cold one is (suite 0x0004 needs the second hardening rules), so
+a block of cold inputs is cheaper to verify than the worst block valid at
+the same height: the large signature buys few verifications per byte. At
+30 s per block, 0.2 s is under 1% of the interval. No new per-block
+verification limit is needed, and none was added.
 
-The relay signature budget charges `COLD_VERIFY_TOKENS` =
-@@COLD_VERIFY_TOKENS@@ tokens for a cold signature (the measured ratio to a
-hybrid verification, @@M_RATIO_COLD@@, rounded up), against 8 for a
-conservative one and 1 for a hybrid one.
+The relay signature budget charges `COLD_VERIFY_TOKENS` = 16 tokens for a
+cold signature (the measured ratio to a hybrid verification, 15.2 and 15.5
+in two runs, rounded up), against 8 for a conservative one and 1 for a
+hybrid one. The most cold signatures a standard transaction can hold (13 by
+size) cost 208 tokens, within one connection's burst of 400
+(`node/tests/fix_suite4_cold.rs` asserts it).
 
-Signing takes seconds and about @@M_STACK_SIGN@@ of stack. That is fine for
-a cold key on a desktop or server and is not something a constrained signing
-device was evaluated for (§9).
+Signing takes seconds (5.1 s here) and writes 144,936 bytes of stack in a
+release build, 529,752 in an unoptimized one
+(`crates/gnb-crypto/tests/secret_hygiene.rs`,
+`the_cold_signer_and_key_generator_stay_within_the_deep_scrub`). With the
+deep scrub that follows it (1 MiB), a cold signing or key generation needs a
+little more than 1 MiB of free stack on its thread. That is fine for a cold
+key on a desktop or server and is not something a constrained signing device
+was evaluated for (§9).
 
 ## 7. Choices made in this package (for external review)
 
@@ -273,8 +285,10 @@ below were fixed here, and are listed so a reviewer can check each one:
 9. The wallet default rule (`wallet::default_key_suite`): suite 0x0003 for a
    new key exactly when the chain is ObenBlock and the build schedules the
    suite-0x0004 rules there; hybrid otherwise.
-10. The deep stack scrub (`gnb_secret::DEEP_STACK_SCRUB_BYTES`) sized from
-    the measured reach of the signer.
+10. The deep stack scrub (`gnb_secret::DEEP_STACK_SCRUB_BYTES`, 1 MiB) sized
+    from the measured reach of the signer in an unoptimized build (529,752
+    bytes; a release build reaches 144,936 and would be covered by the
+    ordinary 256 KiB scrub).
 
 ## 8. Activation and rollout
 
@@ -336,5 +350,17 @@ below were fixed here, and are listed so a reviewer can check each one:
   is up to their owners. A freeze or forced migration is out of this
   round's scope by decision.
 - **Stack hygiene is best effort.** The deep scrub covers the measured reach
-  of the signer on this build; heap copies inside the library are wiped by
-  its own `zeroize` on drop, which this package did not audit.
+  of the signer in the two builds of this machine (unoptimized and release);
+  another compiler, target or optimization level lays frames out differently
+  and has to be measured again (`tests/secret_hygiene.rs` does it in the
+  profile it is run in). The release run of that file found the wallet seed
+  left in a dead frame by the seeded key derivation, for this suite and for
+  suite 0x0003, where an optimizing build had inlined the hash of
+  `tag ‖ seed` into the function that scrubs; both derivations are now kept
+  out of line. The tests look at each wrapper's own frame through an
+  out-of-line caller; the wallet and command-line code above the wrappers
+  was not examined that way. Heap copies inside the library are wiped by its
+  own `zeroize` on drop, which this package did not audit. The deep scrub
+  needs 1 MiB of free stack: a thread with less (a 1 MiB main thread, a
+  small worker stack) overflows on a cold signing; the command-line tools
+  sign on the main thread, and only macOS was run.
