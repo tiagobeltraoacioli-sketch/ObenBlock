@@ -1342,7 +1342,28 @@ pub fn template_body_with_bits(pool: &PowitPool, dag: &GhostDAG, store: &Storage
 
 // ── Witness duty ─────────────────────────────────────────────────────────────
 
-use crate::powit_signer::{write_durable, CrashPoint, ObservedVote, Signed, VoteGuard};
+use crate::powit_signer::{write_durable, CrashPoint, ObservedVote, OneTimeLeaf, Signed, VoteGuard};
+use gnb_crypto::core::kes_hash::{self, WitnessKeyFile, WitnessSigner};
+
+/// Whether the key version of `signer` may sign a duty of `height` on the
+/// PoCI chain `chain_id` (DESIGN-powit-kes-hash.md §8): a version 2 key from
+/// its activation height, a version 1 key until the legacy sunset (never, by
+/// default). A signature outside these would be refused by every pool and
+/// block, so none is made. Logged once per process.
+fn signer_may_sign(signer: &WitnessSigner, chain_id: u32, height: u64) -> bool {
+    use gnb_crypto::core::activation_kes_hash as gate;
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    let (ok, what) = match signer {
+        WitnessSigner::V1(_) => (gate::legacy_kes_accepted_at(chain_id, height),
+                                 "version 1 witness keys are past their sunset height on this chain"),
+        WitnessSigner::V2(_) => (gate::kes_hash_active_at(chain_id, height),
+                                 "version 2 witness keys (ML-DSA-65 AND Falcon-1024 AND hash-based) are not active on this chain yet"),
+    };
+    if !ok {
+        WARNED.call_once(|| log::warn!("PoWit witness duty: {what} (height {height}); this key signs nothing there"));
+    }
+    ok
+}
 
 /// A witness's forward-secure KES key, its payout script and its signer
 /// protection (`powit_signer::VoteGuard`, DESIGN-obenblock-poci.md §8). The
@@ -1361,7 +1382,9 @@ pub struct WitnessDuty {
     /// on drop (Bitcoin Core keeps wallet passphrases in `SecureString`,
     /// secure-allocator memory, for the same reason).
     password: gnb_crypto::crypto::SecretBytes,
-    signer: Mutex<gnb_crypto::core::kes::KesSigner>,
+    /// Either key version (`core::kes`, or `core::kes_hash`: ML-DSA-65 AND
+    /// Falcon-1024 AND hash-based one-time signatures).
+    signer: Mutex<WitnessSigner>,
     guard: VoteGuard,
 }
 
@@ -1396,8 +1419,17 @@ impl WitnessDuty {
             std::fs::read_to_string(password_file).map_err(|e| format!("witness password file: {e}"))?);
         let password = gnb_crypto::crypto::SecretBytes::from_slice(pw.lines().next().unwrap_or("").trim().as_bytes());
         drop(pw);
-        let file = gnb_crypto::core::kes::KesKeyFile::load(key)?;
+        let file = WitnessKeyFile::load(key)?;
         let signer = file.open(password_str(&password))?;
+        if let WitnessSigner::V2(s) = &signer {
+            // A version 2 key belongs to one chain: the chain id is in its
+            // root and in every one-time key.
+            let node_chain = core::node_chain_id().to_u32();
+            if s.chain_id() != node_chain {
+                return Err(format!("witness key {} was generated for chain {:#010x}; this node runs chain {:#010x}",
+                                   key.display(), s.chain_id(), node_chain));
+            }
+        }
         let key_id = signer.public().witness_id();
         let guard = VoteGuard::open(key_id, key, &crate::powit_signer::record_path(data_dir, &key_id))?;
         Ok(WitnessDuty {
@@ -1527,18 +1559,48 @@ impl WitnessDuty {
             if !self.guard.permits(&source, &target) || te < signer.epoch() {
                 continue;
             }
-            chosen = Some((target, te));
+            // The gate of the key's version at the target's height.
+            if let Some(pp) = poci {
+                if !signer_may_sign(&signer, pp.chain_id, target.height) {
+                    continue;
+                }
+            }
+            // A version 2 key spends the one-time key of the target's slot
+            // on this vote: the guard records it, with the digest of the v3
+            // message, durably before the signature is computed, and
+            // refuses any other message for it (DESIGN-powit-kes-hash.md
+            // §6). A slot whose one-time key is spent on another message
+            // (a crash between signing and recording the vote) gets no vote.
+            let one_time = match (poci, &config_id) {
+                (Some(pp), Some(cid)) => match signer.vote_leaf(&pp, target.height) {
+                    Some(leaf) => Some(OneTimeLeaf {
+                        leaf,
+                        digest: poci::attestation_message_v3(pp.chain_id, cid, &signer.public(), &source, &target),
+                        duty: "vote",
+                    }),
+                    // A version 2 key and a height that is no slot of this
+                    // clock: no one-time key, no vote.
+                    None if matches!(*signer, WitnessSigner::V2(_)) => continue,
+                    None => None,
+                },
+                _ => None,
+            };
+            if one_time.as_ref().is_some_and(|l| !self.guard.leaf_permits(l)) {
+                continue;
+            }
+            chosen = Some((target, te, one_time));
             break;
         }
-        let Some((target, te)) = chosen else { return Ok(None) };
-        let signed = self.guard.sign_link(source, target, config_id, || {
+        let Some((target, te, one_time)) = chosen else { return Ok(None) };
+        let signed = self.guard.sign_link_one_time(source, target, config_id, one_time, || {
             self.evolve(&mut signer, te)?;
             // PoCI (ObenBlock): the v3 message naming the configuration in
             // force. GnB: the message of the target's height (v2, committing
             // this key, from the second hardening activation).
-            match (poci, &config_id) {
-                (Some(pp), Some(cid)) => Attestation::sign_v3(pp.chain_id, cid, source, target, &signer),
-                _ => Attestation::sign_at(core::node_chain_id(), h2, source, target, &signer),
+            match (poci, &config_id, &mut *signer) {
+                (Some(pp), Some(cid), s) => s.sign_vote_v3(pp.chain_id, cid, source, target),
+                (_, _, WitnessSigner::V1(s)) => Attestation::sign_at(core::node_chain_id(), h2, source, target, s),
+                (_, _, WitnessSigner::V2(_)) => Err("a version 2 witness key signs PoCI votes only".into()),
             }
         })?;
         match signed {
@@ -1549,15 +1611,14 @@ impl WitnessDuty {
 
     /// Evolve the signer to KES epoch `e`: every earlier seed is erased ON
     /// DISK FIRST (durably), then in memory. No-op at or above `e`.
-    fn evolve(&self, signer: &mut gnb_crypto::core::kes::KesSigner, e: u64) -> Result<(), String> {
+    fn evolve(&self, signer: &mut WitnessSigner, e: u64) -> Result<(), String> {
         if e <= signer.epoch() {
             return Ok(());
         }
         let password = password_str(&self.password);
-        let mut next_state = gnb_crypto::core::kes::KesKeyFile::load(&self.key_path)?.open(password)?;
+        let mut next_state = WitnessKeyFile::load(&self.key_path)?.open(password)?;
         next_state.evolve_to(e)?;
-        let sealed = gnb_crypto::core::kes::KesKeyFile::seal(&next_state, password)?;
-        let json = serde_json::to_vec_pretty(&sealed).map_err(|e| format!("kes save: {e}"))?;
+        let json = next_state.seal_json(password)?;
         write_durable(&self.key_path, &json).map_err(|e| format!("kes save: {e}"))?;
         *signer = next_state;
         Ok(())
@@ -1567,8 +1628,10 @@ impl WitnessDuty {
     /// for absence at the tip and is online again, so it asks to come back.
     /// Signs a rejoin for the next block's epoch when the key is pruned, has
     /// no rejoin pending in the chain and none in the pool. A rejoin is not a
-    /// vote (it can never be evidence), so the vote guard is not involved;
-    /// a halted signer still publishes none.
+    /// vote (it can never be evidence), so the vote guard's link rules are
+    /// not involved; a halted signer still publishes none. A version 2 key
+    /// signs it with the epoch's rejoin one-time key, which the guard
+    /// records as used before the signature is computed.
     pub fn maybe_rejoin(&self, dag: &GhostDAG, store: &Storage) -> Result<Option<WitnessRejoin>, String> {
         let Some(pp) = PociParams::for_chain(core::node_chain_id()) else { return Ok(None) };
         if self.guard.alert().is_some() {
@@ -1587,8 +1650,16 @@ impl WitnessDuty {
         if signer.epoch() > e {
             return Ok(None);
         }
+        let Some(duty) = kes_hash::Duty::rejoin(&pp, e) else { return Ok(None) };
+        if !signer_may_sign(&signer, pp.chain_id, duty.height) {
+            return Ok(None);
+        }
         self.evolve(&mut signer, e)?;
-        WitnessRejoin::sign(pp.chain_id, &signer).map(Some)
+        if let WitnessSigner::V2(_) = &*signer {
+            let digest = poci::rejoin_message(pp.chain_id, &signer.public(), e);
+            self.guard.reserve_leaf(&OneTimeLeaf { leaf: duty.leaf(), digest, duty: "rejoin" })?;
+        }
+        signer.sign_rejoin(pp.chain_id).map(Some)
     }
 }
 
@@ -1736,14 +1807,33 @@ pub fn poci_finality_json(dag: &GhostDAG, store: &Storage) -> serde_json::Value 
     poci_info_json(dag, store, st.as_ref())
 }
 
+/// The witness key versions on this chain (DESIGN-powit-kes-hash.md §8):
+/// the activation height of version 2 (scheme 1: ML-DSA-65 AND Falcon-1024
+/// AND hash-based one-time signatures) and the sunset height of version 1,
+/// `null` when not scheduled, and what applies to a vote targeting
+/// `next_height`.
+fn kes_hash_json(chain_id: u32, next_height: u64) -> serde_json::Value {
+    use gnb_crypto::core::activation_kes_hash as gate;
+    let height = |v: u64| if v == activation::NEVER { serde_json::Value::Null } else { v.into() };
+    serde_json::json!({
+        "admitted_schemes": [gnb_crypto::core::kes_hash::SCHEME_TRIPLE],
+        "activation_height": height(gate::kes_hash_activation_height_of(chain_id)),
+        "legacy_sunset_height": height(gate::legacy_kes_sunset_height_of(chain_id)),
+        "version_2_active": gate::kes_hash_active_at(chain_id, next_height),
+        "version_1_accepted": gate::legacy_kes_accepted_at(chain_id, next_height),
+    })
+}
+
 /// The PoCI part of `getpowitinfo` and `getfinalityinfo`: the configuration
 /// in force (epoch, id, exact total, entries), its absent weight per epoch,
 /// the bans, and the latest finalized checkpoint with its kept certificate.
 fn poci_info_json(dag: &GhostDAG, store: &Storage, st: Option<&PowitState>) -> serde_json::Value {
     let Some(pp) = PociParams::for_chain(core::node_chain_id()) else { return serde_json::Value::Null };
+    let next_height = dag.selected_tip().and_then(|t| dag.get_block_data(&t)).map_or(0, |d| d.height.saturating_add(1));
     let Some((s, ps)) = st.and_then(|s| s.poci.as_ref().map(|p| (s, p))) else {
         return serde_json::json!({ "active": false, "bootstrap_epochs": pp.bootstrap_epochs,
-                                   "launch_height": pp.launch_height() });
+                                   "launch_height": pp.launch_height(),
+                                   "witness_key_versions": kes_hash_json(pp.chain_id, next_height) });
     };
     let c = ps.config();
     // §4.1: for each recent handoff step epoch x (up to the tip's epoch + 1,
@@ -1807,6 +1897,7 @@ fn poci_info_json(dag: &GhostDAG, store: &Storage, st: Option<&PowitState>) -> s
         "pruned": ps.pruned.iter().map(|(k, p)| serde_json::json!({
             "key": hex::encode(k), "since_epoch": p.start, "rejoin_included_at": ps.rejoins.get(k) })).collect::<Vec<_>>(),
         "growth_cap": growth_cap_json(s.cap.as_ref()),
+        "witness_key_versions": kes_hash_json(pp.chain_id, next_height),
         "finalized": { "slot": f.height, "hash": hex::encode(f.hash) },
         "finalized_certificate": certificate,
     })

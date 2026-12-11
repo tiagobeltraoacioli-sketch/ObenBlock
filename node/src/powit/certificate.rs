@@ -407,6 +407,13 @@ pub fn certificate_json(dag: &GhostDAG, k: &KeptCertificate, full: bool) -> serd
         "config_total": k.config.total().to_string(),
         "config_entries": k.config.len(),
         "votes": c.votes.len(),
+        // Votes by witness keys of version 2 (ML-DSA-65 AND Falcon-1024 AND
+        // hash-based, docs/DESIGN-powit-kes-hash.md): those rest on hash
+        // functions too.
+        "votes_key_version_2": c.votes.iter()
+            .filter(|(p, _)| matches!(gnb_crypto::core::kes_hash::key_version(p),
+                                      Some(gnb_crypto::core::kes_hash::KeyVersion::V2 { .. })))
+            .count(),
         "signed_weight": k.signed_weight().to_string(),
         "finalized_by": hex::encode(k.finalized_by),
         "finalized_at": k.finalized_at,

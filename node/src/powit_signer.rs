@@ -28,6 +28,21 @@
 //!    high-water file are re-read and must still be this instance's (another
 //!    writer on storage where locks do not hold halts the signer).
 //!
+//! 5. **One-time keys** (witness key version 2, `core::kes_hash`,
+//!    docs/DESIGN-powit-kes-hash.md §6): such a key signs each duty with a
+//!    hash-based one-time key that is a function of the duty (a vote's
+//!    target slot, an epoch's exit, an epoch's rejoin). The record lists
+//!    every one-time key the signer has used with the digest it signed
+//!    ([`RecordV2::leaves`]); the entry is written and fsynced BEFORE the
+//!    signature is computed ([`VoteGuard::sign_link_one_time`],
+//!    [`VoteGuard::reserve_leaf`]), and a request to sign another digest
+//!    with a recorded one-time key is refused. The same digest again is
+//!    allowed (it reproduces the same one-time signature). Points 1 to 4
+//!    apply unchanged: one vote per target height (the high-water mark) is
+//!    already one message per vote key, and a restored or copied record is
+//!    caught by the rollback guard and the locks. A version 1 key has no
+//!    such list and its record is byte-identical to before.
+//!
 //! Record format v2 (`powit-votes-<key id hex>.json`): see [`RECORD_FORMAT`]
 //! and [`RecordV2`]. The v1 record (a bare JSON array of `[source, target]`
 //! checkpoints) is read and rewritten as v2 at the first start (explicit
@@ -169,6 +184,28 @@ impl VoteEntry {
     }
 }
 
+/// One one-time key of a version 2 witness key (`core::kes_hash`) that the
+/// record's signer has used, and what it signed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeafEntry {
+    /// The leaf of the key's one-time tree: `16 · epoch + slot`.
+    pub leaf: u64,
+    /// The 32-byte duty digest it signed (hex): for a vote the v3
+    /// attestation message.
+    pub digest: String,
+    /// "vote", "exit" or "rejoin" (for the operator; the leaf number alone
+    /// names the duty).
+    pub duty: String,
+}
+
+/// A one-time key to record before a version 2 witness key signs with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OneTimeLeaf {
+    pub leaf: u64,
+    pub digest: [u8; 32],
+    pub duty: &'static str,
+}
+
 /// The v2 vote record file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordV2 {
@@ -181,6 +218,29 @@ pub struct RecordV2 {
     #[serde(default)]
     pub alert: Option<String>,
     pub votes: Vec<VoteEntry>,
+    /// One-time keys a version 2 witness key has used (module docs, point
+    /// 5), by leaf. Empty and not written for a version 1 key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leaves: Vec<LeafEntry>,
+}
+
+/// The record's one-time keys by leaf. A leaf listed with two digests or a
+/// digest that is not 32 bytes of hex is a corrupt record.
+fn index_leaves(list: Vec<LeafEntry>) -> Result<BTreeMap<u64, LeafEntry>, String> {
+    let mut map: BTreeMap<u64, LeafEntry> = BTreeMap::new();
+    for e in list {
+        if hex::decode(&e.digest).map_or(true, |d| d.len() != 32) {
+            return Err(format!("one-time key {} has a malformed digest", e.leaf));
+        }
+        if let Some(prev) = map.get(&e.leaf) {
+            if prev.digest != e.digest {
+                return Err(format!("one-time key {} is recorded with two different messages", e.leaf));
+            }
+            continue;
+        }
+        map.insert(e.leaf, e);
+    }
+    Ok(map)
 }
 
 #[derive(Deserialize)]
@@ -201,6 +261,7 @@ pub fn read_record(path: &Path, key_id: &KeyId) -> Result<Option<RecordV2>, Stri
             instance: String::new(),
             highwater: links.iter().fold(HighWater::default(), |h, (s, t)| h.max(&HighWater::of_link(s, t))),
             alert: None,
+            leaves: Vec::new(),
             votes: links.into_iter().map(|(source, target)| VoteEntry {
                 source, target, config_id: None, attestation: None, origin: Origin::Legacy, instance: None,
             }).collect(),
@@ -335,6 +396,8 @@ pub enum Signed {
 
 struct GuardState {
     votes: Vec<VoteEntry>,
+    /// One-time keys used (version 2 witness keys), by leaf.
+    leaves: BTreeMap<u64, LeafEntry>,
     hw: HighWater,
     alert: Option<String>,
     released: HashSet<(Checkpoint, Checkpoint, Option<String>)>,
@@ -396,10 +459,14 @@ impl VoteGuard {
         let highwater_path = highwater_path(key)?;
         let rec = read_record(record, &key_id)?;
         let beside: HighWater = read_json_if_present(&highwater_path, "witness vote high-water file")?.unwrap_or_default();
-        let (votes, rec_hw, alert) = match rec {
-            Some(r) => (r.votes, r.highwater, r.alert),
-            None => (Vec::new(), HighWater::default(), None),
+        let (votes, rec_hw, alert, leaves) = match rec {
+            Some(r) => (r.votes, r.highwater, r.alert, r.leaves),
+            None => (Vec::new(), HighWater::default(), None, Vec::new()),
         };
+        // A one-time key listed with two messages cannot be read as "used
+        // once": refuse to start, as for an unreadable record.
+        let leaves = index_leaves(leaves)
+            .map_err(|e| format!("witness vote record {}: {e}; refusing to sign", record.display()))?;
         let hw = votes.iter().fold(rec_hw.max(&beside), |h, v| h.max(&HighWater::of_link(&v.source, &v.target)));
         let guard = VoteGuard {
             key_id,
@@ -407,7 +474,7 @@ impl VoteGuard {
             record_path: record.to_path_buf(),
             highwater_path,
             _locks: locks,
-            st: Mutex::new(GuardState { votes, hw, alert, released: HashSet::new() }),
+            st: Mutex::new(GuardState { votes, leaves, hw, alert, released: HashSet::new() }),
             crash_at: Mutex::new(None),
         };
         {
@@ -446,6 +513,11 @@ impl VoteGuard {
         self.st.lock().votes.clone()
     }
 
+    /// The one-time keys this record holds as used (version 2 witness keys).
+    pub fn leaves(&self) -> Vec<LeafEntry> {
+        self.st.lock().leaves.values().cloned().collect()
+    }
+
     /// Tests: stop [`Self::sign_link`] at `p` (an error, or with `abort`
     /// the process aborts there).
     #[doc(hidden)]
@@ -473,6 +545,7 @@ impl VoteGuard {
             highwater: st.hw,
             alert: st.alert.clone(),
             votes: st.votes.clone(),
+            leaves: st.leaves.values().cloned().collect(),
         }
     }
 
@@ -533,9 +606,12 @@ impl VoteGuard {
         // What another writer put on disk is adopted into the record before
         // the alert is written (never overwritten away), its heights too.
         let mut adopt: Vec<VoteEntry> = Vec::new();
+        // One-time keys another writer recorded as used: adopted too.
+        let mut adopt_leaves: Vec<LeafEntry> = Vec::new();
         let mut disk_hw = HighWater::default();
         if let Ok(Some(r)) = &disk {
             adopt.extend(r.votes.iter().filter(|v| !st.votes.contains(v)).cloned());
+            adopt_leaves.extend(r.leaves.iter().filter(|l| st.leaves.get(&l.leaf) != Some(*l)).cloned());
             disk_hw = disk_hw.max(&r.highwater);
         }
         if let Ok(Some(b)) = &beside {
@@ -548,7 +624,7 @@ impl VoteGuard {
             (Ok(Some(r)), _) if r.instance != mine => Some(format!(
                 "vote record {} was claimed by another signer instance {} (this is {mine})",
                 self.record_path.display(), r.instance)),
-            _ if !adopt.is_empty() || above => Some(format!(
+            _ if !adopt.is_empty() || !adopt_leaves.is_empty() || above => Some(format!(
                 "the vote record {} or the high-water file {} holds votes this signer did not write \
                  (another instance signs with this key or a copy of it)",
                 self.record_path.display(), self.highwater_path.display())),
@@ -558,6 +634,12 @@ impl VoteGuard {
             None => Ok(()),
             Some(p) => {
                 st.hw = st.hw.max(&HighWater { last: None, ..disk_hw });
+                // A one-time key the other writer used stays used (this
+                // guard's own entry wins where both name the leaf: the
+                // signer is halted either way).
+                for l in adopt_leaves {
+                    st.leaves.entry(l.leaf).or_insert(l);
+                }
                 self.halt(st, p.clone(), adopt);
                 Err(p)
             }
@@ -642,6 +724,22 @@ impl VoteGuard {
     where
         F: FnOnce() -> Result<Attestation, String>,
     {
+        self.sign_link_one_time(source, target, config_id, None, sign)
+    }
+
+    /// [`Self::sign_link`] for a witness key version 2 (`one_time` is
+    /// `Some`): after every rule of `sign_link` has allowed the link and
+    /// before `sign` is called, the one-time key the vote spends is recorded
+    /// with the digest it signs and the record is written durably. A
+    /// one-time key recorded with another digest refuses the link (the
+    /// signer is not halted: the other slots keep signing); the same digest
+    /// is allowed again and reproduces the same one-time signature. With
+    /// `None` this is `sign_link`, step for step.
+    pub fn sign_link_one_time<F>(&self, source: Checkpoint, target: Checkpoint, config_id: Option<[u8; 32]>,
+                                 one_time: Option<OneTimeLeaf>, sign: F) -> Result<Signed, String>
+    where
+        F: FnOnce() -> Result<Attestation, String>,
+    {
         let cfg = config_id.map(hex::encode);
         let mut st = self.st.lock();
         if let Some(a) = &st.alert {
@@ -670,6 +768,16 @@ impl VoteGuard {
                                source.height, target.height, v.source.height, v.target.height));
         }
         self.crash(CrashPoint::BeforeSign)?;
+        if let Some(leaf) = &one_time {
+            if let Err(e) = self.reserve_leaf_locked(&mut st, leaf) {
+                let halted = st.alert.is_some();
+                drop(st);
+                if halted {
+                    self.publish();
+                }
+                return Err(e);
+            }
+        }
         let att = sign()?;
         if att.source != source || att.target != target || att.key_id() != self.key_id {
             return Err("the signer produced another link or key than requested".into());
@@ -704,6 +812,60 @@ impl VoteGuard {
         drop(st);
         self.publish();
         Ok(Signed::Fresh(att))
+    }
+
+    /// Record the one-time key `leaf` as used for `leaf.digest`, durably,
+    /// before anything is signed with it. The same digest again: allowed.
+    /// Another digest: refused. If the record cannot be written the signer
+    /// halts and the entry stays in memory (the key counts as used).
+    fn reserve_leaf_locked(&self, st: &mut GuardState, leaf: &OneTimeLeaf) -> Result<(), String> {
+        let digest = hex::encode(leaf.digest);
+        match st.leaves.get(&leaf.leaf) {
+            Some(e) if e.digest == digest => return Ok(()),
+            Some(e) => {
+                return Err(format!(
+                    "refusing the {}: one-time key {} of this witness key already signed another message (a {}, digest {}); \
+                     a one-time key signs one message, ever",
+                    leaf.duty, leaf.leaf, e.duty, e.digest));
+            }
+            None => {}
+        }
+        st.leaves.insert(leaf.leaf, LeafEntry { leaf: leaf.leaf, digest, duty: leaf.duty.to_string() });
+        if let Err(e) = self.write_record(st) {
+            self.halt(st, format!("could not persist the one-time key record: {e}"), Vec::new());
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Whether the one-time key `leaf.leaf` may sign `leaf.digest` (no disk
+    /// access): unused, or used for this very digest.
+    pub fn leaf_permits(&self, leaf: &OneTimeLeaf) -> bool {
+        self.st.lock().leaves.get(&leaf.leaf).is_none_or(|e| e.digest == hex::encode(leaf.digest))
+    }
+
+    /// Record a one-time key as used outside a vote (a version 2 key's exit
+    /// or rejoin, which are not links): the checks of
+    /// [`Self::sign_link_one_time`] that are not about links (not halted,
+    /// the files on disk still this instance's), then the durable entry.
+    /// Call it before signing; sign only if it returns `Ok`.
+    pub fn reserve_leaf(&self, leaf: &OneTimeLeaf) -> Result<(), String> {
+        let mut st = self.st.lock();
+        if let Some(a) = &st.alert {
+            return Err(format!("PoWit signer halted: {a}"));
+        }
+        if let Err(e) = self.check_on_disk(&mut st) {
+            drop(st);
+            self.publish();
+            return Err(format!("PoWit signer halted: {e}"));
+        }
+        let r = self.reserve_leaf_locked(&mut st, leaf);
+        let halted = st.alert.is_some();
+        drop(st);
+        if halted {
+            self.publish();
+        }
+        r
     }
 
     /// Operator: clear a persisted alert (the adopted foreign links stay in
