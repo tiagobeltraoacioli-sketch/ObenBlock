@@ -91,6 +91,20 @@ fn activation_for(schedule: bool, recorded: u64) -> (Option<activation::Override
     (guard, activation::hardening_activation_height())
 }
 
+/// The activation height of the 256-bit single-key output form a case
+/// states (`address256_activation_height`), installed for the returned
+/// guard's lifetime. A case without the field installs nothing: it runs
+/// under the node's own schedule, which is never on these networks, so the
+/// earlier cases are evaluated exactly as before the form existed.
+fn address256_for(recorded: u64) -> Option<core::address256_activation::Address256OverrideGuard> {
+    if recorded == activation::NEVER {
+        assert_eq!(core::address256_activation::address256_activation_height(), activation::NEVER,
+            "the form is not scheduled on the vectors' networks");
+        return None;
+    }
+    Some(core::address256_activation::scoped_override_address256(recorded))
+}
+
 /// The vector class of an admission refusal. The relay-policy refusals are
 /// [`AdmissionError::NonStandard`], the consensus ones
 /// [`AdmissionError::Rejected`] (MEM-5 verdicts); [`admission_variant`] pins
@@ -122,6 +136,11 @@ fn policy_class(e: &AdmissionError) -> String {
                 "non-standard-no-outputs".into()
             } else if m.starts_with("transaction too large") {
                 "non-standard-size".into()
+            } else if m.contains("unsupported script_pubkey") && m.contains("256-bit key-hash output form") {
+                // `admission::classify_chain_rule_failure`: a 256-bit output
+                // for a block below the form's height, on a network that
+                // has scheduled it.
+                "non-standard-output-form".into()
             } else {
                 // The version rule and the 64-byte rule for the next block
                 // (`admission::check_tx_for_next_block`).
@@ -155,7 +174,7 @@ fn policy_class(e: &AdmissionError) -> String {
 fn admission_variant(class: &str) -> &'static str {
     match class {
         "non-standard-no-outputs" | "non-standard-size" | "non-standard-zero-value" | "non-standard-witness"
-        | "non-standard-suite" | "non-standard-version" | "bad-version" | "tx-64-bytes" => "NonStandard",
+        | "non-standard-suite" | "non-standard-version" | "non-standard-output-form" | "bad-version" | "tx-64-bytes" => "NonStandard",
         "missing-input" => "MissingInputs",
         "immature-coinbase" => "Immature",
         "low-relay-fee" => "LowFee",
@@ -189,6 +208,7 @@ fn run_tx_vectors(network: &str) -> usize {
     for c in v.cases.iter().filter(|c| c.network == network) {
         n += 1;
         let (_g, act) = activation_for(c.schedule, c.activation);
+        let _a256 = address256_for(c.address256);
         let (_tmp, store) = store_with(&c.prevouts, c.dag_height, &[[0x11; 32]]);
         let tx = match admission::decode_tx_strict(&c.bytes) {
             Ok(tx) => tx,
@@ -269,6 +289,7 @@ fn block_vectors() {
     let mut rep = Report::default();
     for c in &b.cases {
         let (_g, act) = activation_for(c.schedule, c.activation);
+        let _a256 = address256_for(c.address256);
         let expected = want(&c.error);
         let block = match Block::from_wire_bytes(&c.bytes) {
             Ok(b) => b,
