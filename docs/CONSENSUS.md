@@ -2202,6 +2202,66 @@ witnesses, suites, versions, values, maturity, the block rules below) are
 pinned by the data-driven vectors `reference/tx_vectors.json` and
 `reference/block_vectors.json`; see `docs/testing/VECTORS.md`.
 
+## 256-bit single-key output (ObenBlock; not scheduled)
+
+Design, security argument and migration: [DESIGN-address-256.md](DESIGN-address-256.md).
+Address text: [ADDRESS-V2.md](ADDRESS-V2.md), "Format version 3".
+
+A third output kind next to the 20-byte key hash and the 33-byte spend
+policy:
+
+```text
+script_pubkey = 04 || SHA3-256(enveloped public key)        33 bytes
+```
+
+**Which height.** `core::address256_activation`, the pattern of
+"Activation" above: `NEVER` on GnB mainnet, GnB testnet and ObenBlock
+mainnet; 0 on ObenBlock regtest (`--address256-height N` moves it, regtest
+only). The form also needs the hardening activation, because it is spent
+only under sighash v3: it is an output kind in a block at height `h` iff
+`h >= address256 height` and `h >= hardening height`
+(`core::key_hash256::OutputRules::at`). With the height at `NEVER` every
+rule below is unreachable and the node is byte-identical to one without
+this section.
+
+**Creating it** (`blockval::check_tx_context_free`, every transaction and
+the coinbase). Below the height a `04 || hash32` script is refused exactly
+as before, with the error of every unsupported script
+(`output N: unsupported script_pubkey (33 bytes)`). From the height it is
+accepted. Only the exact shape is the form: 33 bytes, first byte `0x04`.
+
+**Spending it** (`sighash::check_input_witnesses_with`, from the height).
+The witness is the single-key witness of sighash v3, canonical, unchanged
+("Witnesses"). Ownership: the witness public key is a suite-enveloped
+encoding (`B1 0C || suite || body`; the raw hybrid encoding of the
+carry-over is refused) and `SHA3-256(public key)` equals the 32 bytes after
+the tag (`pubkey mismatch at input N` otherwise). The signature rule is
+that of every single-key input. Below the height a coin with such a script
+(none exists on a valid chain) is no output kind and nothing spends it.
+
+**What does not change.** The legacy 20-byte rule (20 bytes compared with a
+20-byte script) and the policy rule never read this gate; neither rule
+compares a prefix, so matching 20 bytes of a 256-bit script owns nothing,
+in either direction. The fee rule compares scripts byte for byte and is
+form-blind: change is exempt only when it returns to the script that was
+spent, so a move from a key's legacy script to its 256-bit script is a
+payment.
+
+**Mempool and mining.** Admission judges the form at the next block's
+height. Where the form is not scheduled, such an output is `Rejected`
+(consensus), as before; where it is scheduled and the next block is below
+the height, a transaction whose only failure is that output is
+`NonStandard` (class `non-standard-output-form` in the vectors).
+`template::check_external_coinbase_script` (block template, RPC job
+builder, Stratum jobs) accepts a 256-bit coinbase script only for a block
+at or above the height; the Stratum payout parser reads a 256-bit address
+only where the form is scheduled, and elsewhere refuses the string with the
+error it always had.
+
+**Vectors.** `reference/tx_vectors.json` and `block_vectors.json`, ids
+`addr256/...`, each stating the form's height in the optional case field
+`address256_activation_height` (absent: never); `docs/testing/VECTORS.md`.
+
 ## Mining
 
 The built-in miner (`gnb --mine --miner-address gnb1q…`) uses one 64 MiB

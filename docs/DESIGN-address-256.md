@@ -1,12 +1,8 @@
 # ObenBlock: the 256-bit single-key output and its address
 
-Status: design, with the Python reference and vectors of the address text.
-The Rust implementation this document describes (consensus rule, node,
-wallet, tests, consensus vectors) lands in the commits that follow this
-one; until then nothing here is in the code. The activation height is
-**never** on every network except ObenBlock regtest: nothing in this
-document is in force on ObenBlock mainnet or on any GnB network until the
-owner schedules it.
+Status: implemented behind an activation height that is **never** on every
+network except ObenBlock regtest. Nothing in this document is in force on
+ObenBlock mainnet or on any GnB network until the owner schedules it.
 
 ## 1. What changes and what does not
 
@@ -345,18 +341,26 @@ Guidance for holders, once the form is active:
 - **Aggregates** (balances per holder, rich list, tiers, history counters):
   a 256-bit script is its own holder, identified by its 33 bytes; a 20-byte
   script that happens to equal the first 20 bytes of a 256-bit script is a
-  different holder (`node/tests/address256_index.rs`).
+  different holder (`node/tests/address256_index.rs`). The UTXO-set audit
+  (`storage/utxo_audit.rs`) counts as holders the same scripts, so its
+  comparison with the maintained totals stays exact with 256-bit coins in
+  the set.
 - **RPC**: `validateaddress`, `validateaddressverbose`, `getbalance`,
   `getutxos`, `listtransactions`, `getaddressinfo`,
   `getaddressbalance_at_height`, `getaddresshistory`, `getrichlist`,
   `gettransactionfull` and the send path's destination parser accept and
   return the 256-bit address **only where the form is scheduled** on the
   node's network. Elsewhere every answer is what it was (a version-3
-  string is `invalid address`).
+  string is `invalid address`). The handlers read the node's schedule, not
+  a height: the height is judged per block, by consensus, admission and
+  the job builders. Tests: `node/tests/obb_address256.rs` (scheduled) and
+  `node/tests/obb_address256_unscheduled.rs` (its own process, with the
+  height at never).
 - **Mempool**: admission (section 3), the per-script pending balance and
   transaction listing.
 - **Mining**: block template, external coinbase check, Stratum payout
-  address.
+  address, the node's own `--miner-address`. Where the form is not
+  scheduled the Stratum parser is the parser of before, with its error.
 
 ### 8.2 Command-line wallet
 
