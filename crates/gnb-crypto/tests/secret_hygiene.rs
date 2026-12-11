@@ -660,12 +660,20 @@ fn cold_signing_and_key_generation_leave_no_secret_in_dead_stack() {
     });
 }
 
-/// The depth, in bytes below the caller, of the deepest byte of a stack
-/// snapshot that holds neither zero (scrubbed, or never used) nor `marker`
-/// (painted and not written since): what a callee left behind. `0` if none.
-fn deepest_leftover(snapshot: &[u8], marker: u8) -> usize {
-    match snapshot.iter().position(|b| *b != 0 && *b != marker) {
-        Some(deepest) => snapshot.len() - deepest,
+/// The depth, in bytes below the caller, of the deepest byte within the
+/// first `within` bytes below the caller that holds neither zero (scrubbed,
+/// or never used) nor `marker` (painted and not written since): what a
+/// callee left behind. `0` if none.
+///
+/// `within` is the deep scrub's depth in the test below. Nothing of the
+/// signer lies deeper (its reach is within three quarters of the deep scrub:
+/// `the_cold_signer_and_key_generator_stay_within_the_deep_scrub`), but just
+/// below a scrub's own buffer lie the return addresses of the functions the
+/// scrub itself called (measured: 240 bytes below it), which are no secret.
+fn deepest_leftover(snapshot: &[u8], marker: u8, within: usize) -> usize {
+    let top = &snapshot[snapshot.len() - within..];
+    match top.iter().position(|b| *b != 0 && *b != marker) {
+        Some(deepest) => top.len() - deepest,
         None => 0,
     }
 }
@@ -680,9 +688,9 @@ fn deepest_leftover(snapshot: &[u8], marker: u8) -> usize {
 ///   what the signer wrote is still there below that scrub (the control:
 ///   this is what the wrappers would leave with `gnb_secret::scrub_stack`);
 /// * after the raw signer and the deep scrub nothing is left;
-/// * after each cold wrapper (`crypto::sign_bound`, `sign_bound_checked`,
-///   the key generators) nothing is left below the wrapper's own shallow
-///   frames, which hold no key material that
+/// * after each cold wrapper (`crypto::sign_bound`, the key generators)
+///   nothing is left below the wrapper's own shallow frames, which hold no
+///   key material that
 ///   `cold_signing_and_key_generation_leave_no_secret_in_dead_stack` would
 ///   not find.
 #[test]
@@ -690,6 +698,7 @@ fn the_deep_scrub_clears_what_the_ordinary_scrub_leaves_of_the_cold_signer() {
     use fips205::traits::{KeyGen, Signer};
     use gnb_secret::test_support::{dead_stack_below_caller_n as snapshot, paint_stack_below_caller as paint};
     const SCRUB: usize = gnb_secret::STACK_SCRUB_BYTES;
+    const DEEP: usize = gnb_secret::DEEP_STACK_SCRUB_BYTES;
     // What the scrub functions' own frames (a return address, saved
     // registers) and a wrapper's frames above its scrub may leave.
     const OWN_FRAMES: usize = 64 * 1024;
@@ -713,7 +722,7 @@ fn the_deep_scrub_clears_what_the_ordinary_scrub_leaves_of_the_cold_signer() {
             raw_sign();
             gnb_secret::scrub_stack();
             let stack = snapshot::<DEEP_PROBE>();
-            let left = deepest_leftover(&stack, marker);
+            let left = deepest_leftover(&stack, marker, DEEP);
             assert!(left > SCRUB + 64 * 1024,
                     "the ordinary scrub is expected to leave the SHAKE-256s signer's deep frames; deepest leftover at {left}");
             seed_windows_after_scrub += residue(&stack, &secret).len();
@@ -723,32 +732,33 @@ fn the_deep_scrub_clears_what_the_ordinary_scrub_leaves_of_the_cold_signer() {
             raw_sign();
             gnb_secret::scrub_stack_deep();
             let stack = snapshot::<DEEP_PROBE>();
-            let left = deepest_leftover(&stack, marker);
+            let left = deepest_leftover(&stack, marker, DEEP);
             assert!(left < OWN_FRAMES, "scrub_stack_deep left signer bytes {left} bytes below the caller");
             assert!(residue(&stack, &secret).is_empty(), "the deep scrub left a copy of the SLH-DSA secret seeds");
 
             // The wrappers.
             paint::<DEEP_PAINT>(marker);
             let sig = crypto::sign_bound(&sk, &[0x51; 32]).unwrap();
-            let left = deepest_leftover(&snapshot::<DEEP_PROBE>(), marker);
+            let left = deepest_leftover(&snapshot::<DEEP_PROBE>(), marker, DEEP);
             assert!(left < OWN_FRAMES, "crypto::sign_bound (cold) left signer bytes {left} bytes below the caller");
             std::hint::black_box(&sig);
 
-            paint::<DEEP_PAINT>(marker);
-            let sig = crypto::sign_bound_checked(&sk, &pk, &[0x52; 32]).unwrap();
-            let left = deepest_leftover(&snapshot::<DEEP_PROBE>(), marker);
-            assert!(left < OWN_FRAMES, "crypto::sign_bound_checked (cold) left signer bytes {left} bytes below the caller");
-            std::hint::black_box(&sig);
+            // `crypto::sign_bound_checked` is `sign_bound` followed by the
+            // verifier, which runs after the scrub on public data only (the
+            // signature, the public key, the digest): what IT leaves is not
+            // bounded here. That the key is not in it is the business of
+            // `cold_signing_and_key_generation_leave_no_secret_in_dead_stack`.
+            assert!(crypto::verify_bound_under(&pk, &[0x51; 32], &sig, crypto::SuiteRules::COLD));
 
             paint::<DEEP_PAINT>(marker);
             let pair = crypto::generate_cold_keypair_secret().unwrap();
-            let left = deepest_leftover(&snapshot::<DEEP_PROBE>(), marker);
+            let left = deepest_leftover(&snapshot::<DEEP_PROBE>(), marker, DEEP);
             assert!(left < OWN_FRAMES, "crypto::generate_cold_keypair_secret left bytes {left} bytes below the caller");
             drop(pair);
 
             paint::<DEEP_PAINT>(marker);
             let pair = crypto::generate_cold_keypair_from_seed_secret(&[0x53; 32]).unwrap();
-            let left = deepest_leftover(&snapshot::<DEEP_PROBE>(), marker);
+            let left = deepest_leftover(&snapshot::<DEEP_PROBE>(), marker, DEEP);
             assert!(left < OWN_FRAMES, "crypto::generate_cold_keypair_from_seed_secret left bytes {left} bytes below the caller");
             drop(pair);
         }

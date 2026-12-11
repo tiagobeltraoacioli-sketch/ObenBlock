@@ -551,7 +551,11 @@ fn a_policy_witness_holds_at_most_three_cold_signatures() {
     let coin = fund(0x46, 5 * SAT, &three.script_pubkey());
     let tx = policy_spend(&three, &coin, &[(&keys[0], 0), (&keys[1], 1), (&keys[2], 2)]);
     let witness_len = tx.inputs[0].script_sig.len();
-    assert!(witness_len <= policy::MAX_POLICY_WITNESS_LEN && witness_len > 99_000, "{witness_len}");
+    // 5 + policy (3 + 3 * (4 + 1,861) + 8) + 1 + 3 * (5 + signature): the
+    // signature is 4 + 29,792 + a compact Falcon signature of 1,193..=1,462
+    // bytes (about 1,270 in practice), so 98,594..=99,401 bytes.
+    assert!((98_594..=99_401).contains(&witness_len), "{witness_len}");
+    assert!(witness_len <= policy::MAX_POLICY_WITNESS_LEN);
     assert_eq!(verdict(&tx, &coin, S4), Ok(POLICY_FEE));
     assert!(verdict(&tx, &coin, S4 - 1).is_err());
     assert_eq!(Transaction::from_wire_bytes(&tx.to_wire_bytes(true)).unwrap().txid(), tx.txid());
