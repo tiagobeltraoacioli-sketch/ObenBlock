@@ -151,8 +151,9 @@ only; the tool never signs this half.
 
 All three checks are made: key id, signature, global signature. Ed25519 is
 `ed25519-dalek`'s `verify_strict` (canonical `S`; a small-order key or `R` is
-refused). The parser accepts what `minisign` and `rsign` write and nothing
-looser.
+refused), release 3.0.0 on `curve25519-dalek` 5.1.0 (see "Dependencies"
+below for why not the 2.x line). The parser accepts what `minisign` and
+`rsign` write and nothing looser.
 
 The two algorithm bytes are not covered by either signature. Relabelling one
 mode as the other changes the signed bytes from the manifest to its 64-byte
@@ -467,26 +468,41 @@ Keep the key-set file outside `state/` and outside the checkout.
 Sizes are fixed by the formats: public key 64 bytes, secret key 128 bytes,
 signature 29,792 bytes, signature file 29,866 bytes, key file 262 bytes.
 
-Timings measured on @@MACHINE@@, release build (`cargo build --release`,
-LTO), @@DATE@@, with `python3 tools/relsig/tests/timing.py <binary> @@RUNS@@`
-(wall clock of the whole command, process start included; the machine was
-shared with other builds while it ran, so read them as upper bounds):
+Timings measured on an Intel Core i9-9880H at 2.30 GHz (8 cores, 16 logical
+CPUs), 16 GiB RAM, macOS 26.6.2; release build (`cargo build --release
+--locked`, rustc 1.94.1, LTO); 2026-12-11 01:58 UTC; with `python3
+tools/relsig/tests/timing.py <binary> 5`. Wall clock of the whole command,
+process start included. The machine was shared with other work (load average
+3.9 at the start, 5.4 at the end).
 
 | Operation | Median | Min | Max | Runs |
 | --- | --- | --- | --- | --- |
-| `relsig keygen` (key generation, then Argon2id 256 MiB twice: to seal the key file and to read it back) | @@KEYGEN@@ |
-| `relsig sign --dir` (Argon2id 256 MiB, one signature, its self-verification; four small files) | @@SIGN@@ |
-| `relsig verify` of the fixed vector (2 of 3, two SLH-DSA signatures, minisign, four small files) | @@VERIFY@@ |
-| `relsig manifest` of one 256 MiB file (SHA-256, SHA3-256 and SHA-512 in one pass) | @@MANIFEST@@ |
+| `relsig keygen` (key generation, then Argon2id 256 MiB twice: to seal the key file and to read it back) | 3.212 s | 3.196 s | 3.318 s | 5 |
+| `relsig sign --dir` (Argon2id 256 MiB, one signature, its self-verification; four small files) | 6.396 s | 6.387 s | 6.436 s | 5 |
+| `relsig verify` of the fixed vector (2 of 3, two SLH-DSA signatures, minisign, four small files) | 0.022 s | 0.022 s | 0.023 s | 20 |
+| `relsig manifest` of one 256 MiB file (SHA-256, SHA3-256 and SHA-512 in one pass) | 3.901 s | 3.901 s | 3.904 s | 5 |
 
-Hashing rate from the last row: @@RATE@@.
+- **One signature costs a signer about 6.4 s here.** `keygen` runs Argon2id
+  twice in 3.2 s, so about 1.6 s of the 6.4 s is the password derivation and
+  about 4.8 s is the SLH-DSA signature with its self-verification (derived
+  from the two rows, not measured separately).
+- Hashing: 66 MiB/s for the three digests together, single-threaded, so a
+  1 GiB release takes about 16 s to hash, in `manifest`, in `sign --dir` and
+  in `verify`. This CPU has no SHA instructions.
+- These are numbers of a quiet moment. An earlier run of the same script on
+  the same machine while other builds and test runs were going (load average
+  24) gave
+  16.7 s median for `sign` (6.8 to 17.1 s), 0.042 s for `verify` and 26 MiB/s
+  for hashing; Python's `hashlib` computing the same three digests of the
+  same file at that moment took 7.8 s against the tool's 9.6 s.
 
 **Signing is slow by design of the "s" (small signature) parameter set**:
-one signature builds the top layers of a hypertree, millions of SHAKE256
-calls. It is seconds per signature here, and that is per signer and per
-release, not per verification. Verification is milliseconds. A debug build
-without optimization takes minutes per signature; `tools/relsig` therefore
-optimizes its debug profile too.
+one signature computes eight Merkle trees of 256 one-time keys each and 22
+FORS trees of 16,384 leaves each (d = 8, h' = 8, k = 22, a = 14), a few
+million SHAKE256 calls. That is seconds per signature, per signer and per
+release; verification is tens of milliseconds. An unoptimized debug build
+would be far slower (not measured: `tools/relsig` optimizes its debug
+profile from the start, for that reason).
 
 ## Evidence
 
@@ -527,6 +543,42 @@ the test or from fixed public seeds.
 - **The launch kit** (`launch_kit.rs` with the real binary;
   `deploy/obenblock-launch/test_launch_kit.py`, class `ReleaseSignatures`,
   with a stub).
+- **What the tool is built from** (`lockfile_guard.rs`; `deny.toml` with
+  `cargo deny`; `cargo audit` on `Cargo.lock`): see "Dependencies".
+
+## Dependencies
+
+`tools/relsig/Cargo.lock` is committed and every build uses `--locked`. The
+lock file has 88 packages: the tool and 87 from crates.io. 49 of the 87 are
+in the dependency graph of the binary on macOS x86-64 (`cargo tree -e
+normal`; six of them are compile-time macro crates), the rest belong to the
+tests, to build scripts or to other platforms.
+
+| Role | Crate | Release |
+| --- | --- | --- |
+| SLH-DSA (FIPS 205) | `fips205`, feature `slh_dsa_shake_256s` only | `=0.4.1`, the exact pin of `crates/gnb-crypto` |
+| Ed25519 | `ed25519-dalek` on `curve25519-dalek` | 3.0.0 on 5.1.0 |
+| SHA-256, SHA-512; SHA3-256; BLAKE2b-512 | `sha2`; `sha3`; `blake2` | 0.10.9; 0.10.9; 0.10.6 |
+| Key file | `argon2`; `aes-gcm` | 0.5.3; 0.10.3 |
+| Test oracles only | `slh-dsa` (RustCrypto); `minisign-verify` | `=0.2.0-rc.5`; `=0.3.0` |
+
+- **RUSTSEC-2026-0620** (2026-11-29) lists every `curve25519-dalek` from
+  1.1.0 to 5.0.0 (wrong scalar multiplication in the AVX-512 backend), fixed
+  only in 5.1.0. `ed25519-dalek` 2.x is built on 4.1.3, so the Ed25519 half
+  uses `ed25519-dalek` 3.0.0, the major the root workspace also has, and the
+  lock file resolves `curve25519-dalek` 5.1.0. `lockfile_guard.rs` fails if
+  it ever resolves an older one. No advisory is ignored in `deny.toml`.
+- The price is two generations of the RustCrypto hash crates in one binary
+  (`digest`, `sha2`, `block-buffer`, `crypto-common`, `cpufeatures`,
+  `rand_core`): the older under `fips205`, `argon2`, `aes-gcm` and `blake2`,
+  the newer under `ed25519-dalek` 3. The six are listed in `deny.toml` with
+  exact versions; any other duplicate fails `cargo deny`. Only byte strings
+  pass between the two.
+- On 2026-12-10, with cargo-deny 0.20.2 and cargo-audit 0.22.2 against the
+  advisory database of that day: `cargo deny --manifest-path
+  tools/relsig/Cargo.toml --config tools/relsig/deny.toml check` gives
+  "advisories ok, bans ok, licenses ok, sources ok", and `cargo audit --file
+  tools/relsig/Cargo.lock` finds nothing.
 
 ## Choices made here, for external review
 
@@ -551,6 +603,8 @@ tool and deserve a second reader:
    implements Ed25519 itself and, from 0.3.2, accepts a second algorithm.
    The crate is the test oracle.
 8. Three digests per artifact where one would do.
+9. `ed25519-dalek` 3.0.0 for the Ed25519 half, and the six duplicate hash
+   crates accepted for it ("Dependencies").
 
 ## Not done / not proven
 
@@ -588,3 +642,9 @@ tool and deserve a second reader:
 - **Threshold Ed25519** (FROST into one minisign signature) is deferred.
 - **ShellCheck was not run on the changed kit scripts on this machine** (it
   is not installed here); `bash -n` was.
+- **The CI workflow `.github/workflows/relsig.yml` has never run**: nothing
+  was pushed. Its steps were run by hand on one macOS machine, not on the
+  Linux runner it names.
+- **Only one platform.** Built and tested on macOS (x86-64) only. The launch
+  kit runs the tool on the operator's machine; a Linux or ARM build of it
+  was not made.

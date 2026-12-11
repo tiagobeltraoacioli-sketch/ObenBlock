@@ -114,7 +114,7 @@ mod tests {
         }
         for extra in [1, 2, 1024] {
             let mut long = file.clone();
-            long.extend(std::iter::repeat(0u8).take(extra));
+            long.extend(std::iter::repeat_n(0u8, extra));
             let e = SignatureFile::parse(&long).unwrap_err();
             assert!(e.starts_with("oversized"), "{extra}: {e}");
         }

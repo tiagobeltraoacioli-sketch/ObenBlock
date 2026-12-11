@@ -26,7 +26,7 @@ fn nibble(c: u8) -> Option<u8> {
 /// characters `0-9a-f` (upper case is refused).
 pub fn decode(text: &str) -> Option<Vec<u8>> {
     let t = text.as_bytes();
-    if t.len() % 2 != 0 {
+    if !t.len().is_multiple_of(2) {
         return None;
     }
     t.chunks_exact(2).map(|p| Some((nibble(p[0])? << 4) | nibble(p[1])?)).collect()

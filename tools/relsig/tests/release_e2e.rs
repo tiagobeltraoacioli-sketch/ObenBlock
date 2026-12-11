@@ -444,7 +444,7 @@ fn a_truncated_or_oversized_signature_file_is_refused() {
     let out = c.verify_with(&big_keyset, &c.manifest, Some(&c.minisig), &[&c.alice, &c.bob], None);
     assert_refused(&out, 10, "keyset", "oversized");
     // More signature files than a key set can hold keys.
-    let many: Vec<&Path> = std::iter::repeat(c.alice.as_path()).take(17).collect();
+    let many: Vec<&Path> = std::iter::repeat_n(c.alice.as_path(), 17).collect();
     assert_refused(&c.verify(&many), 16, "slh-dsa", "17 SLH-DSA signature files given");
 }
 
