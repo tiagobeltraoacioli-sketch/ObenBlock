@@ -19,7 +19,13 @@
 //! makes the connection fail, it does not make it fall back. A node whose
 //! minimum is 3 does not list version 2 at all. This file's version 2
 //! messages, transcript and key schedule are unchanged: a node configured
-//! for version 2 only ([`PqConfig::new`]) behaves byte for byte as before.
+//! for version 2 only ([`PqConfig::new`]) sends byte for byte what it sent
+//! before. It refuses one thing more: an initiator's ML-KEM-768 key that
+//! fails the modulus check of FIPS 203 section 7.2 (a 12-bit coefficient
+//! not below q = 3329; [`PqUpgradeError::BadKemPk`]). The linked ML-KEM code
+//! (PQClean) does not make that check (RUSTSEC-2026-0585), so the handshake
+//! makes it, in both versions. No key generator produces such a key: nodes
+//! of earlier releases are not affected.
 //!
 //! # Construction (version 2)
 //!
@@ -46,6 +52,7 @@
 //! ```text
 //!   INITIATOR                                          RESPONDER
 //!   Init { v, mlkem_pk, x25519_i, ed_pk_i, pq_pk_i, nonce_i } ──>
+//!                                       check mlkem_pk (FIPS 203, 7.2)
 //!                                       (ss_m, ct) = ML-KEM.Encaps(mlkem_pk)
 //!                                       ss_x = X25519(x_r, x25519_i)
 //!                                       th_r = H(th_i, ct, x25519_r, ed_pk_r, pq_pk_r, nonce_r)
@@ -359,6 +366,8 @@ pub enum PqUpgradeError {
     Deserialize(String),
     #[error("unsupported handshake version: {0}")]
     UnsupportedVersion(u8),
+    /// The peer's ML-KEM encapsulation key fails an input check of FIPS 203
+    /// section 7.2: wrong length, or a coefficient not below q = 3329.
     #[error("invalid ML-KEM public key")]
     BadKemPk,
     #[error("invalid ML-KEM ciphertext")]
@@ -490,7 +499,9 @@ fn kem_keypair() -> (Vec<u8>, SecretBytes) {
 }
 
 /// Encapsulate to the initiator's key: `(shared secret, ciphertext)`, or
-/// `None` for a key of the wrong size (`PqUpgradeError::BadKemPk`).
+/// `None` for a key of the wrong size or one that fails the modulus check
+/// of FIPS 203 section 7.2 (`PqUpgradeError::BadKemPk`; both checks are in
+/// `gnb_secret::pq::mlkem768_encapsulate`).
 fn kem_encapsulate(pk: &[u8]) -> Option<(SecretBytes, Vec<u8>)> {
     let mut ct = vec![0u8; MLKEM768_CT_SIZE];
     let mut ss = SecretBytes::zeroed(gnb_secret::pq::MLKEM768_SHARED_SECRET_BYTES);
@@ -663,7 +674,12 @@ where
             // signature: whoever alters it makes the handshake fail at the
             // signature checks instead.)
             self.refuse_v2_downgrade(&init.nonce)?;
-            if init.mlkem_pk.len() != MLKEM768_PK_SIZE {
+            // FIPS 203 section 7.2, the two input checks of ML-KEM.Encaps
+            // on the peer's key: its length, and every 12-bit coefficient
+            // below q = 3329 (the modulus check, which PQClean does not make:
+            // RUSTSEC-2026-0585). Here, before any other work; the
+            // encapsulation function checks again.
+            if init.mlkem_pk.len() != MLKEM768_PK_SIZE || !gnb_secret::pq::mlkem_encapsulation_key_is_canonical(&init.mlkem_pk) {
                 return Err(PqUpgradeError::BadKemPk);
             }
             let peer_ed = peer_identity(&init.ed_pk, &init.pq_pk)?;

@@ -54,8 +54,18 @@ inbound connections, the 10 s upgrade timeout).
 | Cipher | ChaCha20-Poly1305, monotonic counters (replay and reorder rejected), frame length bound into the AEAD. |
 
 Rejected outright: other handshake versions, a non-hybrid PQ key, a low-order
-X25519 point, a wrong-size ML-KEM key, oversized handshake frames, and
-connections to oneself.
+X25519 point, a wrong-size ML-KEM key, an ML-KEM-768 key that fails the
+modulus check of FIPS 203 section 7.2 (a 12-bit coefficient not below
+q = 3,329), oversized handshake frames, and connections to oneself.
+
+The modulus check is new in this release, in both versions: the linked
+ML-KEM code (PQClean, through `pqcrypto-mlkem`) does not make the input checks
+of FIPS 203 (RUSTSEC-2026-0585), so the handshake makes the one that applies
+to it. No key generator produces a key that fails it, so no node of an
+earlier release is refused. The other check of that advisory, on a stored
+decapsulation key, has no object here: the transport's ML-KEM keys are
+generated for one handshake, kept in memory only and wiped after one use
+(`docs/DESIGN-p2p-handshake-v-next.md`, section 4.6).
 
 ### Handshake versions
 
@@ -63,7 +73,7 @@ connections to oneself.
 | --- | --- | --- |
 | default of every network | 3, then 2 | version 3 with every peer that has it, version 2 with the others |
 | `--p2p-min-handshake-version 3` | 3 | version 3 required: a node that only has version 2 cannot connect, in either direction |
-| `--p2p-max-handshake-version 2` | 2 | version 3 off: the node behaves exactly like a release from before version 3 |
+| `--p2p-max-handshake-version 2` | 2 | version 3 off: the node sends exactly what a release from before version 3 sends (it still makes the FIPS 203 key check above) |
 
 The lowest offered version is the node's minimum accepted version. The
 network's default is `ChainProtocols::handshake_versions`
