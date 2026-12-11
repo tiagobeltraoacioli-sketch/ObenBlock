@@ -1024,6 +1024,9 @@ pub enum WitnessSigner {
     V2(KesHashSigner),
 }
 
+// CRY-4: a holder of a witness secret is never duplicated implicitly.
+gnb_secret::assert_not_copy_or_clone!(WitnessSigner);
+
 impl WitnessSigner {
     pub fn public(&self) -> KesPublic {
         match self {
