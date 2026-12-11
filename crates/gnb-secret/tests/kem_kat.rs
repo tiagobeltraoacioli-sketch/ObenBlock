@@ -169,8 +169,9 @@ fn mlkem_decapsulation_matches_nist_acvp() {
 /// FIPS 203 section 7.2, encapsulation-key check: `pq::
 /// mlkem_encapsulation_key_is_canonical` gives NIST's verdict on ten keys
 /// per parameter set (five with a coefficient that is not below q), and the
-/// ML-KEM-1024 encapsulation of handshake version 3 refuses the five bad
-/// ones.
+/// encapsulation functions of both handshake versions (ML-KEM-768 in version
+/// 2, ML-KEM-1024 in version 3) refuse the five bad ones of their parameter
+/// set and accept the other five.
 #[test]
 fn mlkem_encapsulation_key_check_matches_nist_acvp() {
     let doc = acvp();
@@ -189,16 +190,18 @@ fn mlkem_encapsulation_key_check_matches_nist_acvp() {
                 case["tcId"],
                 case["reason"]
             );
-            if kem.name == "ML-KEM-1024" {
-                let mut ct = vec![0u8; kem.ct];
-                let mut ss = SecretBytes::zeroed(32);
-                let verdict = pq::mlkem1024_encapsulate(&ek, &mut ct, &mut ss);
-                if expected {
-                    assert_eq!(verdict, Ok(()));
-                } else {
-                    assert_eq!(verdict, Err(PqError::BadEncoding { what: "ML-KEM-1024 public key" }));
-                    assert!(ss.iter().all(|b| *b == 0) && ct.iter().all(|b| *b == 0), "nothing was computed");
-                }
+            let mut ct = vec![0u8; kem.ct];
+            let mut ss = SecretBytes::zeroed(32);
+            let (verdict, what) = match kem.name {
+                "ML-KEM-768" => (pq::mlkem768_encapsulate(&ek, &mut ct, &mut ss), "ML-KEM-768 public key"),
+                "ML-KEM-1024" => (pq::mlkem1024_encapsulate(&ek, &mut ct, &mut ss), "ML-KEM-1024 public key"),
+                other => panic!("no encapsulation function for {other}"),
+            };
+            if expected {
+                assert_eq!(verdict, Ok(()), "{} tcId {}", kem.name, case["tcId"]);
+            } else {
+                assert_eq!(verdict, Err(PqError::BadEncoding { what }), "{} tcId {}", kem.name, case["tcId"]);
+                assert!(ss.iter().all(|b| *b == 0) && ct.iter().all(|b| *b == 0), "nothing was computed");
             }
         }
     }

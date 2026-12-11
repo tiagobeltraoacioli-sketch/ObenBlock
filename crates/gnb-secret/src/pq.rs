@@ -209,12 +209,21 @@ pub fn mlkem768_keypair(pk: &mut [u8], sk: &mut [u8]) -> Result<(), PqError> {
 }
 
 /// ML-KEM-768 encapsulation to `pk`: writes the ciphertext to `ct` and the
-/// shared secret to `ss` (`PQCLEAN_MLKEM768_CLEAN_crypto_kem_enc`).
+/// shared secret to `ss` (`PQCLEAN_MLKEM768_CLEAN_crypto_kem_enc`). The key
+/// must pass both input checks of FIPS 203 section 7.2 (ML-KEM.Encaps): its
+/// length (`PqError::BadLength`) and the modulus check,
+/// [`mlkem_encapsulation_key_is_canonical`] (`PqError::BadEncoding`).
+/// PQClean runs neither (RUSTSEC-2026-0585); without them this function
+/// would accept keys a conforming implementation refuses. Nothing is written
+/// to `ct` or `ss` for a refused key.
 #[cfg(feature = "mlkem")]
 pub fn mlkem768_encapsulate(pk: &[u8], ct: &mut [u8], ss: &mut [u8]) -> Result<(), PqError> {
     check_len("ML-KEM-768 public key", pk.len(), MLKEM768_PUBLIC_KEY_BYTES)?;
     check_len("ML-KEM-768 ciphertext", ct.len(), MLKEM768_CIPHERTEXT_BYTES)?;
     check_len("ML-KEM-768 shared secret", ss.len(), MLKEM768_SHARED_SECRET_BYTES)?;
+    if !mlkem_encapsulation_key_is_canonical(pk) {
+        return Err(PqError::BadEncoding { what: "ML-KEM-768 public key" });
+    }
     // SAFETY: `ct` and `ss` are exclusively borrowed buffers of exactly the
     // lengths PQClean writes; `pk` is readable for PUBLICKEYBYTES.
     let rc = unsafe { mlkem_ffi::PQCLEAN_MLKEM768_CLEAN_crypto_kem_enc(ct.as_mut_ptr(), ss.as_mut_ptr(), pk.as_ptr()) };
@@ -276,8 +285,10 @@ pub fn mlkem1024_keypair(pk: &mut [u8], sk: &mut [u8]) -> Result<(), PqError> {
 /// on an encapsulation key of any parameter set: every 12-bit coefficient of
 /// `pk[..len - 32]` is below q = 3329, that is, the key equals
 /// `ByteEncode12(ByteDecode12(key))`. PQClean does not run it (it reduces
-/// the coefficients silently), so a key has several byte strings without it.
-/// The length is the caller's check. Public data: not constant time.
+/// the coefficients silently; RUSTSEC-2026-0585), so without it a key has
+/// several byte strings and this code would accept keys that a conforming
+/// implementation refuses. Both encapsulation functions of this module call
+/// it. The length is the caller's check. Public data: not constant time.
 #[cfg(feature = "mlkem")]
 pub fn mlkem_encapsulation_key_is_canonical(pk: &[u8]) -> bool {
     const Q: u16 = 3329;
@@ -292,10 +303,10 @@ pub fn mlkem_encapsulation_key_is_canonical(pk: &[u8]) -> bool {
 }
 
 /// ML-KEM-1024 encapsulation to `pk`: writes the ciphertext to `ct` and the
-/// shared secret to `ss` (`PQCLEAN_MLKEM1024_CLEAN_crypto_kem_enc`). Unlike
-/// [`mlkem768_encapsulate`] (whose behaviour handshake version 2 keeps), the
-/// key must pass both input checks of FIPS 203 section 7.2: its length and
-/// [`mlkem_encapsulation_key_is_canonical`] (`PqError::BadEncoding`).
+/// shared secret to `ss` (`PQCLEAN_MLKEM1024_CLEAN_crypto_kem_enc`). Like
+/// [`mlkem768_encapsulate`], the key must pass both input checks of FIPS 203
+/// section 7.2: its length and [`mlkem_encapsulation_key_is_canonical`]
+/// (`PqError::BadEncoding`).
 #[cfg(feature = "mlkem")]
 pub fn mlkem1024_encapsulate(pk: &[u8], ct: &mut [u8], ss: &mut [u8]) -> Result<(), PqError> {
     check_len("ML-KEM-1024 public key", pk.len(), MLKEM1024_PUBLIC_KEY_BYTES)?;
@@ -560,8 +571,8 @@ mod mlkem1024_tests {
 
     /// FIPS 203 section 7.2, input check 2: a coefficient that is not below
     /// q = 3329 is refused; q - 1 is accepted; every generated key passes.
-    /// The ML-KEM-768 function of handshake version 2 keeps accepting such a
-    /// key (its behaviour is unchanged).
+    /// (ML-KEM-768, the key exchange of handshake version 2, has the same
+    /// rule: `mlkem768_encapsulation_refuses_a_key_that_fails_the_modulus_check`.)
     #[test]
     fn mlkem1024_encapsulation_refuses_a_key_that_fails_the_modulus_check() {
         let mut ct = vec![0u8; MLKEM1024_CIPHERTEXT_BYTES];
@@ -610,16 +621,76 @@ mod mlkem1024_tests {
         // Not a key length at all.
         assert!(!mlkem_encapsulation_key_is_canonical(&pk[..31]));
         assert!(!mlkem_encapsulation_key_is_canonical(&pk[1..]));
+    }
 
-        // Handshake version 2's ML-KEM-768 function is unchanged: no modulus check.
-        let mut pk768 = vec![0u8; MLKEM768_PUBLIC_KEY_BYTES];
-        let mut sk768 = crate::SecretBytes::zeroed(MLKEM768_SECRET_KEY_BYTES);
-        mlkem768_keypair(&mut pk768, &mut sk768).unwrap();
-        pk768[0] = 0xFF;
-        pk768[1] |= 0x0F;
-        assert!(!mlkem_encapsulation_key_is_canonical(&pk768));
-        let mut ct768 = vec![0u8; MLKEM768_CIPHERTEXT_BYTES];
-        assert_eq!(mlkem768_encapsulate(&pk768, &mut ct768, &mut ss), Ok(()));
+    /// The same input check on ML-KEM-768, the key exchange of handshake
+    /// version 2 (restated 2026-12-11: until then this module left the
+    /// ML-KEM-768 function without the check, to keep version 2 exactly as
+    /// it was, and a test asserted that; RUSTSEC-2026-0585 is the reason the
+    /// check is now made for both parameter sets). A coefficient that is not
+    /// below q = 3329 is refused and nothing is computed; q - 1 and 0 are
+    /// accepted; every generated key passes.
+    #[test]
+    fn mlkem768_encapsulation_refuses_a_key_that_fails_the_modulus_check() {
+        let generate = || {
+            let mut pk = vec![0u8; MLKEM768_PUBLIC_KEY_BYTES];
+            let mut sk = crate::SecretBytes::zeroed(MLKEM768_SECRET_KEY_BYTES);
+            mlkem768_keypair(&mut pk, &mut sk).unwrap();
+            pk
+        };
+        let mut ct = vec![0u8; MLKEM768_CIPHERTEXT_BYTES];
+        let mut ss = crate::SecretBytes::zeroed(MLKEM768_SHARED_SECRET_BYTES);
+        for _ in 0..20 {
+            let pk = generate();
+            assert!(mlkem_encapsulation_key_is_canonical(&pk), "generated keys are canonical");
+            assert_eq!(mlkem768_encapsulate(&pk, &mut ct, &mut ss), Ok(()), "and are accepted");
+        }
+        let pk = generate();
+        // First coefficient (low 12 bits of bytes 0..2) and second (high 12 bits).
+        let with_first = |v: u16| {
+            let mut k = pk.clone();
+            k[0] = v as u8;
+            k[1] = (k[1] & 0xF0) | (v >> 8) as u8;
+            k
+        };
+        let with_second = |v: u16| {
+            let mut k = pk.clone();
+            k[1] = (k[1] & 0x0F) | ((v & 0x0F) as u8) << 4;
+            k[2] = (v >> 4) as u8;
+            k
+        };
+        // The last coefficient of the last polynomial, just before the
+        // 32-byte seed rho.
+        let n = MLKEM768_PUBLIC_KEY_BYTES - 32;
+        let with_last = |v: u16| {
+            let mut k = pk.clone();
+            k[n - 2] = (k[n - 2] & 0x0F) | ((v & 0x0F) as u8) << 4;
+            k[n - 1] = (v >> 4) as u8;
+            k
+        };
+        for v in [3329u16, 3330, 4095] {
+            for bad in [with_first(v), with_second(v), with_last(v)] {
+                assert!(!mlkem_encapsulation_key_is_canonical(&bad), "{v} is not below q");
+                ct.fill(0);
+                let mut ss = crate::SecretBytes::zeroed(MLKEM768_SHARED_SECRET_BYTES);
+                assert_eq!(
+                    mlkem768_encapsulate(&bad, &mut ct, &mut ss),
+                    Err(PqError::BadEncoding { what: "ML-KEM-768 public key" })
+                );
+                assert!(ct.iter().all(|b| *b == 0) && ss.iter().all(|b| *b == 0), "nothing was computed");
+            }
+        }
+        for good in [with_first(3328), with_second(3328), with_last(3328), with_first(0), with_second(0), with_last(0)] {
+            assert!(mlkem_encapsulation_key_is_canonical(&good));
+            assert_eq!(mlkem768_encapsulate(&good, &mut ct, &mut ss), Ok(()));
+        }
+        // The seed is not a coefficient: any value is canonical.
+        let mut seed = pk.clone();
+        seed[n..].fill(0xFF);
+        assert!(mlkem_encapsulation_key_is_canonical(&seed));
+        assert_eq!(mlkem768_encapsulate(&seed, &mut ct, &mut ss), Ok(()));
+        // The length check comes first and has its own error.
+        assert!(matches!(mlkem768_encapsulate(&pk[1..], &mut ct, &mut ss), Err(PqError::BadLength { .. })));
     }
 
     /// CRY-4: after `scrub_stack` no copy of the decapsulation key's secret
