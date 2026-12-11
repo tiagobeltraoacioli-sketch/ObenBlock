@@ -171,8 +171,18 @@ fn main() {
         // Create a forward-secure PoWit witness key (KES). Password from
         // GNB_WALLET_PASSWORD or a prompt; the seed never leaves the file
         // unencrypted.
+        // `--key-version=2 [--network=<mainnet|regtest>]`: a version 2 key
+        // (scheme 1: ML-DSA-65 AND Falcon-1024 AND hash-based one-time
+        // signatures, docs/DESIGN-powit-kes-hash.md) for that network of the selected
+        // chain (`--chain obenblock`); it belongs to that chain only.
         "witnesskeygen" => {
-            require_params(params, 1, "witnesskeygen <out.json> [depth=12]");
+            let key_version = params.iter().find_map(|p| p.strip_prefix("--key-version="));
+            let network_arg = params.iter().find_map(|p| p.strip_prefix("--network="));
+            let params: Vec<&str> = params.iter().copied()
+                .filter(|p| !p.starts_with("--key-version=") && !p.starts_with("--network=")).collect();
+            let params = &params[..];
+            require_params(params, 1,
+                "witnesskeygen <out.json> [depth=12] [--key-version=2 [--network=<mainnet|regtest>]]");
             let depth: u8 = params.get(1).and_then(|d| d.parse().ok()).unwrap_or(gnb::core::kes::DEFAULT_DEPTH);
             // CRY-4: the password stays in wiping storage (it was copied
             // into a plain String).
@@ -187,6 +197,44 @@ fn main() {
             };
             let mut seed = zeroize::Zeroizing::new([0u8; 32]);
             rand::fill(&mut seed[..]);
+            match key_version {
+                None | Some("1") => {}
+                Some("2") => {
+                    let chain = gnb::core::ChainId::for_network(match network_arg.unwrap_or("mainnet") {
+                        "mainnet" => gnb::address::Network::Mainnet,
+                        "testnet" | "regtest" => gnb::address::Network::Testnet,
+                        other => die(&format!("unknown network {other:?} (expected mainnet or regtest)")),
+                    });
+                    if gnb::core::powit::poci::PociParams::for_chain(chain).is_none() {
+                        die("version 2 witness keys exist on ObenBlock (PoCI) chains only: select the chain with \
+                             --chain obenblock");
+                    }
+                    if depth == 0 || depth > gnb::core::kes_hash::MAX_DEPTH {
+                        die("depth must be 1..=16");
+                    }
+                    let total = 1u64 << depth;
+                    eprintln!("Generating {} epoch keys (hybrid ML-DSA-65 + Falcon-1024, and 16 hash-based one-time keys each) for chain \
+                               {:#010x}...", total, chain.to_u32());
+                    #[allow(clippy::needless_borrows_for_generic_args)]
+                    let signer = gnb::core::kes_hash::KesHashSigner::generate(chain.to_u32(), depth, &*seed, |i| {
+                        if i % 64 == 0 || i == total { eprint!("\r  {}/{}", i, total); }
+                    }).unwrap_or_else(|e| { eprintln!("{}", e); process::exit(1) });
+                    eprintln!();
+                    let file = gnb::core::kes_hash::KesHashKeyFile::seal(&signer, &pw)
+                        .unwrap_or_else(|e| { eprintln!("{}", e); process::exit(1) });
+                    file.save(std::path::Path::new(params[0])).unwrap_or_else(|e| { eprintln!("{}", e); process::exit(1) });
+                    println!("Witness key saved: {}", params[0]);
+                    println!("Witness id:        {}", hex::encode(signer.public().witness_id()));
+                    println!("Key version:       2, scheme {} (ML-DSA-65 AND Falcon-1024 AND hash-based one-time signatures), \
+                              chain {:#010x}", signer.scheme(), chain.to_u32());
+                    println!("Epochs:            {} (depth {})", total, depth);
+                    println!("Back up ONLY this file. Older copies of it can sign past epochs.");
+                    println!("Never run two signers with this key and never restore an older vote record: a \
+                              one-time key signs one message.");
+                    return;
+                }
+                Some(other) => die(&format!("unknown witness key version {other:?} (expected 1 or 2)")),
+            }
             let total = 1u64 << depth;
             eprintln!("Generating {} epoch keys (hybrid ML-DSA-65 + Falcon-1024)...", total);
             // CRY-4: the seed is borrowed, never copied out of its wiping
@@ -232,7 +280,7 @@ fn main() {
                 Err(_) => read_password("Witness key password: "),
             };
             let path = std::path::Path::new(params[0]);
-            let file = gnb::core::kes::KesKeyFile::load(path).unwrap_or_else(|e| { eprintln!("{}", e); process::exit(1) });
+            let file = gnb::core::kes_hash::WitnessKeyFile::load(path).unwrap_or_else(|e| { eprintln!("{}", e); process::exit(1) });
             let mut signer = file.open(&pw).unwrap_or_else(|e| { eprintln!("{}", e); process::exit(1) });
             // The network of the selected chain (--chain); "testnet" and
             // "regtest" both name its test network.
@@ -298,20 +346,39 @@ fn main() {
             // schedule comes from the chain named here. PoCI (ObenBlock)
             // passes its config_id and signs the v3 message here.
             let h2 = gnb::core::activation::hardening2_activation_height_for_signer(chain);
-            let signed = guard.sign_link(src, tgt, config_id, || {
+            // A version 2 key (docs/DESIGN-powit-kes-hash.md) spends the
+            // one-time key of the target's slot: the guard records it with
+            // the message digest before the signature is computed and
+            // refuses any other message for it.
+            let one_time = match (poci, &config_id) {
+                (Some(pp), Some(cid)) => match signer.vote_leaf(&pp, tgt.height) {
+                    Some(leaf) => Some(gnb::powit_signer::OneTimeLeaf {
+                        leaf,
+                        digest: gnb::core::powit::poci::attestation_message_v3(pp.chain_id, cid, &signer.public(), &src, &tgt),
+                        duty: "vote",
+                    }),
+                    None if matches!(signer, gnb::core::kes_hash::WitnessSigner::V2(_)) =>
+                        die("a version 2 witness key votes for checkpoint slots only"),
+                    None => None,
+                },
+                _ => None,
+            };
+            let signed = guard.sign_link_one_time(src, tgt, config_id, one_time, || {
                 let e = p.epoch(act, tgt.height);
                 if e > signer.epoch() {
                     // Erase earlier seeds on disk first (durably).
                     signer.evolve_to(e)?;
-                    let sealed = gnb::core::kes::KesKeyFile::seal(&signer, &pw)?;
-                    let json = serde_json::to_vec_pretty(&sealed).map_err(|e| format!("kes save: {e}"))?;
+                    let json = signer.seal_json(&pw)?;
                     gnb::powit_signer::write_durable(path, &json).map_err(|e| format!("kes save: {e}"))?;
                 } else if e < signer.epoch() {
                     return Err(format!("epoch {} already erased (key is at {}): forward security", e, signer.epoch()));
                 }
-                match (poci, &config_id) {
-                    (Some(pp), Some(cid)) => gnb::core::powit::Attestation::sign_v3(pp.chain_id, cid, src, tgt, &signer),
-                    _ => gnb::core::powit::Attestation::sign_at(chain, h2, src, tgt, &signer),
+                match (poci, &config_id, &mut signer) {
+                    (Some(pp), Some(cid), s) => s.sign_vote_v3(pp.chain_id, cid, src, tgt),
+                    (_, _, gnb::core::kes_hash::WitnessSigner::V1(s)) =>
+                        gnb::core::powit::Attestation::sign_at(chain, h2, src, tgt, s),
+                    (_, _, gnb::core::kes_hash::WitnessSigner::V2(_)) =>
+                        Err("a version 2 witness key signs PoCI votes only".into()),
                 }
             }).unwrap_or_else(|er| { eprintln!("{}", er); process::exit(1) });
             let att = match signed {
@@ -339,7 +406,7 @@ fn main() {
                 Err(_) => read_password("Witness key password: "),
             };
             let path = std::path::Path::new(params[0]);
-            let file = gnb::core::kes::KesKeyFile::load(path).unwrap_or_else(|e| { eprintln!("{}", e); process::exit(1) });
+            let file = gnb::core::kes_hash::WitnessKeyFile::load(path).unwrap_or_else(|e| { eprintln!("{}", e); process::exit(1) });
             let mut signer = file.open(&pw).unwrap_or_else(|e| { eprintln!("{}", e); process::exit(1) });
             // As in powitattest: the network of the selected chain (--chain).
             let chain_id = match params[1] {
@@ -351,13 +418,13 @@ fn main() {
             let e: u64 = params[2].parse().unwrap_or_else(|_| { eprintln!("epoch must be a number"); process::exit(1) });
             if e > signer.epoch() {
                 signer.evolve_to(e).unwrap_or_else(|er| { eprintln!("{}", er); process::exit(1) });
-                gnb::core::kes::KesKeyFile::seal(&signer, &pw).and_then(|f| f.save(path))
+                signer.save(&pw, path)
                     .unwrap_or_else(|er| { eprintln!("{}", er); process::exit(1) });
             } else if e < signer.epoch() {
                 eprintln!("epoch {} already erased (key is at {}): forward security", e, signer.epoch());
                 process::exit(1);
             }
-            let x = gnb::core::powit::WitnessExit::sign(chain_id, &signer)
+            let x = signer.sign_exit(chain_id)
                 .unwrap_or_else(|er| { eprintln!("{}", er); process::exit(1) });
             println!("{}", hex::encode(x.to_wire_bytes()));
             return;
@@ -388,18 +455,18 @@ fn main() {
                 Err(_) => read_password("Witness key password: "),
             };
             let path = std::path::Path::new(params[0]);
-            let file = gnb::core::kes::KesKeyFile::load(path).unwrap_or_else(|e| { eprintln!("{}", e); process::exit(1) });
+            let file = gnb::core::kes_hash::WitnessKeyFile::load(path).unwrap_or_else(|e| { eprintln!("{}", e); process::exit(1) });
             let mut signer = file.open(&pw).unwrap_or_else(|e| { eprintln!("{}", e); process::exit(1) });
             let e: u64 = params[2].parse().unwrap_or_else(|_| { eprintln!("epoch must be a number"); process::exit(1) });
             if e > signer.epoch() {
                 signer.evolve_to(e).unwrap_or_else(|er| { eprintln!("{}", er); process::exit(1) });
-                gnb::core::kes::KesKeyFile::seal(&signer, &pw).and_then(|f| f.save(path))
+                signer.save(&pw, path)
                     .unwrap_or_else(|er| { eprintln!("{}", er); process::exit(1) });
             } else if e < signer.epoch() {
                 eprintln!("epoch {} already erased (key is at {}): forward security", e, signer.epoch());
                 process::exit(1);
             }
-            let r = gnb::core::powit::WitnessRejoin::sign(pp.chain_id, &signer)
+            let r = signer.sign_rejoin(pp.chain_id)
                 .unwrap_or_else(|er| { eprintln!("{}", er); process::exit(1) });
             println!("{}", hex::encode(r.to_wire_bytes()));
             return;
@@ -411,8 +478,8 @@ fn main() {
         "powitsignerclear" => {
             require_params(params, 2, "powitsignerclear <witness-key.json> <record-dir>");
             let path = std::path::Path::new(params[0]);
-            let file = gnb::core::kes::KesKeyFile::load(path).unwrap_or_else(|e| { eprintln!("{}", e); process::exit(1) });
-            let key_id = file.public.witness_id();
+            let file = gnb::core::kes_hash::WitnessKeyFile::load(path).unwrap_or_else(|e| { eprintln!("{}", e); process::exit(1) });
+            let key_id = file.public().witness_id();
             let guard = gnb::powit_signer::VoteGuard::open(key_id, path,
                 &gnb::powit_signer::record_path(std::path::Path::new(params[1]), &key_id))
                 .unwrap_or_else(|e| { eprintln!("{}", e); process::exit(1) });

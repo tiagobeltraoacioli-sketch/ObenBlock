@@ -1783,6 +1783,37 @@ block).
   justify without it, within the bound above), nor crowd honest votes out of
   honest templates (they take a target's heaviest votes first).
 
+### Witness key version 2 (ObenBlock, gated, not scheduled)
+
+Full specification: `docs/DESIGN-powit-kes-hash.md`. Code:
+`core::kes_hash`, `core::hashsig`, gate `core::activation_kes_hash`.
+
+A witness key is `(key byte, root)`. A key byte `1..=16` is a version 1 key
+(hybrid ML-DSA-65 ‖ Falcon-1024 leaves, as before). A key byte
+`1 s s d d d d d` with scheme `ss = 01` and `d` in `1..=16` is a version 2
+key of scheme 1: every vote, exit and rejoin is signed by ML-DSA-65 AND
+Falcon-1024 (the epoch's hybrid leaf, each component over
+`"OBB-KES-v2/sig" ‖ scheme ‖ component ‖ digest`) AND a WOTS+ one-time key
+under an XMSS tree (FIPS 205 §5 and §6, SHAKE256, n = 32); all three must
+verify. Every other key byte is no key (scheme `10` is reserved for a
+later Falcon-1024 AND hash-based scheme with a gate of its own). No wire
+format, message, id or `config_id` changes.
+
+| | activation: version 2 valid iff duty height >= | legacy sunset: version 1 valid iff duty height < |
+|---|---|---|
+| ObenBlock mainnet | `NEVER` (`OBENBLOCK_MAINNET_KES_HASH_ACTIVATION_HEIGHT`) | `NEVER` (`LEGACY_KES_SUNSET_HEIGHT`) |
+| ObenBlock regtest | `0` | `NEVER` |
+| GnB mainnet, testnet | `NEVER` | `NEVER` |
+
+The duty height is a vote's target height, or the opening height of an
+exit's or rejoin's epoch. With both at `NEVER` every signature check is the
+one it was: a key byte with bit 7 set was never a valid depth. A version 2
+vote must target a checkpoint slot (its one-time key is the slot); two
+votes under one one-time key are two votes for one target height, the
+existing PoCI double vote. No evidence rule is added. The count limits of a
+block's PoWit section are unchanged; a version 2 signature is 2,690 bytes
+larger than a version 1 signature at depth 12.
+
 ## Transaction signatures (sighash v2 and v3, hardening activation)
 
 The audit found that the signature digest was whatever a serialization

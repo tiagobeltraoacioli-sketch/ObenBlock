@@ -2951,7 +2951,25 @@ fn format_powit(p: &crate::core::powit::PowitBody) -> Value {
         "source":     cp(&a.source),
         "target":     cp(&a.target),
         "kes_epoch":  a.sig.index,
-        "kes_depth":  a.witness.depth,
+        // The key's tree depth. A version 2 key (ML-DSA-65 AND Falcon-1024
+        // AND hash-based, docs/DESIGN-powit-kes-hash.md) carries its version
+        // in bit 7 of the depth byte and its scheme in bits 6-5;
+        // `key_version` is null for a byte that is no key, `key_scheme` is
+        // null for a version 1 key.
+        "kes_depth":  match crate::core::kes_hash::key_version(&a.witness) {
+            Some(crate::core::kes_hash::KeyVersion::V1 { depth })
+            | Some(crate::core::kes_hash::KeyVersion::V2 { depth, .. }) => depth,
+            None => a.witness.depth,
+        },
+        "key_version": match crate::core::kes_hash::key_version(&a.witness) {
+            Some(crate::core::kes_hash::KeyVersion::V1 { .. }) => json!(1),
+            Some(crate::core::kes_hash::KeyVersion::V2 { .. }) => json!(2),
+            None => Value::Null,
+        },
+        "key_scheme": match crate::core::kes_hash::key_version(&a.witness) {
+            Some(crate::core::kes_hash::KeyVersion::V2 { scheme, .. }) => json!(scheme),
+            _ => Value::Null,
+        },
         "kes_root":   hex::encode(a.witness.root),
         "sig_bytes":  a.sig.sig.len(),
     });
