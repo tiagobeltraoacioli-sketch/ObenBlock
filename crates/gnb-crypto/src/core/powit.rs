@@ -477,7 +477,7 @@ impl WitnessExit {
     /// message of `chain_id` (raw u32 chain id: `liveness::exit_message_raw`).
     /// A version 1 key: `kes::verify`, as before (while the chain's legacy
     /// sunset is not reached). A version 2 key (`core::kes_hash`, from its
-    /// activation): both halves, with the epoch's exit one-time key.
+    /// activation): all three signatures, with the epoch's exit one-time key.
     pub fn verify_signature(&self, chain_id: u32) -> bool {
         super::kes_hash::verify_exit(chain_id, &self.witness, self.epoch,
                                      &super::liveness::exit_message_raw(chain_id, &self.witness, self.epoch), &self.sig)

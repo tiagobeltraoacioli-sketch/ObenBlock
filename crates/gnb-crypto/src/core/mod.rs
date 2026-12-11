@@ -14,7 +14,7 @@ pub mod vesting;     // locked team and founder allocations (genesis ledger)
 pub mod witness_share; // reward for proven witness custody (from powit_height)
 pub mod kes;           // forward-secure (key-evolving) hybrid signatures for witnesses
 pub mod hashsig;       // WOTS+ and XMSS exactly as FIPS 205 sections 5 and 6 (SHAKE256, n = 32)
-pub mod kes_hash;      // witness key version 2: Falcon-1024 AND hash-based one-time signatures
+pub mod kes_hash;      // witness key version 2: ML-DSA-65 AND Falcon-1024 AND hash-based one-time signatures
 pub mod powit;         // Proof of Witnesses: witness-set finality (from powit_height)
 pub mod liveness;      // stall relief, faster leak, witness exits (ObenBlock, DESIGN-obenblock.md 5)
 
