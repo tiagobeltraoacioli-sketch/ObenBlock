@@ -52,8 +52,9 @@
 //!   the second hardening height of its chain ([`check_signing_suite`]).
 
 use super::Utxo;
+use crate::core::key_hash256::{self, OutputRules};
 use crate::core::sighash::{self, SighashV3Precomputed, SighashVersion};
-use crate::core::{activation, tokenomics, ChainId, Transaction, TxInput, TxOutput, DUST_THRESHOLD};
+use crate::core::{activation, address256_activation, tokenomics, ChainId, Transaction, TxInput, TxOutput, DUST_THRESHOLD};
 use std::collections::{BTreeSet, HashMap};
 
 /// A verifying signer of transaction digests: `(digest, version)` -> the
@@ -507,6 +508,33 @@ fn insufficient(have: u64, amount: u64) -> String {
     format!("insufficient funds: have {have} sats, need {amount} sats plus the fee")
 }
 
+/// Whether a wallet may pay to, or spend from, a 256-bit single-key script
+/// (`0x04 ‖ hash32`, `core::key_hash256`) in the block at
+/// [`PaymentOptions::next_block_height`] of `chain_id`: only from the form's
+/// activation height on that chain (`OutputRules::for_signer`). Below it
+/// every node refuses such an output, so the wallet refuses to sign.
+pub fn check_key_hash256_active(chain_id: ChainId, opts: &PaymentOptions<'_>) -> Result<(), String> {
+    let next = opts.next_block_height.ok_or_else(|| {
+        "the height of the next block is unknown; ask the node (getdaginfo: next_block_height) \
+         before signing".to_string()
+    })?;
+    key_hash256_active_at(next, chain_id)
+}
+
+/// [`check_key_hash256_active`] for a known next block height.
+pub fn key_hash256_active_at(next_block_height: u64, chain_id: ChainId) -> Result<(), String> {
+    if OutputRules::for_signer(next_block_height, chain_id).key_hash256() {
+        return Ok(());
+    }
+    Err(match address256_activation::address256_activation_height_for_signer(chain_id) {
+        activation::NEVER => "256-bit addresses are not scheduled on this network: no block can pay one or \
+                              spend from one; use the legacy address".to_string(),
+        h => format!(
+            "256-bit addresses are valid from block height {h} on this network; the next block is at height \
+             {next_block_height}"),
+    })
+}
+
 /// Build and sign a payment of `amount` to `to_spk`, change to `own_spk`.
 ///
 /// `sign(digest, version)` returns the enveloped signature of a 32-byte
@@ -515,6 +543,19 @@ fn insufficient(have: u64, amount: u64) -> String {
 /// [`crate::crypto::sign_bound_checked`] for [`SighashVersion::V3`]);
 /// `public_key` goes into every `script_sig`. The transaction version follows
 /// [`PaymentOptions::next_block_height`].
+///
+/// `to_spk` is a 20-byte key hash or, from the form's activation height on
+/// `chain_id` ([`check_key_hash256_active`]), a 33-byte 256-bit key hash
+/// (`0x04 ‖ hash32`). `own_spk`, the script of every input and of the
+/// change, is the wallet's 20-byte key hash or, from the same height, its
+/// 256-bit key hash; `public_key` must then be the ENVELOPED encoding that
+/// script commits to (`key_hash256::witness_key_matches`: a raw carry-over
+/// key is passed through `key_hash256::enveloped_public_key` first).
+///
+/// The fee follows the consensus rule unchanged: the change is exempt from
+/// the 1% because it returns to `own_spk`, the script the inputs spend. A
+/// payment between the two scripts of one key (legacy to 256-bit or back)
+/// goes to a different script, so it is a payment to others and pays the 1%.
 #[allow(clippy::too_many_arguments)]
 pub fn build_payment(
     utxos: &[Utxo],
@@ -529,7 +570,8 @@ pub fn build_payment(
     if amount == 0 {
         return Err("amount must be positive".into());
     }
-    if to_spk.len() != 20 {
+    let to_key_hash256 = key_hash256::is_script(to_spk);
+    if to_spk.len() != 20 && !to_key_hash256 {
         return Err("destination address hash must contain exactly 20 bytes".into());
     }
     if utxos.is_empty() {
@@ -538,6 +580,16 @@ pub fn build_payment(
     check_signing_suite(public_key, chain_id, opts)?;
     let version = opts.tx_version(chain_id)?;
     let amounts_committed = SighashVersion::for_tx_version(version) == SighashVersion::V3;
+    // The 256-bit single-key form, as destination or as the wallet's own
+    // script: only where the block the payment targets can contain it.
+    let from_key_hash256 = key_hash256::is_script(own_spk);
+    if to_key_hash256 || from_key_hash256 {
+        check_key_hash256_active(chain_id, opts)?;
+    }
+    if from_key_hash256 && !key_hash256::witness_key_matches(public_key, own_spk) {
+        return Err("the public key is not the enveloped key this 256-bit address commits to; \
+                    refusing to sign a spend every node would reject".into());
+    }
     let (verified, total) = prepare(utxos, own_spk, opts.prev_txs)?;
 
     // Version 1: prefer inputs whose value was verified, fall back to every

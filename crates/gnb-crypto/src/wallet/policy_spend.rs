@@ -84,6 +84,20 @@ pub fn max_branch_witness_size(branch: &SpendPolicy) -> usize {
     max_witness_size(branch) + 2 + 2 * 32
 }
 
+/// Whether a policy spend on `chain_id` may carry an output paying
+/// `script_pubkey`: a 20-byte key hash or a policy script, as always, and a
+/// 256-bit single-key script (`0x04 ‖ hash32`) wherever that form is
+/// scheduled on the chain. The height rule is checked where the height is
+/// known ([`PolicySpend::check_outputs_for_height`]); the node enforces it
+/// in any case.
+pub fn output_script_supported(script_pubkey: &[u8], chain_id: ChainId) -> bool {
+    if core::policy::output_kind(script_pubkey).is_some() {
+        return true;
+    }
+    core::key_hash256::is_script(script_pubkey)
+        && core::address256_activation::address256_activation_height_for_signer(chain_id) != core::activation::NEVER
+}
+
 impl PolicySpend {
     /// Unsigned spend of `inputs` (`(txid, vout, value)`, all locked by
     /// `policy`) paying `amount` to `to_script`, change back to the policy.
@@ -102,7 +116,7 @@ impl PolicySpend {
         if inputs.is_empty() {
             return Err("no inputs".into());
         }
-        if core::policy::output_kind(&to_script).is_none() {
+        if !output_script_supported(&to_script, ChainId::for_network(network)) {
             return Err("unsupported destination script".into());
         }
         if amount < core::DUST_THRESHOLD {
@@ -164,7 +178,7 @@ impl PolicySpend {
             return Err("no inputs or outputs".into());
         }
         for o in &outputs {
-            if core::policy::output_kind(&o.script_pubkey).is_none() {
+            if !output_script_supported(&o.script_pubkey, ChainId::for_network(network)) {
                 return Err("unsupported output script".into());
             }
             if o.value < core::DUST_THRESHOLD {
@@ -237,9 +251,24 @@ impl PolicySpend {
         }
         self.check_key_identities_for_height(next_block_height)?;
         self.check_suites_for_height(next_block_height)?;
+        self.check_outputs_for_height(next_block_height)?;
         let act = core::activation::hardening_activation_height_for_signer(self.chain_id());
         self.tx.version = core::sighash::tx_version_for_height(next_block_height, act);
         Ok(())
+    }
+
+    /// For producers: an output paying a 256-bit single-key script
+    /// (`0x04 ‖ hash32`, `core::key_hash256`) is valid only in a block at or
+    /// above the form's activation height on the spend's chain, so no tool
+    /// targets such a spend at a block below it. A spend built before its
+    /// target height is known may carry such an output wherever the form is
+    /// scheduled ([`output_script_supported`]).
+    pub fn check_outputs_for_height(&self, next_block_height: u64) -> Result<(), String> {
+        if !self.tx.outputs.iter().any(|o| core::key_hash256::is_script(&o.script_pubkey)) {
+            return Ok(());
+        }
+        super::payment::key_hash256_active_at(next_block_height, self.chain_id())
+            .map_err(|e| format!("the spend pays a 256-bit address: {e}"))
     }
 
     /// PF-4 for producers: from the second hardening height
@@ -459,7 +488,7 @@ impl PolicySpend {
             }
         }
         for out in &self.tx.outputs {
-            if core::policy::output_kind(&out.script_pubkey).is_none() || out.value < core::DUST_THRESHOLD {
+            if !output_script_supported(&out.script_pubkey, self.chain_id()) || out.value < core::DUST_THRESHOLD {
                 return Err("invalid policy spend output".into());
             }
         }

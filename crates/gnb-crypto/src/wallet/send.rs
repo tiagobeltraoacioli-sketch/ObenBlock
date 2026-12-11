@@ -22,8 +22,8 @@
 //! 6. [`broadcast`].
 
 use super::payment::{self, BuiltPayment, FeeChoice, FeePolicy, PaymentOptions, PrevTxs};
-use super::{Keypair, TxBuilder, Utxo};
-use crate::address::Address;
+use super::{Keypair, SourceForm, TxBuilder, Utxo};
+use crate::address::{Address, Network};
 use crate::core::{ChainId, TxOutput};
 use serde_json::{json, Value};
 
@@ -41,6 +41,95 @@ pub struct SendRequest<'a> {
     pub require_verified_inputs: bool,
     /// Maximum UTXOs requested from the node.
     pub utxo_limit: u64,
+}
+
+/// Which of the key's single-key addresses a send spends from
+/// ([`prepare_send_from`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceChoice {
+    /// The legacy 20-byte address only (what [`prepare_send`] does).
+    Legacy,
+    /// The 256-bit address only (`obb1r…`; from the form's activation
+    /// height).
+    KeyHash256,
+    /// Where the 256-bit form is active for the next block: the 256-bit
+    /// address if it alone can fund the payment, else the legacy address.
+    /// Where it is not: the legacy address. Never both in one transaction
+    /// (the change is exempt from the 1% only when it returns to the script
+    /// the inputs spend).
+    Auto,
+}
+
+impl SourceChoice {
+    /// Parse the CLI value of `--from`.
+    pub fn parse(s: &str) -> Result<SourceChoice, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(SourceChoice::Auto),
+            "legacy" => Ok(SourceChoice::Legacy),
+            "address256" | "256" => Ok(SourceChoice::KeyHash256),
+            other => Err(format!("--from {other:?}: expected `auto`, `legacy` or `address256`")),
+        }
+    }
+}
+
+/// What to send, with the destination as an output script (a 20-byte key
+/// hash or a 33-byte 256-bit key hash, `address::destination_script_any_in`)
+/// and the source as a [`SourceChoice`].
+pub struct ScriptSendRequest<'a> {
+    pub keypair: &'a Keypair,
+    pub source: SourceChoice,
+    pub to_script: &'a [u8],
+    /// The network the destination address named.
+    pub to_network: Network,
+    pub amount: u64,
+    pub fee: FeeChoice,
+    pub fee_policy: FeePolicy,
+    /// Refuse inputs whose value could not be verified.
+    pub require_verified_inputs: bool,
+    /// Maximum UTXOs requested from the node.
+    pub utxo_limit: u64,
+}
+
+/// A [`PreparedSend`] and the address it spends from.
+pub struct PreparedSendFrom {
+    pub prepared: PreparedSend,
+    pub source: SourceForm,
+    /// The source address as the node was asked for it (the keystore's
+    /// legacy string, or the 256-bit address).
+    pub from_address: String,
+}
+
+/// One attempt of the flow: `keypair` spending one of its single-key
+/// scripts.
+struct Job<'a> {
+    keypair: &'a Keypair,
+    form: SourceForm,
+    /// The address `getutxos` is asked for, and that the errors name.
+    from_address: &'a str,
+    to_spk: &'a [u8],
+    to_network: Network,
+    amount: u64,
+    fee: FeeChoice,
+    fee_policy: FeePolicy,
+    require_verified_inputs: bool,
+    utxo_limit: u64,
+}
+
+impl<'a> Job<'a> {
+    fn legacy(req: &'a SendRequest<'a>) -> Job<'a> {
+        Job {
+            keypair: req.keypair,
+            form: SourceForm::Legacy,
+            from_address: &req.keypair.address,
+            to_spk: req.to.hash(),
+            to_network: req.to.network(),
+            amount: req.amount,
+            fee: req.fee,
+            fee_policy: req.fee_policy,
+            require_verified_inputs: req.require_verified_inputs,
+            utxo_limit: req.utxo_limit,
+        }
+    }
 }
 
 /// A signed payment ready for confirmation and broadcast.
@@ -193,22 +282,89 @@ fn utxos_truncated(result: &Value) -> bool {
 /// an error from a window that is still truncated says so, instead of
 /// claiming that the address has no spendable coins.
 pub fn prepare_send(rpc: &RpcFn<'_>, req: &SendRequest<'_>) -> Result<PreparedSend, String> {
-    let result = fetch_utxos(rpc, req, req.utxo_limit)?;
+    let job = Job::legacy(req);
+    let result = fetch_utxos(rpc, &job, job.utxo_limit)?;
     let next_block_height = next_block_height_from_daginfo(&rpc("getdaginfo", &json!([]))?)?;
-    match prepare_from_rows(rpc, req, &result, next_block_height) {
-        Err(_) if utxos_truncated(&result) && req.utxo_limit < GETUTXOS_MAX_ROWS => {
-            let wide = fetch_utxos(rpc, req, GETUTXOS_MAX_ROWS)?;
-            prepare_from_rows(rpc, req, &wide, next_block_height)
-                .map_err(|e| with_truncation_note(e, &wide, &req.keypair.address))
+    prepare_from_window(rpc, &job, result, next_block_height)
+}
+
+/// Steps 2-4 on the first `getutxos` window `result`, asking once more for
+/// the node's whole window when a truncated one cannot pay.
+fn prepare_from_window(rpc: &RpcFn<'_>, job: &Job<'_>, result: Value, next_block_height: u64)
+    -> Result<PreparedSend, String>
+{
+    match prepare_from_rows(rpc, job, &result, next_block_height) {
+        Err(_) if utxos_truncated(&result) && job.utxo_limit < GETUTXOS_MAX_ROWS => {
+            let wide = fetch_utxos(rpc, job, GETUTXOS_MAX_ROWS)?;
+            prepare_from_rows(rpc, job, &wide, next_block_height)
+                .map_err(|e| with_truncation_note(e, &wide, job.from_address))
         }
-        Err(e) => Err(with_truncation_note(e, &result, &req.keypair.address)),
+        Err(e) => Err(with_truncation_note(e, &result, job.from_address)),
         ok => ok,
     }
 }
 
+/// [`prepare_send`] from either single-key address of the key, to a legacy
+/// or a 256-bit destination ([`ScriptSendRequest`]). Asks `getdaginfo`
+/// first: the next block's height decides whether the 256-bit form can be
+/// used at all (`payment::key_hash256_active_at`), then runs the same steps
+/// per candidate source. With [`SourceChoice::Auto`] the 256-bit address is
+/// tried first where the form is active; if it cannot fund the payment on
+/// its own (no coins, too little, all immature) the legacy address is used
+/// instead, and when both fail the error reports both. Sources are never
+/// mixed in one transaction.
+pub fn prepare_send_from(rpc: &RpcFn<'_>, req: &ScriptSendRequest<'_>) -> Result<PreparedSendFrom, String> {
+    let network = req.keypair.network()?;
+    if req.to_network != network {
+        return Err("destination address network differs from wallet".into());
+    }
+    let chain_id = ChainId::for_network(network);
+    let next_block_height = next_block_height_from_daginfo(&rpc("getdaginfo", &json!([]))?)?;
+    let active = payment::key_hash256_active_at(next_block_height, chain_id);
+    if crate::core::key_hash256::is_script(req.to_script) {
+        active.clone()?;
+    }
+    let forms: &[SourceForm] = match req.source {
+        SourceChoice::Legacy => &[SourceForm::Legacy],
+        SourceChoice::KeyHash256 => {
+            active.clone()?;
+            &[SourceForm::KeyHash256]
+        }
+        SourceChoice::Auto if active.is_ok() => &[SourceForm::KeyHash256, SourceForm::Legacy],
+        SourceChoice::Auto => &[SourceForm::Legacy],
+    };
+    let mut failures: Vec<String> = Vec::new();
+    for &form in forms {
+        let from_address = match form {
+            SourceForm::Legacy => req.keypair.address.clone(),
+            SourceForm::KeyHash256 => req.keypair.address256()?.to_string(),
+        };
+        let job = Job {
+            keypair: req.keypair,
+            form,
+            from_address: &from_address,
+            to_spk: req.to_script,
+            to_network: req.to_network,
+            amount: req.amount,
+            fee: req.fee,
+            fee_policy: req.fee_policy,
+            require_verified_inputs: req.require_verified_inputs,
+            utxo_limit: req.utxo_limit,
+        };
+        let attempt = fetch_utxos(rpc, &job, job.utxo_limit)
+            .and_then(|result| prepare_from_window(rpc, &job, result, next_block_height));
+        match attempt {
+            Ok(prepared) => return Ok(PreparedSendFrom { prepared, source: form, from_address }),
+            Err(e) if forms.len() == 1 => return Err(e),
+            Err(e) => failures.push(format!("from the {} address: {e}", form.name())),
+        }
+    }
+    Err(failures.join("; "))
+}
+
 /// Step 1: `getutxos` of the sender's address, at most `limit` rows.
-fn fetch_utxos(rpc: &RpcFn<'_>, req: &SendRequest<'_>, limit: u64) -> Result<Value, String> {
-    let result = rpc("getutxos", &json!([req.keypair.address, limit]))?;
+fn fetch_utxos(rpc: &RpcFn<'_>, job: &Job<'_>, limit: u64) -> Result<Value, String> {
+    let result = rpc("getutxos", &json!([job.from_address, limit]))?;
     if let Some(e) = result_error(&result) {
         return Err(format!("getutxos: {e}"));
     }
@@ -227,19 +383,19 @@ fn with_truncation_note(error: String, result: &Value, address: &str) -> String 
 }
 
 /// Steps 2–4 on one `getutxos` result.
-fn prepare_from_rows(rpc: &RpcFn<'_>, req: &SendRequest<'_>, result: &Value, next_block_height: u64)
+fn prepare_from_rows(rpc: &RpcFn<'_>, req: &Job<'_>, result: &Value, next_block_height: u64)
     -> Result<PreparedSend, String>
 {
     let all = parse_utxo_rows(result)?;
     if all.is_empty() {
-        return Err(format!("no UTXOs found for {}", req.keypair.address));
+        return Err(format!("no UTXOs found for {}", req.from_address));
     }
     let value_seen = all.iter().try_fold(0u64, |t, u| t.checked_add(u.output.value))
         .ok_or("UTXO value total exceeds u64")?;
     // Coinbase outputs not yet mature at the next block are never selected.
     let (utxos, immature) = spendable_utxo_rows(result, next_block_height)?;
     if utxos.is_empty() {
-        return Err(all_immature_message(&req.keypair.address, immature, next_block_height));
+        return Err(all_immature_message(req.from_address, immature, next_block_height));
     }
     let chain_id = ChainId::for_network(req.keypair.network()?);
 
@@ -268,7 +424,8 @@ fn prepare_from_rows(rpc: &RpcFn<'_>, req: &SendRequest<'_>, result: &Value, nex
         next_block_height: Some(next_block_height),
         ..PaymentOptions::default()
     };
-    let payment = TxBuilder::build_payment(req.keypair, &utxos, req.to, req.amount, &opts)?;
+    let payment = TxBuilder::build_payment_from(
+        req.keypair, &utxos, req.form, req.to_spk, req.to_network, req.amount, &opts)?;
     Ok(PreparedSend { payment, utxos_seen: all.len(), value_seen })
 }
 
