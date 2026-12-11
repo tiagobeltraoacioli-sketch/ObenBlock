@@ -71,7 +71,7 @@ fn every_xmss_layer_of_an_independent_signature_is_reproduced_and_verdicts_agree
         let pk = other.as_ref().to_bytes().as_slice().to_vec();
         let msg = s.bytes(40 + round * 100);
         // The deterministic variant: opt_rand = PK.seed (None).
-        let sig = other.slh_sign_internal(&[&msg[..]], None).to_vec();
+        let sig = other.slh_sign_internal(&[&msg[..]], None).to_bytes().as_slice().to_vec();
         assert_eq!(sig.len(), p.sig_len());
         assert!(other_verify(&pk, &msg, &sig), "the other implementation accepts its own signature");
         assert!(slh_verify_internal(&p, &msg, &sig, &pk), "hashsig accepts it");
