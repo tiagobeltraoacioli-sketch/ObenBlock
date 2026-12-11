@@ -606,10 +606,10 @@ fn sign_both(cfg: &PqConfig, msg: &[u8]) -> Result<(Vec<u8>, Vec<u8>), PqUpgrade
 /// signatures) at the same time, in the whole process: 2, or 1 on a machine
 /// with fewer than four cores.
 ///
-/// That work is about 45 ms of CPU on a 2019 laptop core (HQC-256
-/// encapsulation alone about 30 ms; measurements in the design document)
-/// and anyone who can open a connection can ask for it, before proving
-/// anything. The node's runtime has four worker threads: without a bound,
+/// That work is about 41 ms of CPU on a 2019 laptop core (HQC-256
+/// encapsulation about 27 ms, the hybrid signature about 14 ms; measured,
+/// design document section 8.1) and anyone who can open a connection can
+/// ask for it, before proving anything. The node's runtime has four worker threads: without a bound,
 /// four such connections at a time would occupy all of them. Waiting
 /// handshakes queue here; the swarm's pending-inbound limit bounds the
 /// queue and its upgrade timeout bounds the wait.

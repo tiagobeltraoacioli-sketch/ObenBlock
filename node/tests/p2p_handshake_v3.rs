@@ -1008,7 +1008,7 @@ fn parse_functions_refuse_what_the_handshake_refuses() {
 /// Twelve unauthenticated peers each send a valid Init at the same moment
 /// to a node whose runtime has eight worker threads. The public-key work
 /// their Inits ask for (ML-KEM-1024 and HQC-256 encapsulation and the
-/// responder's three signatures, about 45 ms of CPU each) never runs for
+/// responder's three signatures, about 41 ms of CPU each) never runs for
 /// more than `inbound_work_slots()` of them at a time; without the gate up
 /// to eight would run at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

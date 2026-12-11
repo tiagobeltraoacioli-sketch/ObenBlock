@@ -1,0 +1,97 @@
+# Build settings of the P2P handshake cost measurement
+# (node/tests/p2p_handshake_cost.rs; the figures of
+# docs/DESIGN-p2p-handshake-v-next.md, section 8.1, were taken with it):
+#
+#   GNB_HANDSHAKE_COST_ITERATIONS=30 \
+#   GNB_HANDSHAKE_COST_BUILD="scripts/p2p-handshake-cost-profile.toml" \
+#   cargo test -p gnb --test p2p_handshake_cost \
+#       --config scripts/p2p-handshake-cost-profile.toml -- --nocapture
+#
+# Why a file of its own. The dev profile compiles the node and most
+# dependencies unoptimized, the C code of the pqcrypto crates included (`cc`
+# follows the opt-level of the package it builds), so its timings say little.
+# The release profile (LTO, one codegen unit) rebuilds every dependency of the
+# node, RocksDB included, for one test. These overrides optimize what a
+# handshake executes and nothing else: the node, its two cryptographic
+# crates, and the crates of the primitives. Everything else is reused from
+# the ordinary dev build.
+#
+# What stays different from a release build: debug assertions are on, there
+# is no link-time optimization, and codegen units are not reduced. Overflow
+# checks are on in both. A release build is therefore at least as fast; the
+# figures taken with this file are upper estimates for it.
+#
+# Already at opt-level 3 in the workspace's dev profile and so not listed:
+# sha3, keccak, pqcrypto-hqc, gnb-smh.
+
+# The node (handshake code, encodings, transcript, record layer).
+[profile.dev.package.gnb]
+opt-level = 3
+[profile.dev.package.gnb-crypto]
+opt-level = 3
+[profile.dev.package.gnb-secret]
+opt-level = 3
+
+# Post-quantum primitives (C code from PQClean, built by each crate).
+[profile.dev.package.pqcrypto-mlkem]
+opt-level = 3
+[profile.dev.package.pqcrypto-mldsa]
+opt-level = 3
+[profile.dev.package.pqcrypto-falcon]
+opt-level = 3
+[profile.dev.package.pqcrypto-internals]
+opt-level = 3
+[profile.dev.package.pqcrypto-traits]
+opt-level = 3
+
+# Classical primitives and the identity layer that calls them.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+[profile.dev.package.x25519-dalek]
+opt-level = 3
+[profile.dev.package.ed25519-dalek]
+opt-level = 3
+[profile.dev.package.ed25519]
+opt-level = 3
+[profile.dev.package.libp2p-identity]
+opt-level = 3
+
+# Hashes, HKDF, the record cipher, and the small crates they are generic over.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3
+[profile.dev.package.hkdf]
+opt-level = 3
+[profile.dev.package.digest]
+opt-level = 3
+[profile.dev.package.block-buffer]
+opt-level = 3
+[profile.dev.package.crypto-common]
+opt-level = 3
+[profile.dev.package.generic-array]
+opt-level = 3
+[profile.dev.package.hybrid-array]
+opt-level = 3
+[profile.dev.package.subtle]
+opt-level = 3
+[profile.dev.package.zeroize]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.poly1305]
+opt-level = 3
+[profile.dev.package.chacha20poly1305]
+opt-level = 3
+[profile.dev.package.aead]
+opt-level = 3
+[profile.dev.package.cipher]
+opt-level = 3
+[profile.dev.package.universal-hash]
+opt-level = 3
+[profile.dev.package.inout]
+opt-level = 3
+
+# Message encoding.
+[profile.dev.package.bincode]
+opt-level = 3

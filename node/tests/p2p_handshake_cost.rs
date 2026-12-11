@@ -8,15 +8,21 @@
 //! initiator has sent `Finish` is the work an UNAUTHENTICATED peer can ask
 //! for with one `Init`.
 //!
-//! The measurement:
+//! The measurement (the overrides of `scripts/p2p-handshake-cost-profile.toml`
+//! optimize the node and the crates of the primitives; the plain dev profile
+//! leaves them, and the C code of the pqcrypto crates, unoptimized):
 //!
 //! ```text
-//! GNB_HANDSHAKE_COST_ITERATIONS=30 cargo test -p gnb --test p2p_handshake_cost -- --nocapture
+//! GNB_HANDSHAKE_COST_ITERATIONS=30 \
+//! GNB_HANDSHAKE_COST_BUILD="scripts/p2p-handshake-cost-profile.toml" \
+//! cargo test -p gnb --test p2p_handshake_cost \
+//!     --config scripts/p2p-handshake-cost-profile.toml -- --nocapture
 //! ```
 //!
-//! Without the variable every row is measured 3 times (the run is then a
-//! functional check of the sizes). Times depend on the machine and the build
-//! profile and are never asserted.
+//! Without the first variable every row is measured 3 times (the run is then
+//! a functional check of the sizes). The second is printed with the table: a
+//! test cannot see which optimization overrides cargo was given. Times depend
+//! on the machine and the build and are never asserted.
 
 #![cfg(unix)]
 
@@ -55,11 +61,18 @@ fn iterations() -> usize {
     std::env::var("GNB_HANDSHAKE_COST_ITERATIONS").ok().and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or(3)
 }
 
-fn profile() -> &'static str {
-    if cfg!(debug_assertions) {
-        "dev profile (the node and most dependencies unoptimized)"
-    } else {
-        "release profile"
+/// What the build was, as far as a test can tell: whether debug assertions
+/// are on, and what the person running the measurement states in
+/// `GNB_HANDSHAKE_COST_BUILD` (optimization overrides given to cargo are not
+/// visible from inside the test, so the table must not guess them).
+fn profile() -> String {
+    let assertions = if cfg!(debug_assertions) { "debug assertions on" } else { "debug assertions off" };
+    match std::env::var("GNB_HANDSHAKE_COST_BUILD") {
+        Ok(stated) if !stated.is_empty() => format!("{assertions}; build stated by the caller: {stated}"),
+        _ if cfg!(debug_assertions) => {
+            format!("{assertions}; plain dev profile unless overridden: the node and most dependencies unoptimized")
+        }
+        _ => format!("{assertions}; release profile"),
     }
 }
 

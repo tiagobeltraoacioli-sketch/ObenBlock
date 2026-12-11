@@ -569,21 +569,77 @@ one extra round trip before a version 2 handshake.
 ### 8.1 Measurements
 
 Machine: MacBookPro16,1, Intel Core i9-9880H at 2.30 GHz (8 cores, 16
-threads), 16 GB RAM, macOS 26.6.2, 2026-12-10. The machine was running other
-builds and test suites at the time (load average above 50 on 16 logical
-cores), so CPU times are upper estimates; they are CPU times, not wall-clock.
+threads), 16 GB RAM, macOS 26.6.2. The machine was running other builds and
+test suites during every measurement (load average between 15 and 50 on 16
+logical cores), so the figures are upper estimates. They are CPU times of the
+measuring thread, not wall-clock times.
 
-HQC-256 alone (the `clean` C code of the archive, `cc -O3`, 200 iterations,
-process CPU time per operation):
+**Whole handshakes** (2026-12-11, `node/tests/p2p_handshake_cost.rs`, 30
+handshakes per version between two production upgrades over an in-memory
+pipe; each side's polls timed separately with the per-thread CPU clock).
+Build: the dev profile with the overrides of
+`scripts/p2p-handshake-cost-profile.toml` (opt-level 3 for the node, its two
+cryptographic crates and the crates of the primitives, C code included;
+debug assertions and overflow checks on, no link-time optimization: a release
+build is at least as fast). Command:
 
-| Operation | CPU time |
-| --- | --- |
-| key generation | 14.9 ms |
-| encapsulation | 30.6 ms |
-| decapsulation | 46.6 ms |
+```
+GNB_HANDSHAKE_COST_ITERATIONS=30 GNB_HANDSHAKE_COST_BUILD="scripts/p2p-handshake-cost-profile.toml" \
+  cargo test -p gnb --test p2p_handshake_cost --config scripts/p2p-handshake-cost-profile.toml -- --nocapture
+```
 
-Whole handshakes: **measurement pending** (`node/tests/p2p_handshake_cost.rs`;
-this section is completed when it has run; see section 11).
+CPU time per handshake in milliseconds, smallest / median of the 30:
+
+| Phase | Version 2 | Version 3 |
+| --- | --- | --- |
+| initiator: key generation and `Init` | 0.31 / 0.34 | 13.33 / 13.53 |
+| initiator: from `Resp` to `Finish` (checks, verification, decapsulation, its signatures, key schedule) | 14.52 / 15.14 | 54.32 / 55.10 |
+| **responder: from `Init` to `Resp`, before the initiator has proved anything** | **13.93 / 14.49** | **40.75 / 41.33** |
+| responder: after `Finish` (verification, key schedule) | 0.54 / 0.54 | 0.72 / 0.73 |
+| initiator, whole handshake (sum of medians) | 15.5 | 68.6 |
+| responder, whole handshake (sum of medians) | 15.0 | 42.1 |
+
+A version 3 `Init` that is refused before the gate (a low-order X25519 point,
+the last of the cheap checks) costs the responder 0.51 / 0.53 ms.
+
+Bytes on the wire, frames with their 4-byte length (medians of the 30; the
+hybrid signature varies by a few bytes with Falcon's compression, 4,583 or
+4,584 bytes at the median here):
+
+| Frame | Version 2 | Version 3 |
+| --- | --- | --- |
+| `Init` | 5,045 | 12,680 |
+| `Resp` | 9,599 | 24,508 |
+| `Finish` | 4,655 | 4,655 |
+| handshake | 19,299 | 41,844 |
+
+Version 3 sends about 22.5 KB more per connection (10,133 + 2 s against
+32,676 + 2 s bytes for a signature of s bytes).
+
+**The parts** (same run and build; mean of 30 operations, milliseconds):
+
+| Primitive | Key generation | Encapsulation / signing | Decapsulation / verification |
+| --- | --- | --- | --- |
+| ML-KEM-768 | 0.089 | 0.114 | 0.110 |
+| ML-KEM-1024 | 0.132 | 0.143 | 0.163 |
+| HQC-256 (`clean`) | 13.03 | 26.62 | 40.59 |
+| X25519 (one scalar multiplication) | | 0.104 | |
+| Ed25519 | | 0.038 | 0.047 |
+| ML-DSA-65 ‖ Falcon-1024 (hybrid identity signature, `clean`) | | 13.93 | 0.413 |
+
+What the figures say. Version 2's cost is one hybrid signature per side
+(about 14 ms for ML-DSA-65 and Falcon-1024 together; not split further
+here). Version 3 adds HQC-256 on top: its key generation to the initiator's
+first message, its encapsulation (about 27 ms) to the responder's work before
+authentication, and its decapsulation (about 41 ms) to the initiator.
+ML-KEM-1024 costs at most 0.06 ms more per operation than ML-KEM-768. In all:
+about 4.4 times the CPU for the initiator and 2.8 times for the responder, on
+an event that happens once per connection.
+
+An earlier, separate measurement of HQC-256 alone (the same `clean` C code
+compiled by itself with `cc -O3`, 200 iterations, process CPU time, under
+heavier load): key generation 14.9 ms, encapsulation 30.6 ms, decapsulation
+46.6 ms. The two agree within the effect of the load.
 
 ### 8.2 What an unauthenticated peer can make a node do
 
@@ -600,17 +656,41 @@ There is no accept-rate or per-address limit before authentication, in either
 version (finding, section 11).
 
 Version 3 makes the responder's work per `Init` larger: one ML-KEM-1024
-encapsulation, one HQC-256 encapsulation (about 31 ms, above) and three
-signatures, all before the initiator has proved anything. The node's async
-runtime has four worker threads and the handshake's computation runs on them.
-So version 3 adds a **gate**: at most 2 inbound version 3 handshakes
-(1 on a machine with fewer than four cores) are inside that section at any
-time, process-wide (`inbound_work_slots`); the others wait in arrival order.
-The queue is bounded by the pending-inbound limit and the wait by the upgrade
-timeout. Whatever the number of connections, inbound version 3 handshakes use
-at most two cores, and at least two runtime workers stay free for the rest of
-the node. Everything that can refuse an `Init` cheaply runs before the gate
-(section 4.3, items 1 to 9).
+encapsulation, one HQC-256 encapsulation and three signatures, all before the
+initiator has proved anything: 41 ms of CPU against 14 ms in version 2
+(section 8.1), 2.9 times. The node's async runtime has four worker threads
+and the handshake's computation runs on them. So version 3 adds a **gate**:
+at most 2 inbound version 3 handshakes (1 on a machine with fewer than four
+cores) are inside that section at any time, process-wide
+(`inbound_work_slots`); the others wait in arrival order. The queue is
+bounded by the pending-inbound limit and the wait by the upgrade timeout.
+Whatever the number of connections, inbound version 3 handshakes use at most
+two cores, and at least two runtime workers stay free for the rest of the
+node. Everything that can refuse an `Init` cheaply runs before the gate
+(section 4.3, items 1 to 9; 0.5 ms measured).
+
+The bound in numbers, on the machine of section 8.1:
+
+- An unauthenticated peer buys 41 ms of responder CPU with one `Init` of
+  12,680 bytes. The `Init` needs no computation by the sender: nothing in it
+  is checked against a secret before the responder has done its work, so the
+  same bytes can be sent again on every connection. The exchange is not
+  symmetric and this design does not make it so (no puzzle, no cookie).
+- With the gate, the node completes at most about 48 such responder halves
+  per second (2 / 0.041 s) however many are requested, on two cores.
+- At most `max_peers` (50) connections wait. If all 50 are an attacker's, an
+  honest peer that arrives behind them waits about one second (50 x 41 ms on
+  two cores), inside the 10 s upgrade timeout. The pending-inbound limit
+  itself can be held full by one address, in either version: that exposure
+  existed before and is the finding below.
+- The responder answers 12.7 KB with 24.5 KB, over TCP only: the source
+  address has completed the TCP handshake, so this is not a reflection
+  vector.
+
+For comparison, version 2, which stays ungated: 14 ms per `Init` on up to all
+four runtime workers, about 276 per second (4 / 0.0145 s) before the workers
+are saturated. Version 3 costs more per connection and is bounded; version 2
+costs less and is not.
 
 Test: `inbound_pre_authentication_work_is_bounded` (12 simultaneous inbound
 handshakes on 8 worker threads; the number inside the section never exceeds
@@ -683,8 +763,15 @@ points, which this design fixes itself:
 - **The implicit-rejection flaw (CVE-2025-48946) is avoided, not fixed.** The
   explicit rejection is this design's deviation from the submission and is
   sound only for single-use keys.
-- **Handshake-level CPU measurements are pending** (section 8.1); the HQC
-  figures were taken on a heavily loaded machine.
+- **The measurements of section 8.1 are one run on one loaded laptop**, with
+  an optimized dev build, not the release profile; 30 handshakes per version.
+  No measurement on the hardware the nodes run on, none on ARM, none of
+  memory use, and none of a node under a real flood of `Init` messages: the
+  bound of section 8.2 is arithmetic on those figures plus one test of the
+  gate's concurrency.
+- **The pre-authentication exchange is asymmetric and stays so**: an `Init`
+  costs its sender nothing to repeat and the responder 41 ms. The gate bounds
+  the total, it does not make the attacker pay.
 - **No accept-rate or per-address limit before authentication** exists in
   either version, and version 2's inbound work stays ungated. The handshake's
   public-key work runs on the async runtime's worker threads in both
