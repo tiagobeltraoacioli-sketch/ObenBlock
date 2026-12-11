@@ -110,6 +110,16 @@ pub const NODE_SIG_BUDGET_REFILL_PER_SEC: f64 = 400.0;
 /// signature check against the witness bytes, and sigops cost weights a
 /// legacy CHECKSIG four times a witness one).
 pub const CONSERVATIVE_VERIFY_TOKENS: usize = 8;
+/// Suite 0x0004: tokens one cold signature check costs (SLH-DSA-SHAKE-256s
+/// AND Falcon-1024), against one token for a hybrid check. Measured on the
+/// reference machine in a release build
+/// (`crates/gnb-crypto/tests/suite4_cost.rs`, docs/CONSENSUS.md "Suite
+/// 0x0004"): @@COLD_VERIFY_MEASURED@@, rounded up. Charged only where this
+/// node's chain schedules the suite
+/// (`core::sighash::widest_scheduled_suite_rules`); elsewhere a
+/// suite-0x0004 signature is refused before any verification and is priced
+/// as before (one token).
+pub const COLD_VERIFY_TOKENS: usize = 12;
 /// Bytes hashed per input by the sighash v3 digest besides the shared
 /// precomputed midstates (outpoint, amount and script commitments, index,
 /// suite: a fixed-size preimage), rounded up.
@@ -176,12 +186,18 @@ pub fn input_signature_count(script_sig: &[u8]) -> usize {
 /// [`input_signature_count`]: the input pays for at most what it could
 /// cost). A policy witness is read in its widest form (every suite), a
 /// key-hash witness by its exact framing.
+///
+/// Suite 0x0004: [`COLD_VERIFY_TOKENS`] for each cold signature, where this
+/// node's chain schedules the suite; the widest form of a policy witness
+/// then includes cold keys and their 31 kB signatures.
 pub fn input_verification_tokens(script_sig: &[u8]) -> usize {
+    let widest = crate::core::sighash::widest_scheduled_suite_rules();
     let tokens = |sig: &[u8]| match crate::crypto::split_envelope(sig) {
         Some((crate::crypto::SUITE_CONSERVATIVE, _)) => CONSERVATIVE_VERIFY_TOKENS,
+        Some((crate::crypto::SUITE_COLD, _)) if widest.cold_suite() => COLD_VERIFY_TOKENS,
         _ => 1,
     };
-    match crate::core::policy::AnyPolicyWitness::decode_under(script_sig, crate::crypto::SuiteRules::HARDENING2) {
+    match crate::core::policy::AnyPolicyWitness::decode_under(script_sig, widest) {
         Ok(w) => w.signatures().iter().map(|(_, s)| tokens(s)).fold(0usize, usize::saturating_add).max(1),
         Err(_) => Transaction::parse_script_sig_exact(script_sig).map_or(1, |(sig, _)| tokens(sig)),
     }

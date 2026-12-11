@@ -6,6 +6,10 @@
 //! conservative suite 0x0003), which only add a suite: every witness that is
 //! canonical under the earlier rules is canonical under them, and every
 //! signature they accept the earlier rules' verifier accepted or never knew.
+//!
+//! Suite 0x0004: the same once more under the cold rules (`SuiteRules::COLD`,
+//! the cold suite from its own activation height), which only add a suite to
+//! the second hardening rules.
 use libfuzzer_sys::fuzz_target;
 use gnb::core::Transaction;
 use gnb::crypto::SuiteRules;
@@ -28,6 +32,24 @@ fuzz_target!(|data: &[u8]| {
         assert!(!old || new, "a signature valid under the earlier rules stays valid");
         if new && !old {
             assert!(gnb::crypto::is_conservative_public_key(pk), "only the conservative suite is new");
+        }
+    }
+    let cold = gnb::core::sighash::canonical_witness_under(data, SuiteRules::COLD);
+    if let Ok((sig, pk)) = hardening2 {
+        assert_eq!(cold, Ok((sig, pk)), "the cold rules only add a suite");
+    }
+    if let Ok((sig, pk)) = cold {
+        assert!(sig.len() <= gnb::crypto::COLD_MAX_SIGNATURE_LEN, "no canonical signature is longer than a cold one");
+        let new = gnb::crypto::verify_bound_under(pk, DIGEST, sig, SuiteRules::COLD);
+        let old = gnb::crypto::verify_bound_under(pk, DIGEST, sig, SuiteRules::HARDENING2);
+        assert!(!old || new, "a signature valid under the second hardening rules stays valid");
+        if new && !old {
+            assert!(gnb::crypto::is_cold_public_key(pk), "only the cold suite is new");
+        }
+        if hardening2.is_err() {
+            assert_eq!(gnb::crypto::split_envelope(sig).map(|(suite, _)| suite), Some(gnb::crypto::SUITE_COLD),
+                "only a suite-0x0004 signature is newly canonical");
+            assert!(!old, "below the suite-4 height a cold signature never verifies");
         }
     }
 });

@@ -588,11 +588,13 @@ fn main() {
                     let pk = &kp.public_key; let sk = &kp.private_key;
                     // B2-T2: encodings are told apart by exact length, never by
                     // the first bytes (a raw key starts with random bytes).
-                    // P5-S: every suite, the conservative 0x0003 included.
-                    let suite = gnb::crypto::public_key_suite_under(pk, gnb::crypto::SuiteRules::HARDENING2);
+                    // P5-S: every suite, the conservative 0x0003 and the
+                    // cold 0x0004 included.
+                    let suite = gnb::crypto::public_key_suite_under(pk, gnb::crypto::SuiteRules::WIDEST);
                     let pk_form = match suite {
                         Some(_) if pk.len() == 3_745 => "RAW hybrid (pre-envelope)".to_string(),
                         Some(3) => "enveloped suite 0x0003 (conservative: SLH-DSA-SHAKE-128s + Falcon-1024)".to_string(),
+                        Some(4) => "enveloped suite 0x0004 (cold: SLH-DSA-SHAKE-256s + Falcon-1024)".to_string(),
                         Some(s) => format!("enveloped suite 0x{s:04x}"),
                         None => "UNKNOWN encoding".to_string(),
                     };
@@ -602,13 +604,14 @@ fn main() {
                         Some(2) if sk.len() == 4_032 => "RAW ML-DSA-65",
                         Some(2) if sk.len() == 4_036 => "enveloped suite 0x0002",
                         Some(3) if sk.len() == gnb::crypto::CONSERVATIVE_SECRET_KEY_LEN => "enveloped suite 0x0003",
+                        Some(4) if sk.len() == gnb::crypto::COLD_SECRET_KEY_LEN => "enveloped suite 0x0004",
                         _ => "does not match the public key's suite",
                     };
                     println!("address:      {}", gnb::address::display_address(&kp.address));
                     println!("pubkey  len:  {}  ({})", pk.len(), pk_form);
                     println!("privkey len:  {}  ({})", sk.len(), sk_form);
                     println!("expected: hybrid pk=3745 raw / 3749 enveloped, sk=6337 raw / 6341 enveloped; \
-                              mldsa-only pk=1956 sk=4036; conservative pk=1829 sk=2373");
+                              mldsa-only pk=1956 sk=4036; conservative pk=1829 sk=2373; cold pk=1861 sk=2437");
                 }
                 Err(e) => { eprintln!("load failed: {}", e); process::exit(1); }
             }
@@ -617,15 +620,19 @@ fn main() {
 
         // ── Wallet: generate ───────────────────────────────────────
         "newwallet" | "createwallet" => {
-            require_params(params, 1, "newwallet <output_path.json> [--random-key] [--suite hybrid|conservative] [--testnet]");
+            require_params(params, 1, "newwallet <output_path.json> [--random-key] [--suite hybrid|conservative|cold] [--testnet]");
             let random_key = params[1..].contains(&"--random-key");
             do_new_wallet(params[0], testnet, random_key, suite_flag(params));
             return;
         }
 
         "restorewallet" => {
-            require_params(params, 1, "restorewallet <output_path.json> [--suite hybrid|conservative] [--testnet]");
-            do_restore_wallet(params[0], testnet, suite_flag(params));
+            require_params(params, 1, "restorewallet <output_path.json> [--suite hybrid|conservative|cold] [--testnet]");
+            // A phrase derives a different key per suite: where the default
+            // for new keys is not the hybrid suite, the suite must be named.
+            let suite = gnb::wallet::restore_key_suite(suite_flag(params),
+                gnb::core::ChainId::for_network(network_of(testnet))).unwrap_or_else(|e| die(&e));
+            do_restore_wallet(params[0], testnet, suite);
             return;
         }
 
@@ -1115,9 +1122,23 @@ fn network_of(testnet: bool) -> gnb::address::Network {
 ///
 /// P5-S: `--suite conservative` makes a suite-0x0003 key (SLH-DSA-SHAKE-128s
 /// + Falcon-1024), refused where the second hardening is not scheduled
-/// ([`check_suite_for_new_key`]).
-fn do_new_wallet(output_path: &str, testnet: bool, random_key: bool, suite: gnb::crypto::KeySuite) {
+/// ([`check_suite_for_new_key`]); `--suite cold` a suite-0x0004 key
+/// (SLH-DSA-SHAKE-256s + Falcon-1024), refused where suite 0x0004 is not
+/// scheduled.
+///
+/// Without `--suite` the key is of the chain's default suite for new keys
+/// (`gnb::wallet::default_key_suite`: the conservative suite on ObenBlock
+/// where this build schedules the suite-0x0004 rules, otherwise the hybrid
+/// suite, as in every earlier release). Existing keystores are not touched
+/// by the default: a key's suite is the one stored with it.
+fn do_new_wallet(output_path: &str, testnet: bool, random_key: bool, stated: Option<gnb::crypto::KeySuite>) {
+    let default = gnb::wallet::default_key_suite(gnb::core::ChainId::for_network(network_of(testnet)));
+    let suite = stated.unwrap_or(default);
     check_suite_for_new_key(suite, network_of(testnet));
+    if stated.is_none() && suite != gnb::crypto::KeySuite::Hybrid {
+        println!("New keys on this chain default to the {} suite (0x{:04x}); pass --suite hybrid for the \
+                  ML-DSA-65 + Falcon-1024 suite of earlier releases.", suite.name(), suite.id());
+    }
     println!("Generating {} keypair...", suite_description(suite));
     warn_if_name_suggests_other_network(output_path, testnet);
 
@@ -1154,8 +1175,15 @@ fn do_new_wallet(output_path: &str, testnet: bool, random_key: bool, suite: gnb:
             if random_key {
                 println!("BACKUP THIS FILE. If lost, your GNB is gone forever.");
             } else {
-                println!("The recovery phrase restores this key: gnb-cli restorewallet <path>{}.",
-                    if suite == gnb::crypto::KeySuite::Conservative { " --suite conservative" } else { "" });
+                // The suite is named whenever it is not the hybrid suite or
+                // the chain's default is not: the phrase alone does not say
+                // which of its keys this is.
+                let flag = if suite == gnb::crypto::KeySuite::Hybrid && default == gnb::crypto::KeySuite::Hybrid {
+                    String::new()
+                } else {
+                    format!(" --suite {}", suite.name())
+                };
+                println!("The recovery phrase restores this key: gnb-cli restorewallet <path>{flag}.");
             }
         }
         Err(e) => {
@@ -1311,12 +1339,14 @@ fn flag_value<'a>(params: &[&'a str], flag: &str) -> Option<&'a str> {
     params.windows(2).find(|w| w[0] == flag).map(|w| w[1])
 }
 
-/// P5-S: the key suite of `--suite hybrid|conservative` (default hybrid).
-fn suite_flag(params: &[&str]) -> gnb::crypto::KeySuite {
+/// P5-S: the key suite of `--suite hybrid|conservative|cold`; `None` when
+/// the flag is absent (the caller applies the chain's default,
+/// `gnb::wallet::default_key_suite` / `restore_key_suite`).
+fn suite_flag(params: &[&str]) -> Option<gnb::crypto::KeySuite> {
     match flag_value(params, "--suite") {
-        Some(v) => gnb::crypto::KeySuite::parse(v).unwrap_or_else(|e| die(&e)),
-        None if params.last() == Some(&"--suite") => die("--suite needs a value: hybrid or conservative"),
-        None => gnb::crypto::KeySuite::Hybrid,
+        Some(v) => Some(gnb::crypto::KeySuite::parse(v).unwrap_or_else(|e| die(&e))),
+        None if params.last() == Some(&"--suite") => die("--suite needs a value: hybrid, conservative or cold"),
+        None => None,
     }
 }
 
@@ -1324,7 +1354,14 @@ fn suite_description(suite: gnb::crypto::KeySuite) -> &'static str {
     match suite {
         gnb::crypto::KeySuite::Hybrid => "hybrid ML-DSA-65 + Falcon-1024",
         gnb::crypto::KeySuite::Conservative => "conservative SLH-DSA-SHAKE-128s + Falcon-1024 (suite 0x0003)",
+        gnb::crypto::KeySuite::Cold => "cold SLH-DSA-SHAKE-256s + Falcon-1024 (suite 0x0004)",
     }
+}
+
+/// The suite-0x0004 activation height of `network`'s chain as a signer sees
+/// it (`activation_suite4::suite4_activation_height_for_signer`).
+fn suite4_height_of(network: gnb::address::Network) -> u64 {
+    gnb::core::activation_suite4::suite4_activation_height_for_signer(gnb::core::ChainId::for_network(network))
 }
 
 /// P5-S: the second hardening height of `network`'s chain as a signer sees
@@ -1338,17 +1375,36 @@ fn hardening2_height_of(network: gnb::address::Network) -> u64 {
 /// to it would be frozen); where it is scheduled above genesis, the height it
 /// signs from is printed. Offline commands do not know the chain's height;
 /// `send` and `policyspend`, which do, refuse to sign below it.
+///
+/// Suite 0x0004: a cold key likewise, on a chain where the second hardening
+/// or suite 0x0004 is not scheduled; its first signing height is the later
+/// of the two.
 fn check_suite_for_new_key(suite: gnb::crypto::KeySuite, network: gnb::address::Network) {
-    if suite != gnb::crypto::KeySuite::Conservative {
-        return;
-    }
-    let h2 = hardening2_height_of(network);
-    if h2 == gnb::core::activation::NEVER {
-        die(&gnb::crypto::KeySuite::Conservative.check_allowed_at(0, h2).unwrap_err());
-    }
-    if h2 > 0 {
-        eprintln!("note: a conservative key signs only for blocks at or above height {h2} (the second \
-                   hardening); coins it receives earlier stay locked until then");
+    match suite {
+        gnb::crypto::KeySuite::Hybrid => {}
+        gnb::crypto::KeySuite::Conservative => {
+            let h2 = hardening2_height_of(network);
+            if h2 == gnb::core::activation::NEVER {
+                die(&gnb::crypto::KeySuite::Conservative.check_allowed_at(0, h2).unwrap_err());
+            }
+            if h2 > 0 {
+                eprintln!("note: a conservative key signs only for blocks at or above height {h2} (the second \
+                           hardening); coins it receives earlier stay locked until then");
+            }
+        }
+        gnb::crypto::KeySuite::Cold => {
+            let (h2, s4) = (hardening2_height_of(network), suite4_height_of(network));
+            // Scheduled iff valid at the last height below `NEVER`; when it
+            // is not, the message of height 0 names what is missing.
+            if gnb::crypto::KeySuite::Cold.check_allowed_at_gates(gnb::core::activation::NEVER - 1, h2, s4).is_err() {
+                die(&gnb::crypto::KeySuite::Cold.check_allowed_at_gates(0, h2, s4).unwrap_err());
+            }
+            let from = h2.max(s4);
+            if from > 0 {
+                eprintln!("note: a cold key signs only for blocks at or above height {from} (the suite-0x0004 \
+                           activation); coins it receives earlier stay locked until then");
+            }
+        }
     }
 }
 
@@ -1369,12 +1425,15 @@ fn do_policy_address(params: &[&str], stated: Option<gnb::address::Network>) {
     // in `params`, where it never is: a testnet policy got a mainnet address).
     let network = policy_network(stated);
     // P5-S: conservative suite-0x0003 keys only where the second hardening
-    // is scheduled (`check_suite_for_new_key`).
+    // is scheduled (`check_suite_for_new_key`); cold suite-0x0004 keys only
+    // where suite 0x0004 is scheduled too.
     let h2 = hardening2_height_of(network);
     let rules = if h2 == gnb::core::activation::NEVER {
         gnb::crypto::SuiteRules::LEGACY
-    } else {
+    } else if suite4_height_of(network) == gnb::core::activation::NEVER {
         gnb::crypto::SuiteRules::HARDENING2
+    } else {
+        gnb::crypto::SuiteRules::COLD
     };
     let policy = gnb::core::policy::SpendPolicy::new_under(m, keys.clone(), after, older, rules)
         .unwrap_or_else(|e| {
@@ -1382,10 +1441,22 @@ fn do_policy_address(params: &[&str], stated: Option<gnb::address::Network>) {
             if conservative && rules == gnb::crypto::SuiteRules::LEGACY {
                 check_suite_for_new_key(gnb::crypto::KeySuite::Conservative, network);
             }
+            let cold = keys.iter().any(|k| gnb::crypto::is_cold_public_key(k));
+            if cold && !rules.cold_suite() {
+                check_suite_for_new_key(gnb::crypto::KeySuite::Cold, network);
+            }
+            if cold && e == gnb::core::policy::PolicyError::TooLarge {
+                die("invalid policy: a policy witness carries at most three cold suite-0x0004 signatures \
+                     (about 31 kB each, 114,834 bytes in all): with this threshold some quorum of these \
+                     keys could never spend. Lower the threshold or use fewer cold keys");
+            }
             die(&format!("invalid policy: {}", e))
         });
     if policy.has_conservative_key() {
         check_suite_for_new_key(gnb::crypto::KeySuite::Conservative, network);
+    }
+    if policy.has_cold_key() {
+        check_suite_for_new_key(gnb::crypto::KeySuite::Cold, network);
     }
     println!("address: {}", gnb::address::PolicyAddress::from_policy(&policy, network).to_string_in(gnb::address::process_family()));
     println!("policy:  {}", hex::encode(policy.encode()));
@@ -1396,9 +1467,9 @@ fn do_policy_address(params: &[&str], stated: Option<gnb::address::Network>) {
 }
 
 fn do_policy_spend(params: &[&str], stated: Option<gnb::address::Network>) {
-    // P5-S: read in its widest form (conservative keys included);
+    // P5-S: read in its widest form (conservative and cold keys included);
     // `PolicySpend` refuses it for a chain or height where it is not valid.
-    let policy = gnb::core::policy::SpendPolicy::decode_under(&hex_arg(params[0]), gnb::crypto::SuiteRules::HARDENING2)
+    let policy = gnb::core::policy::SpendPolicy::decode_under(&hex_arg(params[0]), gnb::crypto::SuiteRules::WIDEST)
         .unwrap_or_else(|e| die(&format!("invalid policy: {}", e)));
     // CRY-7: the spend's network is the one stated (mainnet by default), not
     // whatever the destination's prefix says; a destination of the other
@@ -2156,14 +2227,23 @@ fn print_usage() {
     gnb-cli utxos <address>               List unspent outputs
     gnb-cli txlist <address> [count]      Transaction history
     gnb-cli validate <address>            Validate address format
-    gnb-cli newwallet <path.json> [--random-key] [--suite hybrid|conservative]
+    gnb-cli newwallet <path.json> [--random-key] [--suite hybrid|conservative|cold]
                                           New 1-key wallet from a 24-word recovery
                                           phrase (shown once); keystore v3.
                                           --suite conservative: SLH-DSA-SHAKE-128s
                                           + Falcon-1024 (suite 0x0003), valid from
                                           the second hardening height
-    gnb-cli restorewallet <path.json> [--suite hybrid|conservative]
+                                          --suite cold: SLH-DSA-SHAKE-256s
+                                          + Falcon-1024 (suite 0x0004, 31 kB
+                                          signatures, for cold and treasury keys),
+                                          valid from the suite-0x0004 height
+                                          Without --suite: hybrid; on ObenBlock,
+                                          conservative once the suite-0x0004
+                                          rules are scheduled
+    gnb-cli restorewallet <path.json> [--suite hybrid|conservative|cold]
                                           Restore a 1-key wallet from its phrase
+                                          (one phrase, one key per suite: name
+                                          the suite the key was made with)
     gnb-cli send <wallet.json> <to> <amount> [--fee auto|GNB] [--max-fee GNB]
                  [--yes] [--allow-unverified-inputs]
                                           Shows the actual fee and asks before
