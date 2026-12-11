@@ -1,4 +1,4 @@
-"""ObenBlock witness key version 2 (Falcon-1024 AND hash-based) -- executable reference.
+"""ObenBlock witness key version 2 (ML-DSA-65 AND Falcon-1024 AND hash-based) -- executable reference.
 
 docs/DESIGN-powit-kes-hash.md. Written from the text of FIPS 205 (Stateless
 Hash-Based Digital Signature Standard, August 2024) with hashlib only:
@@ -14,11 +14,12 @@ with the WOTS+ parameters of the SLH-DSA-SHAKE-256s/256f parameter sets
 (Table 2): n = 32, lg_w = 4, so w = 16, len_1 = 64, len_2 = 3, len = 67.
 
 The second half of the file is the ObenBlock construction on top of it: the
-forward-secure seed chain, the per-epoch one-time keys, the Falcon leaf tree,
-the key commitment, the duty -> one-time leaf mapping and the signature
-layout. The Falcon-1024 signature itself is not computed here (Falcon signing
-is randomized and this file has no lattice code): the reference fixes every
-byte around it.
+forward-secure seed chain, the per-epoch one-time keys, the tree of the
+per-epoch hybrid ML-DSA-65 || Falcon-1024 leaf keys, the scheme identifier,
+the key commitment, the duty -> one-time leaf mapping, the messages the two
+lattice components sign and the signature layout. The lattice signatures
+themselves are not computed here (this file has no lattice code and Falcon
+signing is randomized): the reference fixes every byte around them.
 
 `crates/gnb-crypto/src/core/hashsig.rs` and
 `crates/gnb-crypto/src/core/kes_hash.rs` must reproduce
@@ -282,24 +283,30 @@ def xmss_pk_from_sig(idx: int, sig_xmss: bytes, m: bytes, pk_seed: bytes, adrs: 
 # a domain tag, as the version 1 key (core/kes.rs, "GNB-KES-v1/...").
 
 DS_STEP = b"OBB-KES-v2/step"
-DS_FALCON = b"OBB-KES-v2/falcon"
+DS_LEAF = b"OBB-KES-v2/leaf"
 DS_XMSS = b"OBB-KES-v2/xmss"
 DS_PKSEED = b"OBB-KES-v2/pkseed"
-DS_FPK = b"OBB-KES-v2/fpk"
-DS_FNODE = b"OBB-KES-v2/fnode"
+DS_PK = b"OBB-KES-v2/lpk"            # not "pk": no tag is a prefix of another ("pkseed")
+DS_NODE = b"OBB-KES-v2/node"
 DS_ROOT = b"OBB-KES-v2/root"
-DS_SIG = b"OBB-KES-v2/sig"          # prefix of what the Falcon half signs
+DS_SIG = b"OBB-KES-v2/sig"          # prefix of what each lattice component signs
 DS_ID = b"GNB-KES-v1/id"            # the witness id formula is unchanged
 
-VERSION_BIT = 0x80                  # KesPublic.depth = VERSION_BIT | d
+VERSION_BIT = 0x80                  # KesPublic.depth = VERSION_BIT | scheme << 5 | d
+SCHEME_SHIFT = 5                    # bits 5-6 of the key byte: the scheme
+SCHEME_TRIPLE = 0x01                # ML-DSA-65 || Falcon-1024 leaf AND WOTS+/XMSS one-time keys
+SCHEME_RESERVED_LEAN = 0x02         # reserved (Falcon-1024 AND WOTS+/XMSS): not implemented, refused
 MAX_DEPTH = 16
 SLOT_BITS = 4                       # 16 one-time leaves per epoch
 SLOTS = 1 << SLOT_BITS
 SLOT_EXIT = 14
 SLOT_REJOIN = 15
 MAX_VOTE_SLOTS = 14                 # vote slots 0..13; 12 used on mainnet
+COMPONENT_MLDSA65 = 0x01            # the component ids of the repository's suite signatures
 COMPONENT_FALCON1024 = 0x02
-FALCON_PK_LEN = 1793
+MLDSA_PK_LEN, FALCON_PK_LEN = 1952, 1793
+SUITE_HEADER = bytes([0xB1, 0x0C, 0x01, 0x00])   # envelope of suite 0x0001 (ML-DSA-65 || Falcon-1024)
+LEAF_PK_LEN = len(SUITE_HEADER) + MLDSA_PK_LEN + FALCON_PK_LEN   # 3749, as a version 1 leaf
 
 CHAIN_OBB_MAINNET = 0x4F420001
 CHAIN_OBB_REGTEST = 0x4F420002
@@ -320,9 +327,10 @@ def step(seed: bytes) -> bytes:
     return sha3(DS_STEP, seed)
 
 
-def falcon_keygen_seed(seed: bytes) -> bytes:
-    """The 32-byte seed of epoch e's Falcon-1024 key generation."""
-    return sha3(DS_FALCON, seed)
+def leaf_keygen_seed(seed: bytes) -> bytes:
+    """The 32-byte seed of epoch e's hybrid key generation (as a version 1
+    leaf: crypto::generate_keypair_from_seed)."""
+    return sha3(DS_LEAF, seed)
 
 
 def xmss_sk_seed(seed: bytes) -> bytes:
@@ -330,9 +338,15 @@ def xmss_sk_seed(seed: bytes) -> bytes:
     return sha3(DS_XMSS, seed)
 
 
-def pk_seed_of(chain_id: int, d: int, seed0: bytes) -> bytes:
-    """PK.seed of the key: public, bound to the chain and the depth."""
-    return sha3(DS_PKSEED, u32le(chain_id), bytes([d]), seed0)
+def key_byte(scheme: int, d: int) -> int:
+    """KesPublic.depth of a version 2 key: 1 s s d d d d d."""
+    assert 0 <= scheme < 4 and 1 <= d <= MAX_DEPTH
+    return VERSION_BIT | scheme << SCHEME_SHIFT | d
+
+
+def pk_seed_of(chain_id: int, scheme: int, d: int, seed0: bytes) -> bytes:
+    """PK.seed of the key: public, bound to the chain, the scheme and the depth."""
+    return sha3(DS_PKSEED, u32le(chain_id), bytes([scheme, d]), seed0)
 
 
 def tree_adrs() -> Adrs:
@@ -379,44 +393,47 @@ def xmss_sign_epoch(m: bytes, sk_seed_e: bytes, epoch: int, slot: int, pk_seed: 
     return wots_sign(m, sk_seed_e, pk_seed, adrs) + auth
 
 
-def falcon_leaf_hash(falcon_pk: bytes) -> bytes:
-    return sha3(DS_FPK, falcon_pk)
+def leaf_hash(leaf_pk: bytes) -> bytes:
+    return sha3(DS_PK, leaf_pk)
 
 
-def falcon_levels(leaf_hashes: list) -> list:
+def leaf_levels(leaf_hashes: list) -> list:
     levels = [list(leaf_hashes)]
     while len(levels[-1]) > 1:
         prev = levels[-1]
-        levels.append([sha3(DS_FNODE, prev[2 * i], prev[2 * i + 1]) for i in range(len(prev) // 2)])
+        levels.append([sha3(DS_NODE, prev[2 * i], prev[2 * i + 1]) for i in range(len(prev) // 2)])
     return levels
 
 
-def falcon_path(leaf_hashes: list, epoch: int) -> list:
-    levels = falcon_levels(leaf_hashes)
+def leaf_path(leaf_hashes: list, epoch: int) -> list:
+    levels = leaf_levels(leaf_hashes)
     return [levels[j][(epoch >> j) ^ 1] for j in range(len(levels) - 1)]
 
 
-def falcon_root_from_path(falcon_pk: bytes, epoch: int, path: list) -> bytes:
-    node, i = falcon_leaf_hash(falcon_pk), epoch
+def leaf_root_from_path(leaf_pk: bytes, epoch: int, path: list) -> bytes:
+    node, i = leaf_hash(leaf_pk), epoch
     for sib in path:
-        node = sha3(DS_FNODE, node, sib) if i % 2 == 0 else sha3(DS_FNODE, sib, node)
+        node = sha3(DS_NODE, node, sib) if i % 2 == 0 else sha3(DS_NODE, sib, node)
         i >>= 1
     return node
 
 
-def key_root(chain_id: int, d: int, falcon_root: bytes, pk_seed: bytes, xmss_root: bytes) -> bytes:
+def key_root(chain_id: int, scheme: int, d: int, leaf_root: bytes, pk_seed: bytes, xmss_root: bytes) -> bytes:
     """KesPublic.root of a version 2 key."""
-    return sha3(DS_ROOT, u32le(chain_id), bytes([d]), falcon_root, pk_seed, xmss_root)
+    return sha3(DS_ROOT, u32le(chain_id), bytes([scheme, d]), leaf_root, pk_seed, xmss_root)
 
 
 def witness_id(depth_byte: int, root: bytes) -> bytes:
     return sha3(DS_ID, bytes([depth_byte]), root)[:20]
 
 
-def falcon_message(m: bytes) -> bytes:
-    """The 47 bytes the Falcon-1024 half signs for the duty digest m."""
+def component_message(scheme: int, component: int, m: bytes) -> bytes:
+    """The 48 bytes lattice component `component` signs for the duty digest m:
+    tag || scheme || component || m (the shape of the repository's
+    suite-bound transaction messages, "GNB-TXSIG-v3" || suite || component ||
+    digest, with this key version's own tag and the scheme for the suite)."""
     assert len(m) == 32
-    return DS_SIG + bytes([COMPONENT_FALCON1024]) + m
+    return DS_SIG + bytes([scheme, component]) + m
 
 
 def vote_slot(chain_id: int, target_height: int):
@@ -430,13 +447,15 @@ def vote_slot(chain_id: int, target_height: int):
     return target_height // epoch_len, slot
 
 
-def encode_sig(falcon_sig: bytes, pk_seed: bytes, sig_xmss: bytes) -> bytes:
-    """KesSignature.sig of a version 2 signature."""
-    return len(falcon_sig).to_bytes(2, "little") + falcon_sig + pk_seed + sig_xmss
+def encode_sig(lattice_sig: bytes, pk_seed: bytes, sig_xmss: bytes) -> bytes:
+    """KesSignature.sig of a version 2 signature. lattice_sig is the hybrid
+    signature in its canonical envelope, B1 0C 01 00 || mldsa_sig(3309) ||
+    falcon_sig (compact), as a version 1 leaf signature is encoded."""
+    return len(lattice_sig).to_bytes(2, "little") + lattice_sig + pk_seed + sig_xmss
 
 
 def decode_sig(blob: bytes, d: int):
-    """(falcon_sig, pk_seed, sig_xmss) or None; the length is exact."""
+    """(lattice_sig, pk_seed, sig_xmss) or None; the length is exact."""
     if len(blob) < 2:
         return None
     flen = int.from_bytes(blob[:2], "little")
@@ -446,26 +465,30 @@ def decode_sig(blob: bytes, d: int):
 
 
 def verify_hash_half(chain_id: int, depth_byte: int, root: bytes, epoch: int, slot: int, m: bytes,
-                     falcon_pk: bytes, blob: bytes, path: list):
-    """Everything of the version 2 verification except the Falcon-1024
-    signature check: returns the Falcon signature that still has to verify
-    under falcon_pk over falcon_message(m), or None (reject)."""
-    if depth_byte & 0xE0 != VERSION_BIT:
+                     leaf_pk: bytes, blob: bytes, path: list):
+    """Everything of the version 2 verification except the two lattice
+    signature checks: returns the hybrid signature whose ML-DSA-65 component
+    still has to verify over component_message(scheme, 0x01, m) and whose
+    Falcon-1024 component over component_message(scheme, 0x02, m), both under
+    leaf_pk; or None (reject)."""
+    if depth_byte & VERSION_BIT == 0:
         return None
-    d = depth_byte & 0x1F
+    scheme, d = (depth_byte >> SCHEME_SHIFT) & 3, depth_byte & 0x1F
+    if scheme != SCHEME_TRIPLE:
+        return None     # the only scheme admitted
     if d == 0 or d > MAX_DEPTH or epoch >= (1 << d) or slot >= SLOTS:
         return None
-    if len(path) != d or len(falcon_pk) != FALCON_PK_LEN or len(m) != 32:
+    if len(path) != d or len(leaf_pk) != LEAF_PK_LEN or leaf_pk[:4] != SUITE_HEADER or len(m) != 32:
         return None
     parts = decode_sig(blob, d)
     if parts is None:
         return None
-    falcon_sig, pk_seed, sig_xmss = parts
-    falcon_root = falcon_root_from_path(falcon_pk, epoch, path)
+    lattice_sig, pk_seed, sig_xmss = parts
+    leaf_root = leaf_root_from_path(leaf_pk, epoch, path)
     xmss_root = xmss_pk_from_sig(epoch * SLOTS + slot, sig_xmss, m, pk_seed, tree_adrs(), SLOT_BITS + d)
-    if key_root(chain_id, d, falcon_root, pk_seed, xmss_root) != root:
+    if key_root(chain_id, scheme, d, leaf_root, pk_seed, xmss_root) != root:
         return None
-    return falcon_sig
+    return lattice_sig
 
 
 # ── Vectors ──────────────────────────────────────────────────────────────────
@@ -518,29 +541,32 @@ def key_vector(chain_id: int, d: int, label: str, duties: list) -> dict:
     seeds = [seed0]
     for _ in range(epochs - 1):
         seeds.append(step(seeds[-1]))
-    pk_seed = pk_seed_of(chain_id, d, seed0)
+    scheme = SCHEME_TRIPLE
+    pk_seed = pk_seed_of(chain_id, scheme, d, seed0)
     sk_seeds = [xmss_sk_seed(s) for s in seeds]
     subtree_roots = [epoch_subtree_root(sk_seeds[e], e, pk_seed) for e in range(epochs)]
     xmss_root = upper_levels(pk_seed, subtree_roots)[-1][0]
     # The whole tree is the FIPS 205 tree of height d + SLOT_BITS whose leaf
     # 16e + s is epoch e's one-time key s.
-    falcon_pks = [stream(f"key/{label}/falcon-pk/{e}", FALCON_PK_LEN) for e in range(epochs)]
-    leaf_hashes = [falcon_leaf_hash(pk) for pk in falcon_pks]
-    falcon_root = falcon_levels(leaf_hashes)[-1][0]
-    root = key_root(chain_id, d, falcon_root, pk_seed, xmss_root)
-    depth_byte = VERSION_BIT | d
+    # Stand-ins for the hybrid public keys: the envelope header and fixture
+    # bytes of the right length (no lattice code here).
+    leaf_pks = [SUITE_HEADER + stream(f"key/{label}/leaf-pk/{e}", LEAF_PK_LEN - 4) for e in range(epochs)]
+    leaf_hashes = [leaf_hash(pk) for pk in leaf_pks]
+    leaf_root = leaf_levels(leaf_hashes)[-1][0]
+    root = key_root(chain_id, scheme, d, leaf_root, pk_seed, xmss_root)
+    depth_byte = key_byte(scheme, d)
     out = {
-        "chain_id": chain_id, "d": d, "seed0": seed0.hex(),
+        "chain_id": chain_id, "scheme": scheme, "d": d, "seed0": seed0.hex(),
         "seeds": [s.hex() for s in seeds],
-        "falcon_keygen_seeds": [falcon_keygen_seed(s).hex() for s in seeds],
+        "leaf_keygen_seeds": [leaf_keygen_seed(s).hex() for s in seeds],
         "xmss_sk_seeds": [s.hex() for s in sk_seeds],
         "pk_seed": pk_seed.hex(),
         "subtree_roots": [r.hex() for r in subtree_roots],
         "xmss_root": xmss_root.hex(),
-        "falcon_pks_sha3": [hashlib.sha3_256(pk).hexdigest() for pk in falcon_pks],
-        "falcon_pk_fixture_label": f"obb-kes-hash fixture/key/{label}/falcon-pk/<epoch>",
-        "falcon_leaf_hashes": [x.hex() for x in leaf_hashes],
-        "falcon_root": falcon_root.hex(),
+        "leaf_pks_sha3": [hashlib.sha3_256(pk).hexdigest() for pk in leaf_pks],
+        "leaf_pk_fixture_label": f"obb-kes-hash fixture/key/{label}/leaf-pk/<epoch>",
+        "leaf_hashes": [x.hex() for x in leaf_hashes],
+        "leaf_root": leaf_root.hex(),
         "depth_byte": depth_byte, "root": root.hex(), "witness_id": witness_id(depth_byte, root).hex(),
         "signatures": [],
     }
@@ -548,16 +574,22 @@ def key_vector(chain_id: int, d: int, label: str, duties: list) -> dict:
         m = stream(f"key/{label}/duty/{n}", 32)
         sig_xmss = xmss_sign_epoch(m, sk_seeds[epoch], epoch, slot, pk_seed, subtree_roots)
         assert xmss_pk_from_sig(epoch * SLOTS + slot, sig_xmss, m, pk_seed, tree_adrs(), SLOT_BITS + d) == xmss_root
-        path = falcon_path(leaf_hashes, epoch)
-        falcon_sig = stream(f"key/{label}/falcon-sig/{n}", 600 + n)   # opaque here
-        blob = encode_sig(falcon_sig, pk_seed, sig_xmss)
-        assert verify_hash_half(chain_id, depth_byte, root, epoch, slot, m, falcon_pks[epoch], blob, path) == falcon_sig
-        assert verify_hash_half(chain_id, depth_byte, root, epoch, slot ^ 1, m, falcon_pks[epoch], blob, path) is None
-        assert verify_hash_half(chain_id ^ 3, depth_byte, root, epoch, slot, m, falcon_pks[epoch], blob, path) is None
+        path = leaf_path(leaf_hashes, epoch)
+        lattice_sig = SUITE_HEADER + stream(f"key/{label}/lattice-sig/{n}", 3309 + 1200 + n)   # opaque here
+        blob = encode_sig(lattice_sig, pk_seed, sig_xmss)
+        assert verify_hash_half(chain_id, depth_byte, root, epoch, slot, m, leaf_pks[epoch], blob, path) == lattice_sig
+        assert verify_hash_half(chain_id, depth_byte, root, epoch, slot ^ 1, m, leaf_pks[epoch], blob, path) is None
+        assert verify_hash_half(chain_id ^ 3, depth_byte, root, epoch, slot, m, leaf_pks[epoch], blob, path) is None
+        # Another scheme value in the key byte is no key of this round.
+        for other in (0, SCHEME_RESERVED_LEAN, 3):
+            assert verify_hash_half(chain_id, VERSION_BIT | other << SCHEME_SHIFT | d, root, epoch, slot, m,
+                                    leaf_pks[epoch], blob, path) is None
         out["signatures"].append({
             "epoch": epoch, "slot": slot, "leaf": epoch * SLOTS + slot, "message": m.hex(),
-            "falcon_message": falcon_message(m).hex(), "sig_xmss": sig_xmss.hex(),
-            "falcon_path": [x.hex() for x in path], "placeholder_falcon_sig": falcon_sig.hex(),
+            "mldsa65_message": component_message(scheme, COMPONENT_MLDSA65, m).hex(),
+            "falcon1024_message": component_message(scheme, COMPONENT_FALCON1024, m).hex(),
+            "sig_xmss": sig_xmss.hex(),
+            "leaf_path": [x.hex() for x in path], "placeholder_lattice_sig": lattice_sig.hex(),
             "blob_sha3": hashlib.sha3_256(blob).hexdigest(), "blob_len": len(blob),
         })
     return out
@@ -581,11 +613,13 @@ def duty_vectors() -> list:
 def vectors() -> dict:
     return {
         "about": "reference/obb_kes_hash.py; FIPS 205 sections 5-6 over SHAKE256 (n = 32, lg_w = 4) and the "
-                 "ObenBlock witness key version 2 built on them",
+                 "ObenBlock witness key version 2 (scheme 1: ML-DSA-65 || Falcon-1024 leaf AND one-time keys) "
+                 "built on them",
         "parameters": {"n": N, "lg_w": LG_W, "len1": LEN1, "len2": LEN2, "len": LEN, "slot_bits": SLOT_BITS,
                        "slot_exit": SLOT_EXIT, "slot_rejoin": SLOT_REJOIN, "max_vote_slots": MAX_VOTE_SLOTS,
-                       "version_bit": VERSION_BIT, "component_falcon1024": COMPONENT_FALCON1024,
-                       "falcon_message_prefix": DS_SIG.decode()},
+                       "version_bit": VERSION_BIT, "scheme_shift": SCHEME_SHIFT, "scheme_triple": SCHEME_TRIPLE,
+                       "component_mldsa65": COMPONENT_MLDSA65, "component_falcon1024": COMPONENT_FALCON1024,
+                       "component_message_prefix": DS_SIG.decode(), "leaf_pk_len": LEAF_PK_LEN},
         "primitive": primitive_vectors(),
         "keys": [
             key_vector(CHAIN_OBB_REGTEST, 1, "regtest-d1", [(0, 0), (1, 3), (1, SLOT_REJOIN)]),

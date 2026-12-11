@@ -108,15 +108,45 @@ class Construction(unittest.TestCase):
         self.assertEqual(path.read_text(), json.dumps(ref.vectors(), indent=1) + "\n")
 
     def test_tags_are_prefix_free(self):
-        tags = [ref.DS_STEP, ref.DS_FALCON, ref.DS_XMSS, ref.DS_PKSEED, ref.DS_FPK, ref.DS_FNODE, ref.DS_ROOT]
+        tags = [ref.DS_STEP, ref.DS_LEAF, ref.DS_XMSS, ref.DS_PKSEED, ref.DS_PK, ref.DS_NODE, ref.DS_ROOT, ref.DS_SIG]
         for a in tags:
             for b in tags:
                 self.assertTrue(a == b or not b.startswith(a))
-        # What Falcon signs under this key version starts with none of the
-        # prefixes Falcon signs elsewhere.
+        # What the lattice components sign under this key version starts with
+        # none of the prefixes they sign elsewhere.
         for other in (b"GNB-TXSIG-v3", b"GNB-KES-v1/", b"OBB-POCI-v1/", b"OBB-POWIT-v1/"):
             self.assertFalse(ref.DS_SIG.startswith(other) or other.startswith(ref.DS_SIG))
-        self.assertEqual(len(ref.falcon_message(bytes(32))), 47)
+
+    def test_component_messages_name_the_scheme_and_the_component(self):
+        m = bytes(range(32))
+        a = ref.component_message(ref.SCHEME_TRIPLE, ref.COMPONENT_MLDSA65, m)
+        b = ref.component_message(ref.SCHEME_TRIPLE, ref.COMPONENT_FALCON1024, m)
+        self.assertEqual((len(a), len(b)), (48, 48))
+        self.assertEqual(a, b"OBB-KES-v2/sig" + bytes([1, 1]) + m)
+        self.assertEqual(b, b"OBB-KES-v2/sig" + bytes([1, 2]) + m)
+        # Another scheme is another message for the same component and digest.
+        self.assertNotEqual(ref.component_message(ref.SCHEME_RESERVED_LEAN, ref.COMPONENT_FALCON1024, m), b)
+        # Neither a 32-byte digest (what a version 1 leaf and a legacy
+        # transaction signature sign) nor a 47-byte suite-bound message.
+        self.assertNotIn(len(a), (32, 47))
+
+    def test_key_byte_carries_version_scheme_and_depth(self):
+        self.assertEqual(ref.key_byte(ref.SCHEME_TRIPLE, 12), 0xAC)
+        self.assertEqual(ref.key_byte(ref.SCHEME_TRIPLE, 1), 0xA1)
+        self.assertEqual(ref.key_byte(ref.SCHEME_TRIPLE, 16), 0xB0)
+        seen = {ref.key_byte(s, d) for s in range(4) for d in range(1, 17)}
+        self.assertEqual(len(seen), 64)
+        self.assertTrue(all(b & 0x80 for b in seen), "never a version 1 depth byte (1..=16)")
+        # The scheme enters PK.seed and the root: the same seed under another
+        # scheme is another key.
+        seed0 = bytes(32)
+        self.assertNotEqual(ref.pk_seed_of(ref.CHAIN_OBB_REGTEST, 1, 4, seed0),
+                            ref.pk_seed_of(ref.CHAIN_OBB_REGTEST, 2, 4, seed0))
+        self.assertNotEqual(ref.key_root(ref.CHAIN_OBB_REGTEST, 1, 4, seed0, seed0, seed0),
+                            ref.key_root(ref.CHAIN_OBB_REGTEST, 2, 4, seed0, seed0, seed0))
+        # (scheme, d) and (d, scheme) are not confused: two single bytes in a fixed order.
+        self.assertNotEqual(ref.key_root(ref.CHAIN_OBB_REGTEST, 1, 2, seed0, seed0, seed0),
+                            ref.key_root(ref.CHAIN_OBB_REGTEST, 2, 1, seed0, seed0, seed0))
 
 
 if __name__ == "__main__":
