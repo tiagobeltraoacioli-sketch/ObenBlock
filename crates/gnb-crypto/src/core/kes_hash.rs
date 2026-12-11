@@ -233,7 +233,12 @@ fn step_in_place(seed: &mut [u8]) {
     seed.copy_from_slice(&next[..]);
 }
 
-/// `seed_{e+1}` from `seed_e`.
+/// `seed_{e+1}` from `seed_e` (tests and tools; the signer steps in place).
+/// Like [`leaf_keygen_seed`] and [`xmss_sk_seed`] it returns a secret by
+/// value: the copy it is returned through stays in this function's dead
+/// frame, so a caller that must leave no residue calls
+/// `gnb_secret::scrub_stack()` when it is done, and lets the value drop
+/// where it lives (a moved `Zeroizing` is wiped at its new place only).
 pub fn step(seed: &[u8; 32]) -> Zeroizing<[u8; 32]> {
     let mut next = Zeroizing::new(*seed);
     step_in_place(&mut next[..]);
@@ -600,6 +605,24 @@ fn leaf_keypair(seed: &[u8]) -> Result<(Vec<u8>, SecretBytes), String> {
     crate::crypto::generate_keypair_from_seed_secret(&leaf_seed[..]).map_err(|e| format!("kes-hash leaf keygen: {e:?}"))
 }
 
+/// What a key commits to for one epoch, from that epoch's seed: the hash of
+/// its hybrid public key (a leaf of the leaf tree) and the root of its
+/// sixteen one-time keys (the node of height [`SLOT_BITS`] of the XMSS
+/// tree). Both are public. Every secret this derives (the hybrid key
+/// generation seed, the hybrid secret key, `SK.seed`) lives in this
+/// function's frame or below it, never in the caller's: the caller calls
+/// `gnb_secret::scrub_stack()` when it is done with the seed.
+#[inline(never)]
+fn epoch_commitments(seed: &[u8], epoch: u32, pk_seed: &Node) -> Result<([u8; 32], Node), String> {
+    let (pk, _sk) = leaf_keypair(seed)?;
+    // Wiped where it lives when this function returns. It is never moved:
+    // a moved `Zeroizing` is wiped at its new place only and leaves its
+    // bytes at the old one (`tests/kes_hash_secret_hygiene.rs` found
+    // `SK.seed` left by an explicit `drop(sk_seed)`).
+    let sk_seed = xmss_sk_seed(seed);
+    Ok((leaf_hash(&pk), epoch_subtree_root(&sk_seed, epoch, pk_seed)))
+}
+
 /// Epoch `e`'s hybrid public key from `seed_e` (tests and tools; the
 /// secret key is generated and wiped).
 pub fn leaf_public(seed: &[u8; 32]) -> Result<Vec<u8>, String> {
@@ -678,10 +701,9 @@ impl KesHashSigner {
         let mut subtree_roots = Vec::with_capacity(n as usize);
         let mut s = SecretBytes::from_slice(seed0);
         for e in 0..n {
-            let (pk, _sk) = leaf_keypair(&s)?;
-            leaves.push(leaf_hash(&pk));
-            let sk_seed = xmss_sk_seed(&s);
-            subtree_roots.push(epoch_subtree_root(&sk_seed, e as u32, &pk_seed));
+            let (leaf, subtree_root) = epoch_commitments(&s, e as u32, &pk_seed)?;
+            leaves.push(leaf);
+            subtree_roots.push(subtree_root);
             step_in_place(&mut s);
             progress(e + 1);
         }
@@ -751,6 +773,25 @@ impl KesHashSigner {
         self.used.get(&duty.leaf()).copied()
     }
 
+    /// Hash half of a signature: FIPS 205 Algorithm 10 with this epoch's
+    /// `SK.seed`, which is wiped where it lives when this returns (never
+    /// moved, see [`epoch_commitments`]).
+    #[inline(never)]
+    fn sign_hash_half(&self, slot: u8, msg: &[u8; 32]) -> Vec<u8> {
+        let sk_seed = xmss_sk_seed(&self.seed);
+        xmss_sign_epoch(msg, &sk_seed, self.epoch, slot, &self.pk_seed, &self.subtree_roots)
+    }
+
+    /// Lattice half of a signature: this epoch's hybrid public key, and
+    /// ML-DSA-65 and Falcon-1024 each over its scheme-bound component
+    /// message. The secret key is in secret memory and wiped on return.
+    #[inline(never)]
+    fn sign_lattice_half(&self, msg: &[u8; 32]) -> Result<(Vec<u8>, Vec<u8>), String> {
+        let (leaf_pk, leaf_sk) = leaf_keypair(&self.seed)?;
+        let lattice_sig = lattice_sign(self.scheme, &leaf_sk, msg)?;
+        Ok((leaf_pk, lattice_sig))
+    }
+
     /// Sign the duty digest `msg` with the current epoch's hybrid key and
     /// its one-time key `slot`. Private: callers name a duty.
     fn sign_slot(&mut self, slot: u8, msg: &[u8; 32]) -> Result<KesSignature, String> {
@@ -767,18 +808,13 @@ impl KesHashSigner {
                     self.epoch));
             }
         }
-        // Hash half: FIPS 205 Algorithm 10 with this epoch's SK.seed.
-        let sk_seed = xmss_sk_seed(&self.seed);
-        let sig_xmss = xmss_sign_epoch(msg, &sk_seed, self.epoch, slot, &self.pk_seed, &self.subtree_roots);
-        drop(sk_seed);
-
-        // Lattice half: this epoch's hybrid key, ML-DSA-65 and Falcon-1024
-        // each over its scheme-bound component message.
-        let (leaf_pk, leaf_sk) = leaf_keypair(&self.seed)?;
-        let lattice_sig = lattice_sign(self.scheme, &leaf_sk, msg);
-        drop(leaf_sk);
+        // The two halves, each in a frame of its own below this one: this
+        // frame holds no secret, and the scrub that follows covers theirs
+        // whatever happened in them (also when the lattice half failed).
+        let sig_xmss = self.sign_hash_half(slot, msg);
+        let lattice = self.sign_lattice_half(msg);
         gnb_secret::scrub_stack();
-        let lattice_sig = lattice_sig?;
+        let (leaf_pk, lattice_sig) = lattice?;
 
         let sig = KesSignature {
             index: self.epoch as u32,
@@ -889,15 +925,13 @@ impl KesHashSigner {
         }
         // The stored seed must be this key's seed of `epoch`: its hybrid
         // key and one-time subtree are the ones the trees commit to.
-        let (pk, sk) = leaf_keypair(&seed)?;
-        drop(sk);
-        let sk_seed = xmss_sk_seed(&seed);
-        let subtree_root = epoch_subtree_root(&sk_seed, epoch as u32, &pk_seed);
-        drop(sk_seed);
-        // The hash states of these derivations held the seed, the key
-        // generation seed and SK.seed.
+        let commitments = epoch_commitments(&seed, epoch as u32, &pk_seed);
+        // The frames of that derivation held hash states of the seed, the
+        // key generation seed, the hybrid secret key's source and SK.seed
+        // (version 1's `from_parts` derives nothing and needs no scrub).
         gnb_secret::scrub_stack();
-        if leaf_hash(&pk) != leaves[epoch as usize] || subtree_root != subtree_roots[epoch as usize] {
+        let (leaf, subtree_root) = commitments?;
+        if leaf != leaves[epoch as usize] || subtree_root != subtree_roots[epoch as usize] {
             return Err("kes-hash: the stored seed is not this key's seed of the stored epoch".into());
         }
         Ok(KesHashSigner { chain_id, scheme, depth, epoch, seed, pk_seed, leaves, subtree_roots, root, used: HashMap::new() })
@@ -1011,7 +1045,19 @@ impl WitnessKeyFile {
 
     pub fn open(&self, password: &str) -> Result<WitnessSigner, String> {
         match self {
-            WitnessKeyFile::V1(f) => f.open(password).map(WitnessSigner::V1),
+            WitnessKeyFile::V1(f) => {
+                // A file read as version 1 whose key byte is no version 1
+                // key (a version 2 file relabelled as version 1, a damaged
+                // file) never opened: `kes::KesSigner::from_parts` shifts by
+                // that byte and panics on it under overflow checks. It is
+                // refused here with an error instead. A version 1 key has
+                // depth 1..=16 (`kes::KesSigner::generate`), so no key the
+                // tools ever wrote is affected.
+                if !matches!(key_version(&f.public), Some(KeyVersion::V1 { .. })) {
+                    return Err(format!("kes open: key byte {:#04x} is not a version 1 witness key", f.public.depth));
+                }
+                f.open(password).map(WitnessSigner::V1)
+            }
             WitnessKeyFile::V2(f) => f.open(password).map(WitnessSigner::V2),
         }
     }

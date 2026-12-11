@@ -801,8 +801,28 @@ fn key_file_round_trip_and_tamper() {
     let config = [1u8; 32];
     assert!(vote_ok(&back.sign_vote(REG, &config, cp(0, 0), cp(25, 1)).unwrap(), &config));
 
-    // The version 1 loader does not read a version 2 file.
-    assert!(kes::KesKeyFile::load(&path).is_err());
+    // Version 1 code never makes a signer out of a version 2 file.
+    // `kes::KesKeyFile::load` itself parses the file (it never looked at
+    // `version`, and it ignores the fields it does not know: the first run of
+    // this test expected an error there and was wrong), so the refusal is at
+    // `open`:
+    //  * through this module's loader, a version 2 file relabelled as
+    //    version 1 is refused with an error before the version 1 state check;
+    let mut relabelled: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    relabelled["version"] = 1.into();
+    let as_v1_path = dir.path().join("witness-v2-relabelled.json");
+    std::fs::write(&as_v1_path, serde_json::to_vec(&relabelled).unwrap()).unwrap();
+    let as_v1 = WitnessKeyFile::load(&as_v1_path).unwrap();
+    assert!(matches!(as_v1, WitnessKeyFile::V1(_)));
+    assert!(as_v1.open(PW).err().expect("refused").contains("is not a version 1 witness key"));
+    //  * the version 1 code on its own (a binary older than this module,
+    //    pointed at a version 2 key file) gives no signer either: its state
+    //    check `1 << depth` meets the key byte 0xA1 and stops (a panic under
+    //    the overflow checks every profile of this workspace builds with).
+    let old_binary = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        kes::KesKeyFile::load(&path).and_then(|f| f.open(PW)).is_ok()
+    }));
+    assert!(!matches!(old_binary, Ok(true)), "version 1 code opened a version 2 key file");
     // Any public field changed: the trees no longer give the root.
     let tamper = |edit: &dyn Fn(&mut KesHashKeyFile)| {
         let mut f: KesHashKeyFile = serde_json::from_slice(&json).unwrap();
