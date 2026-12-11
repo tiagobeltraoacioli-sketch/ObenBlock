@@ -20,7 +20,13 @@ A policy is:
   second hardening height a key may also be a conservative suite-0x0003 key
   (SLH-DSA-SHAKE-128s AND Falcon-1024, 1,829 bytes, signatures up to 9,322
   bytes), mixed freely with hybrid keys; below it a policy listing one is
-  invalid (`docs/CONSENSUS.md`, "Conservative suite 0x0003"). `policyaddress`,
+  invalid (`docs/CONSENSUS.md`, "Conservative suite 0x0003"). From the
+  suite-0x0004 height, where a network schedules it, a key may also be a
+  cold suite-0x0004 key (SLH-DSA-SHAKE-256s AND Falcon-1024, 1,861 bytes,
+  signatures up to 31,258 bytes); the witness cap below is unchanged, so a
+  spend carries at most three cold signatures, and the tools refuse to
+  create a policy any quorum of which could not fit it (`docs/CONSENSUS.md`,
+  "Suite 0x0004"). `policyaddress`,
   `policyspend` and `policysign` carry such keys; the PQ-PSBT format and the
   vault commands do not yet. Distinct means
   distinct keys, not distinct byte strings: the raw and the enveloped
@@ -98,6 +104,14 @@ the parser it was 10,000 B, so every policy with more than one key was valid
 by consensus but could not be relayed, mined or stored. That test round-trips
 each shape through the transaction and block wire formats, storage, the
 mempool and block validation.
+
+With cold suite-0x0004 keys the cap becomes a limit that matters: one cold
+signature is 30,989 to 31,258 bytes, a 3-of-3 over cold keys has a witness
+of about 99.4 kB, and a 4-of-4 (about 132 kB) never fits. A
+policy that lists cold keys is usable when every quorum of it holds at most
+three of them, for example 2-of-3 over cold keys, or 3-of-5 with at most
+three cold keys. `policyaddress` refuses the others
+(`SpendPolicy::check_witness_fits`).
 
 ## Using it (`gnb-cli`)
 
