@@ -289,11 +289,13 @@ pub mod shake256s {
     const _: () = assert!(N == 32 && PUBLIC_KEY_LEN == 64 && SECRET_KEY_LEN == 128 && SIGNATURE_LEN == 29_792);
 
     /// Scrub the stack the `fips205` key generator and signer used
-    /// (CRY-4). The SHAKE-256s frames reach deeper below this module than
-    /// `gnb_secret::scrub_stack` clears (32-byte hashes, 67 WOTS+ chains,
-    /// FORS trees of height 14), so this parameter set uses the deep scrub
-    /// (`gnb_secret::DEEP_STACK_SCRUB_BYTES`, sized from the measurement in
-    /// `tests/secret_hygiene.rs`).
+    /// (CRY-4). In an unoptimized build the SHAKE-256s signer writes deeper
+    /// below this module than `gnb_secret::scrub_stack` clears (32-byte
+    /// hashes, 67 WOTS+ chains, FORS trees of height 14; measured in
+    /// `tests/secret_hygiene.rs`, quoted at
+    /// `gnb_secret::DEEP_STACK_SCRUB_BYTES`), so this parameter set uses the
+    /// deep scrub: after key generation too, which does not reach that deep
+    /// (one rule for the parameter set).
     fn scrub_signer_stack() {
         gnb_secret::scrub_stack_deep();
     }

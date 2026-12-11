@@ -619,6 +619,15 @@ const COLD_KEYGEN_DOMAIN: &[u8; 24] = b"GNB-SUITE-0004/keygen-v1";
 /// derivation feeds `seed[..32]` itself to the seeded RNG, so one mnemonic
 /// yields three independent keys: no SLH-DSA seed and no Falcon-1024 key is
 /// shared between suites.
+///
+/// Never inlined (CRY-4): the hasher's block buffer holds `tag ‖ seed` and
+/// is not wiped when the hasher is dropped. Out of line, that buffer lies in
+/// this function's own frame, below the caller's, where the caller's stack
+/// scrub reaches it. Inlined, it lies in the caller's frame, which no scrub
+/// called from that frame can clear: a release build did inline it and left
+/// the wallet seed there (`tests/secret_hygiene.rs`,
+/// `cold_signing_and_key_generation_leave_no_secret_in_dead_stack`).
+#[inline(never)]
 fn cold_seed(seed32: &[u8; 32]) -> zeroize::Zeroizing<[u8; 32]> {
     let mut h = Sha3_256::new();
     h.update(COLD_KEYGEN_DOMAIN);
@@ -649,7 +658,10 @@ pub fn generate_cold_keypair_secret() -> Result<(Vec<u8>, SecretBytes), CryptoEr
     let mut pk = vec![0u8; COLD_PUBLIC_KEY_LEN];
     let mut sk = SecretBytes::zeroed(COLD_SECRET_KEY_LEN);
     let r = cold_keypair_into(&mut pk, &mut sk);
-    // The SHAKE-256s key generator reaches past `scrub_stack` (CRY-4).
+    // One rule for the cold suite (CRY-4): the deep scrub after every
+    // operation on the secret key. The key generator itself stays within
+    // `scrub_stack`; it is the signer that does not in an unoptimized build
+    // (`gnb_secret::DEEP_STACK_SCRUB_BYTES`).
     gnb_secret::scrub_stack_deep();
     r.map(|()| (pk, sk))
 }
@@ -1435,7 +1447,8 @@ pub fn sign_bound(secret_key_bytes: &[u8], digest: &[u8; 32]) -> Result<Vec<u8>,
                     out.extend_from_slice(&falcon::sign(fsk, &bound_component_message(suite, COMPONENT_FALCON1024, digest))?);
                     Ok(out)
                 });
-            // The SHAKE-256s signer reaches past `scrub_stack` (CRY-4).
+            // The SHAKE-256s signer reaches past `scrub_stack` in an
+            // unoptimized build (CRY-4, `gnb_secret::DEEP_STACK_SCRUB_BYTES`).
             gnb_secret::scrub_stack_deep();
             Ok(wrap_envelope(suite, &signed?))
         }

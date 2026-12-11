@@ -119,8 +119,9 @@ Reading the table:
   the answer to the next surprise of that kind.
 - In suite 0x0004 the Falcon half adds no category: SLH-DSA-SHAKE-256s is
   category 5 alone. It is there for the last three rows. It costs 1,793
-  bytes of key and at most 1,462 bytes of signature next to 29,792, and
-  about @@M_FALCON_SHARE@@ of the verification time.
+  bytes of key, at most 1,462 bytes of signature next to 29,792, and one
+  Falcon-1024 verification, the one every hybrid signature already pays
+  (its share of the cold verification time was not measured on its own).
 
 Two limits of the table, stated here rather than in a footnote:
 
