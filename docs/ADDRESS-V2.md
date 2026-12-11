@@ -8,6 +8,11 @@ accepted with their existing bytes and checksums. The strings below use the
 `gnb` prefixes; ObenBlock's prefixes ([DESIGN-obenblock.md](DESIGN-obenblock.md)
 §2) are listed under "Address families" and change nothing else.
 
+One later addition is of a different kind and is kept in its own section,
+"Format version 3": the address of ObenBlock's 256-bit single-key output,
+a new script with its own activation height. Nothing in the version-2
+sections refers to it.
+
 The checksum and alphabet are the generic Bech32m format from
 [BIP350](https://github.com/bitcoin/bips/blob/master/bip-0350.mediawiki#bech32m),
 using the framing and case rules from
@@ -210,6 +215,82 @@ incorrect field types are rejected. Apart from optional `expected_network`,
 the fields above must be strings; `null` is not a substitute for a required
 string. These rules describe the local test adapters, not a node RPC method.
 
+## Format version 3: the 256-bit single-key destination (ObenBlock)
+
+Format version 2 names scripts that already existed. Format version 3 names
+one script that did not: ObenBlock's 256-bit single-key output,
+`04 || SHA3-256(enveloped public key)` (33 bytes), specified with its
+consensus rules, activation height and security argument in
+[DESIGN-address-256.md](DESIGN-address-256.md). Unlike version 2 it is not a
+second spelling of a legacy address: there is no legacy (`obb1q…`) form of
+this destination, and a version-2 single-key address (20 bytes) is not
+stretched to carry it. Everything in this section is in addition to the
+sections above, whose rules and vectors are unchanged.
+
+| Network | HRP | First characters | Total ASCII characters |
+| --- | --- | --- | --- |
+| ObenBlock mainnet | `obb` | `obb1rq` | 64 |
+| ObenBlock regtest | `tobb` | `tobb1rq` | 65 |
+
+Encoding: the HRP of the network; the data words `3` (format version, the
+character `r`) and `0` (kind: single-key, the character `q`); then the 32
+hash bytes as 52 five-bit words, most significant bit first, the last word
+padded on its right with four zero bits; then the six Bech32m checksum words.
+The checksum, alphabet, case rule, 90-character limit and padding rule are
+those of version 2.
+
+Decoding accepts exactly this shape and nothing near it:
+
+- the HRP must be `obb` or `tobb`. Version 3 has no `gnb`/`tgnb` form: GnB
+  has no such output, and a GnB parser reads no version-3 string;
+- the version word must be 3 and the kind word 0. Kind 1 (the policy kind of
+  version 2) and every other kind are invalid under version 3;
+- the payload must be exactly 32 bytes. A 20-byte payload under version 3
+  and a 32-byte payload under version 2 kind 0 are both invalid, so neither
+  version can be read as the other, and a version-2 policy address
+  (version 2, kind 1, 32 bytes, script `02 || hash`) is a different string
+  with a different script;
+- mixed case, a Bech32 (not Bech32m) checksum, nonzero or over-long padding
+  and any change of the HRP without a new checksum are rejected as above.
+
+Successful decoding returns the network and the 33-byte script. The
+canonical spelling is the lowercase string; there is no other.
+
+| Network | Address of the all-zero hash |
+| --- | --- |
+| ObenBlock mainnet | `obb1rqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq2apdq3` |
+| ObenBlock regtest | `tobb1rqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq47wg9n` |
+
+Their script is `04` followed by 32 zero bytes.
+
+In the code the version-3 parser is separate from the unified legacy/v2
+parser: `address::KeyHash256Address`, `address::destination_script_any_in`
+and `address::normalize_address_any_in` read and write it;
+`address::destination_script_in`, `Address::parse*`, `PolicyAddress::parse*`
+and `normalize_legacy_address_in` keep refusing it, byte for byte as before.
+A caller therefore accepts a 256-bit destination only where it asks for one.
+A string is valid text on any network of the family at any height; whether
+it can be *paid* is the activation rule of DESIGN-address-256.md, which the
+wallet and the node check separately.
+
+`reference/obb_address256.py` is the standard-library reference (it reuses
+the generic Bech32m codec of `reference/address_v2.py` and the legacy parser
+of `reference/obb_address.py`). `reference/obb_address256_vectors.py` writes
+`reference/obb_address256_vectors.json`: 8 public-key vectors (the hash,
+script and both addresses of enveloped and raw hybrid keys, a raw key whose
+first bytes look like an envelope and a conservative-suite key; four byte
+strings that are not public keys) and 178 address cases, 28 accepted and 150
+rejected (wrong length for the version, version/kind confusion with the
+policy form, mixed case, wrong or re-labelled HRP, checksum, padding, length
+limit, the GnB family). The Rust test
+`crates/gnb-crypto/tests/obb_address256_vectors.rs` replays every case
+through the public parsers. Counts describe this finite corpus.
+
+```sh
+python3 reference/obb_address256_test.py -v
+python3 reference/obb_address256_vectors.py --check
+```
+
 ## Compatibility and scope
 
 Legacy single-key and policy representations remain available and retain
@@ -217,6 +298,9 @@ their original serialization. A legacy single-key checksum does not cover
 its network prefix; accepting that historical format does not fix that
 limitation. Callers must still check their expected network for every format.
 V2 generation is additive and opt-in, without a consensus activation height.
+Format version 3 is the one exception to "changes no output script": it
+names a new script whose validity as an output is a consensus rule with its
+own activation height (previous section).
 
 This specification establishes neither full frontend adoption nor deployment
 readiness. RPC, CLI, wallet and WASM integration, independent review and CI

@@ -153,6 +153,18 @@ meet the selected policy's `after`. Every input must spend the same selected
 policy/tree branch: heterogeneous policies and single-key inputs are outside
 v1's supported scope. Outputs may use either supported output type.
 
+On a network that has scheduled ObenBlock's 256-bit single-key output
+([DESIGN-address-256.md](DESIGN-address-256.md); no network has at this
+release's defaults except ObenBlock regtest), the Rust implementation also
+accepts `04` followed by a 32-byte key hash as an **output** of the
+unsigned transaction (`wallet::policy_spend::output_script_supported`), and
+a review for a block below the form's activation height refuses it
+(`PolicySpend::check_outputs_for_height`, called by `PqPsbt::review`).
+Inputs are unchanged: a PQ-PSBT spends policy outputs only. The Python
+reference and the differential corpus below describe the two output types
+of the previous paragraph and do not model the third; where the form is not
+scheduled that is the whole rule, and the two implementations agree.
+
 Input values and output values, and their respective sums, fit u64. The
 input sum must cover the output sum. This wallet codec does not additionally
 apply the consensus `MAX_SUPPLY_SAT` bound; structural acceptance, including
