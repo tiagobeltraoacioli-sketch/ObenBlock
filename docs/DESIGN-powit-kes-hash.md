@@ -4,9 +4,10 @@ Status: implemented behind a gate that is `NEVER` on ObenBlock mainnet
 (`core::activation_kes_hash`). Nothing below changes a byte that an existing
 network validates or produces while the gate is at its default.
 
-DRAFT MARKER: a value written `@@NAME@@` in §4, §9 and §11 is a measured
-number that has not been filled in yet; while one remains, this document is
-not final and §14 says what was and was not run.
+The measured numbers of §4, §9 and §11 are those one run of
+`tests/kes_hash_cost.rs` printed (release profile, 2026-12-10; the machine
+is named in §11). What was and was not run on this branch is in §14 and in
+the package report.
 
 Code: `crates/gnb-crypto/src/core/hashsig.rs` (the standard primitive),
 `core/kes_hash.rs` (the key version), `core/activation_kes_hash.rs` (the
@@ -247,7 +248,7 @@ lattice_sig       = B1 0C 01 00 ‖ mldsa_sig[3,309] ‖ falcon_sig
 suite 0x0001 signature envelope): `mldsa_sig` is the fixed-length ML-DSA-65
 signature, `falcon_sig` the canonical compact Falcon-1024 encoding (header
 `0x3A`, 40-byte nonce, compressed coefficients; the padded form is refused).
-`lattice_len <= 4 + 3,309 + @@FALCON_MAX@@`. `sig_wots` is `len · n = 67 · 32`
+`lattice_len <= 4 + 3,309 + 1,462`. `sig_wots` is `len · n = 67 · 32`
 bytes, `AUTH` holds `d + 4` nodes bottom up. The length of `sig` must be
 exactly `2 + lattice_len + 32 + 2,144 + 32 (d + 4)`. Wire encoding of a
 `KesSignature` (unchanged):
@@ -461,17 +462,17 @@ to one signature does not depend on the Falcon signature's length:
 Measured by `crates/gnb-crypto/tests/kes_hash_cost.rs` (`sizes_fit_every_limit`),
 depth 12. A Falcon-1024 compact signature varies by a few bytes from one
 signature to the next; "longest" puts the longest one the implementation can
-return (@@FALCON_MAX@@ bytes) in every signature:
+return (1,462 bytes) in every signature:
 
 | object | version 1, measured | version 2, measured | version 1, longest | version 2, longest |
 |---|---|---|---|---|
 | leaf public key carried | 3,749 | 3,749 (the same hybrid key) | | |
-| `sig` field | @@V1_SIG@@ | @@V2_SIG@@ | @@V1_SIG_MAX@@ | @@V2_SIG_MAX@@ |
-| vote (attestation), wire | @@V1_VOTE@@ | @@V2_VOTE@@ | @@V1_VOTE_MAX@@ | @@V2_VOTE_MAX@@ |
-| exit, wire | @@V1_EXIT@@ | @@V2_EXIT@@ | @@V1_EXIT_MAX@@ | @@V2_EXIT_MAX@@ |
-| rejoin, wire | @@V1_REJOIN@@ | @@V2_REJOIN@@ | @@V1_REJOIN_MAX@@ | @@V2_REJOIN_MAX@@ |
-| PoCI evidence (two votes) | @@V1_EVIDENCE@@ | @@V2_EVIDENCE@@ | @@V1_EVIDENCE_MAX@@ | @@V2_EVIDENCE_MAX@@ |
-| certificate entry (one voter) | @@V1_CERT@@ | @@V2_CERT@@ | @@V1_CERT_MAX@@ | @@V2_CERT_MAX@@ |
+| `sig` field | 4,585 | 7,274 | 4,775 | 7,465 |
+| vote (attestation), wire | 8,842 | 11,531 | 9,032 | 11,722 |
+| exit, wire | 8,770 | 11,460 | 8,960 | 11,650 |
+| rejoin, wire | 8,771 | 11,454 | 8,960 | 11,650 |
+| PoCI evidence (two votes) | 17,712 | 23,100 | 18,096 | 23,476 |
+| certificate entry (one voter) | 8,762 | 11,451 | 8,952 | 11,642 |
 | witness share | unchanged | unchanged (no signature) | | |
 
 Every limit such an object meets, with the longest signatures:
@@ -479,12 +480,12 @@ Every limit such an object meets, with the longest signatures:
 | limit | value | largest version 2 use | must it grow? |
 |---|---|---|---|
 | `kes::MAX_LEAF_PK_LEN` | 8,192 | 3,749 | no |
-| `kes::MAX_LEAF_SIG_LEN` | 8,192 | @@V2_SIG_MAX16@@ at `d = 16` (compile-time assertion in `kes_hash`) | no |
+| `kes::MAX_LEAF_SIG_LEN` | 8,192 | 7,593 at `d = 16` (compile-time assertion in `kes_hash`) | no |
 | KES path entries (`kes::MAX_DEPTH`) | 16 | `d` | no |
-| P2P PoWit item (`network::MAX_WIRE_POWIT_ITEM`) | 40,960 | evidence, @@V2_EVIDENCE_MAX16@@ at `d = 16` | no |
+| P2P PoWit item (`network::MAX_WIRE_POWIT_ITEM`) | 40,960 | evidence, 23,988 at `d = 16` | no |
 | P2P frame (`transport::MAX_FRAME_PAYLOAD`) | 4,194,304 | a block, at most 1,000,000 | no |
 | PoWit section of a block, counts | 32 votes, 4 evidence, 4 exits, 4 rejoins | unchanged | no |
-| block size (`MAX_BLOCK_SIZE`) | 1,000,000 | a block full of version 2 items: @@V2_SECTION_MAX12@@ at `d = 12`, @@V2_SECTION_MAX16@@ at `d = 16` (version 1: @@V1_SECTION_MAX12@@ / @@V1_SECTION_MAX16@@) | no, see below |
+| block size (`MAX_BLOCK_SIZE`) | 1,000,000 | a block full of version 2 items: 562,208 at `d = 12`, 574,496 at `d = 16` (version 1: 433,088 / 439,232) | no, see below |
 | block template | the section's real bytes are subtracted from the transaction budget (`node/src/template.rs`) | no change of rule | no |
 | body commitment | covers the whole section, all three signatures of every vote included | no change of rule | no |
 | finality certificate | no byte limit; one entry per voter | grows by the hash half per voter | no |
@@ -497,13 +498,13 @@ and certified**, at any depth up to 16 and with the longest signatures.
 PoWit section is full. The count limits are unchanged, each item is larger,
 and the template takes the section's bytes off the transaction budget: with
 every one of the 44 items present and of version 2, the section takes
-@@V2_SECTION_MAX12@@ bytes (version 1: @@V1_SECTION_MAX12@@), that is
-@@SECTION_DELTA12@@ bytes fewer for transactions in that block. Such a block
+562,208 bytes (version 1: 433,088), that is
+129,120 bytes fewer for transactions in that block. Such a block
 is the worst case (32 distinct votes need 32 witnesses voting in one block,
 plus four evidence pairs, four exits and four rejoins at once); an ordinary
 block carries the votes of one slot. If the owner wants that worst case to
 leave as much transaction room as today, the constants to change behind the
-activation gate would be `MAX_BLOCK_SIZE` (+@@SECTION_DELTA16@@ bytes covers
+activation gate would be `MAX_BLOCK_SIZE` (+135,264 bytes covers
 `d = 16`) or the per-block counts. Neither is changed here: block capacity
 is fee-market policy and not this package's to decide.
 
@@ -567,17 +568,28 @@ is fee-market policy and not this package's to decide.
 The lattice half has no new primitive code: key generation, signing and
 verification are the calls a version 1 leaf and suite 0x0001 make.
 
-**Cost**, measured on @@MACHINE@@ (`tests/kes_hash_cost.rs`, @@PROFILE@@):
+**Cost**, measured on an Intel Core i9-9880H (8 cores, 16 threads, 2.3 GHz) with 16 GB, macOS 26.6.2, rustc 1.94.1, while other builds of this round were running on the same machine (`tests/kes_hash_cost.rs`, release profile):
 
 | operation | version 2 | version 1 |
 |---|---|---|
-| key generation per epoch (one hybrid key pair; version 2 adds sixteen WOTS+ key pairs) | @@KEYGEN_EPOCH_V2@@ | @@KEYGEN_EPOCH_V1@@ |
-| of which the one-time subtree | @@KEYGEN_SUBTREE@@ | |
-| key generation, whole key at depth 12 (4,096 hybrid key pairs; version 2 adds 65,536 one-time keys) | @@KEYGEN12_V2@@ | @@KEYGEN12_V1@@ |
-| sign one duty | @@SIGN_V2@@ | @@SIGN_V1@@ |
-| verify one signature | @@VERIFY_V2@@ | @@VERIFY_V1@@ |
-| of which the hash half | @@VERIFY_HASH@@ | |
-| verify a block's 32 votes | @@VERIFY32_V2@@ | @@VERIFY32_V1@@ |
+| key generation per epoch (one hybrid key pair; version 2 adds sixteen WOTS+ key pairs) | 103 ms | 87 ms |
+| the one-time subtree of one epoch (sixteen WOTS+ key pairs), timed alone | 51.2 ms | |
+| key generation, whole key at depth 12 (4,096 hybrid key pairs; version 2 adds 65,536 one-time keys) | 373 s measured, one thread (extrapolated from the per-epoch cost: 423 s; with that key: sign 122 ms, verify 1.21 ms) | 356 s (extrapolated from the per-epoch cost) |
+| sign one duty | 96.5 ms | 76.9 ms |
+| verify one signature | 1.2 ms | 429 µs |
+| the hash half of one verification, timed alone | 780 µs | |
+| verify a block's 32 votes | 38.5 ms | 13.7 ms |
+
+How to read these: the rows were timed one after another while other builds
+ran on the same machine, so they are not additive (the one-time subtree
+timed alone took longer than the difference between the two key generation
+rows) and are good to a few tens of percent. Signing derives the epoch's
+hybrid key pair from the seed each time, as version 1 does, and that is
+most of both signing rows; version 2 adds the one-time signature and up to
+fifteen WOTS+ key generations for the four lowest authentication nodes.
+Verification, the cost every node pays for every vote, goes from about 0.43
+ms to about 1.2 ms: 2.8 times, of which the hash half is about two thirds.
+Key generation is single-threaded; nothing here was tuned.
 
 ## 12. Fixed by this design, for external review
 
