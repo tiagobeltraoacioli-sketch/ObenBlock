@@ -88,10 +88,43 @@ const MAX_SIG_LEN_HARDENING2: usize = 10 * 1024;
 /// Upper bound on one encoded public key.
 const MAX_PK_LEN: usize = 8 * 1024;
 
+/// Suite 0x0004: the per-signature bound from the suite-0x0004 height, where
+/// a policy signature may be a cold signature (at most
+/// `crypto::COLD_MAX_SIGNATURE_LEN` = 31,258 bytes): generous like
+/// [`MAX_SIG_LEN`]. With signatures this long the per-signature bound no
+/// longer keeps a witness within [`MAX_POLICY_WITNESS_LEN`], so under these
+/// rules the decoders check the whole witness against it too
+/// ([`check_witness_len`]).
+const MAX_SIG_LEN_SUITE4: usize = 32 * 1024;
+
 /// The per-signature bound of `rules` ([`MAX_SIG_LEN`] below the second
-/// hardening height, [`MAX_SIG_LEN_HARDENING2`] from it).
+/// hardening height, [`MAX_SIG_LEN_HARDENING2`] from it,
+/// [`MAX_SIG_LEN_SUITE4`] from the suite-0x0004 height).
 const fn max_sig_len(rules: SuiteRules) -> usize {
-    if rules.conservative_suite() { MAX_SIG_LEN_HARDENING2 } else { MAX_SIG_LEN }
+    if rules.cold_suite() {
+        MAX_SIG_LEN_SUITE4
+    } else if rules.conservative_suite() {
+        MAX_SIG_LEN_HARDENING2
+    } else {
+        MAX_SIG_LEN
+    }
+}
+
+/// Suite 0x0004: a policy witness longer than the wire cap is malformed.
+///
+/// The transaction decoder already refuses a `script_sig` above
+/// [`MAX_POLICY_WITNESS_LEN`] (`core::MAX_SCRIPT_SIG_LEN`), so no witness
+/// from the wire is ever longer; below the suite-0x0004 height the largest
+/// valid witness is far under the cap and the decoders have no such check
+/// (their verdicts there are unchanged, byte for byte). With 31 kB
+/// signatures the cap is reachable (four cold signatures exceed it), so
+/// under rules with the cold suite the witness decoders state the bound
+/// themselves instead of relying on their caller.
+fn check_witness_len(bytes: &[u8], rules: SuiteRules) -> Result<(), PolicyError> {
+    if rules.cold_suite() && bytes.len() > MAX_POLICY_WITNESS_LEN {
+        return Err(PolicyError::TooLarge);
+    }
+    Ok(())
 }
 
 /// Largest policy witness the wire parser carries (`core::MAX_SCRIPT_SIG_LEN`):
@@ -102,9 +135,17 @@ const fn max_sig_len(rules: SuiteRules) -> usize {
 /// must carry any `script_sig` up to this size, or valid policy spends (a
 /// 2-of-3 is about 20 KB) cannot be relayed. The value (114,834 bytes) is
 /// part of the wire format and does not move with the hardening-2 signature
-/// bound: the largest VALID witness of any height, a 7-of-7 conservative
-/// branch witness (about 78 kB), fits well within it
-/// (`tests::every_valid_policy_witness_fits_the_wire_cap`).
+/// bound: the largest VALID witness of any height below the suite-0x0004
+/// height, a 7-of-7 conservative branch witness (about 78 kB), fits well
+/// within it (`tests::every_valid_policy_witness_fits_the_wire_cap`).
+///
+/// Suite 0x0004 does not move it either. A cold signature is up to 31,258
+/// bytes, so a policy witness carries AT MOST THREE of them (three cold
+/// signatures over seven cold keys are 106,927 bytes; four are over the cap
+/// with any keys). That is a rule of the format: a policy that needs four
+/// cold signatures cannot be spent, and every tool that creates a policy
+/// refuses one ([`SpendPolicy::check_witness_fits`];
+/// `tests::cold_policy_witnesses_meet_the_wire_cap`).
 pub const MAX_POLICY_WITNESS_LEN: usize = 1 + 4
     + (3 + MAX_POLICY_KEYS * (4 + MAX_PK_LEN) + 8)
     + 1 + MAX_POLICY_KEYS * (1 + 4 + MAX_SIG_LEN)
@@ -176,9 +217,12 @@ impl SpendPolicy {
 
     /// [`Self::new`] for a policy whose spends are valid under `rules` (P5-S:
     /// with [`SuiteRules::HARDENING2`] the keys may also be conservative
-    /// suite-0x0003 keys). Tooling passes the rules of the height its
-    /// producer targets (`crypto::KeySuite::check_allowed_at`), so no tool
-    /// creates an output whose keys cannot sign yet.
+    /// suite-0x0003 keys; with [`SuiteRules::COLD`] also cold suite-0x0004
+    /// keys). Tooling passes the rules of the height its producer targets
+    /// (`crypto::KeySuite::check_allowed_at_gates`), so no tool creates an
+    /// output whose keys cannot sign yet. It also refuses a policy some
+    /// quorum of which could never fit its signatures in a witness
+    /// ([`Self::check_witness_fits`]; only policies with cold keys can).
     pub fn new_under(
         threshold: u8,
         pubkeys: Vec<Vec<u8>>,
@@ -189,12 +233,52 @@ impl SpendPolicy {
         let p = Self { threshold, pubkeys, after, older };
         p.check_under(rules)?;
         p.check_key_identities()?;
+        p.check_witness_fits()?;
         Ok(p)
     }
 
     /// Whether any key is a conservative suite-0x0003 key (P5-S).
     pub fn has_conservative_key(&self) -> bool {
         self.pubkeys.iter().any(|k| crate::crypto::is_conservative_public_key(k))
+    }
+
+    /// Whether any key is a cold suite-0x0004 key.
+    pub fn has_cold_key(&self) -> bool {
+        self.pubkeys.iter().any(|k| crate::crypto::is_cold_public_key(k))
+    }
+
+    /// The longest witness a spend of this policy can need, in bytes: the
+    /// policy, `threshold` signatures of the keys with the longest signatures
+    /// (each at its suite's maximum,
+    /// `crypto::max_signature_len_for_public_key_len`), and the extra fields
+    /// of a branch witness with a two-level path (the policy may be a branch
+    /// of a tree). An upper bound of every witness
+    /// [`PolicyWitness::encode`] / [`BranchWitness::encode`] can produce for
+    /// it with canonical signatures.
+    pub fn max_witness_len(&self) -> usize {
+        let policy = 3 + self.pubkeys.iter().map(|k| 4 + k.len()).sum::<usize>() + 8;
+        let mut sigs: Vec<usize> = self.pubkeys.iter()
+            .map(|k| crate::crypto::max_signature_len_for_public_key_len(k.len()))
+            .collect();
+        sigs.sort_unstable_by(|a, b| b.cmp(a));
+        let signatures: usize = sigs.iter().take(self.threshold as usize).map(|s| 1 + 4 + s).sum();
+        1 + 4 + policy + 1 + signatures + 2 + 2 * 32
+    }
+
+    /// Suite 0x0004: [`PolicyError::TooLarge`] when some `threshold` of this
+    /// policy's keys could not spend it because their witness would exceed
+    /// the wire cap ([`MAX_POLICY_WITNESS_LEN`]; a cold signature is up to
+    /// 31,258 bytes, so four of them never fit). For producers
+    /// ([`Self::new_under`], spend tooling): consensus has no such rule, it
+    /// simply never sees the oversized witness, and coins sent to such a
+    /// policy would be spendable only by its smaller quorums or not at all.
+    /// Never an error for a policy without cold keys
+    /// (`tests::the_witness_size_check_never_refuses_a_policy_without_cold_keys`).
+    pub fn check_witness_fits(&self) -> Result<(), PolicyError> {
+        if self.max_witness_len() > MAX_POLICY_WITNESS_LEN {
+            return Err(PolicyError::TooLarge);
+        }
+        Ok(())
     }
 
     /// PF-4: [`PolicyError::DuplicateKey`] when two keys have the same
@@ -222,7 +306,8 @@ impl SpendPolicy {
 
     /// The consensus checks of a policy under `rules`: threshold range, key
     /// count, policy keys (hybrid; from the second hardening height also
-    /// conservative, `crypto::is_policy_key_under`), byte-wise distinct keys.
+    /// conservative, from the suite-0x0004 height also cold,
+    /// `crypto::is_policy_key_under`), byte-wise distinct keys.
     /// (The identity rule, [`Self::check_key_identities`], is height-gated
     /// and not part of it.) Under [`SuiteRules::LEGACY`] exactly the check of
     /// every earlier release (a non-hybrid key is `NotHybridKey`).
@@ -347,12 +432,16 @@ impl PolicyWitness {
     /// [`Self::decode`] under `rules`: the policy's keys are checked with
     /// [`SpendPolicy::decode_under`] and each signature may be up to the
     /// rules' bound (8 KiB, from the second hardening height 10 KiB for the
-    /// conservative suite's 9,322-byte signatures).
+    /// conservative suite's 9,322-byte signatures, from the suite-0x0004
+    /// height 32 KiB for the cold suite's 31,258-byte signatures, and then
+    /// the witness as a whole at most [`MAX_POLICY_WITNESS_LEN`],
+    /// [`check_witness_len`]).
     pub fn decode_under(bytes: &[u8], rules: SuiteRules) -> Result<Self, PolicyError> {
         let mut r = Reader(bytes);
         if r.u8()? != POLICY_TAG {
             return Err(PolicyError::BadTag);
         }
+        check_witness_len(bytes, rules)?;
         let policy = SpendPolicy::decode_under(r.bytes(MAX_POLICY_KEYS * (MAX_PK_LEN + 4) + 16)?, rules)?;
         let count = r.u8()? as usize;
         if count != policy.threshold as usize {
@@ -570,6 +659,7 @@ impl BranchWitness {
         if r.u8()? != BRANCH_WITNESS_TAG {
             return Err(PolicyError::BadTag);
         }
+        check_witness_len(bytes, rules)?;
         let n_branches = r.u8()?;
         if !(2..=MAX_POLICY_BRANCHES).contains(&(n_branches as usize)) {
             return Err(PolicyError::BadBranchCount);
@@ -923,5 +1013,226 @@ mod tests {
             SpendPolicy::new_under(1, vec![c[4..].to_vec()], 0, 0, SuiteRules::HARDENING2),
             Err(PolicyError::NotHybridKey(0))
         );
+    }
+
+    // ── Suite 0x0004: cold keys ─────────────────────────────────────────────
+
+    fn cold_key(seed: u8) -> Vec<u8> {
+        crate::crypto::generate_cold_keypair_from_seed_secret(&[seed; 32]).unwrap().0
+    }
+
+    /// A key-shaped byte string of `len` bytes that differs per `tag`: the
+    /// size rules below read lengths only.
+    fn shaped_key(len: usize, tag: u8) -> Vec<u8> {
+        let mut k = vec![tag; len];
+        k[0] = 0xEE;
+        k
+    }
+
+    /// Below the suite-0x0004 height (`SuiteRules::LEGACY` and
+    /// `SuiteRules::HARDENING2`, also `decode`) a cold key is not a policy
+    /// key (`NotHybridKey`, the verdict of an unknown suite) and a signature
+    /// over the earlier bound is `TooLarge`; from it both decode. Tooling
+    /// (`new` / `new_under`) follows the same rules.
+    #[test]
+    fn cold_keys_and_signatures_decode_from_the_suite4_height_only() {
+        let (c, h) = (cold_key(0x81), keys(1).remove(0));
+        assert_eq!(c.len(), crate::crypto::COLD_PUBLIC_KEY_LEN);
+        let p = SpendPolicy { threshold: 1, pubkeys: vec![h.clone(), c.clone()], after: 0, older: 0 };
+        for closed in [SuiteRules::LEGACY, SuiteRules::HARDENING2] {
+            assert_eq!(SpendPolicy::decode_under(&p.encode(), closed), Err(PolicyError::NotHybridKey(1)));
+            assert_eq!(SpendPolicy::new_under(1, p.pubkeys.clone(), 0, 0, closed), Err(PolicyError::NotHybridKey(1)));
+        }
+        assert_eq!(SpendPolicy::decode(&p.encode()), Err(PolicyError::NotHybridKey(1)));
+        assert_eq!(SpendPolicy::new(1, p.pubkeys.clone(), 0, 0), Err(PolicyError::NotHybridKey(1)));
+        assert_eq!(SpendPolicy::decode_under(&p.encode(), SuiteRules::COLD), Ok(p.clone()));
+        assert_eq!(SpendPolicy::new_under(1, p.pubkeys.clone(), 0, 0, SuiteRules::COLD), Ok(p.clone()));
+        assert!(p.has_cold_key() && !p.has_conservative_key());
+        // A 31,258-byte signature: refused below, decodes from the suite's
+        // height (whether it verifies is the signature rule's business).
+        let w = PolicyWitness { policy: p.clone(), signatures: vec![(1, vec![0x5A; 31_258])] }.encode();
+        assert_eq!(PolicyWitness::decode_under(&w, SuiteRules::LEGACY), Err(PolicyError::NotHybridKey(1)));
+        assert_eq!(PolicyWitness::decode_under(&w, SuiteRules::HARDENING2), Err(PolicyError::NotHybridKey(1)));
+        assert!(AnyPolicyWitness::decode_under(&w, SuiteRules::COLD).is_ok());
+        let hp = SpendPolicy::new(1, vec![h.clone()], 0, 0).unwrap();
+        let big = PolicyWitness { policy: hp.clone(), signatures: vec![(0, vec![0x5A; 31_258])] }.encode();
+        assert_eq!(PolicyWitness::decode(&big), Err(PolicyError::TooLarge));
+        assert_eq!(PolicyWitness::decode_under(&big, SuiteRules::HARDENING2), Err(PolicyError::TooLarge));
+        assert!(PolicyWitness::decode_under(&big, SuiteRules::COLD).is_ok());
+        let huge = PolicyWitness { policy: hp, signatures: vec![(0, vec![0x5A; 32 * 1024 + 1])] }.encode();
+        assert_eq!(PolicyWitness::decode_under(&huge, SuiteRules::COLD), Err(PolicyError::TooLarge));
+        // Trees: a branch with a cold key decodes from the suite's height.
+        let t = PolicyTree::new(vec![p.clone(), SpendPolicy::new(1, vec![h.clone()], 0, 0).unwrap()]).unwrap();
+        assert_eq!(PolicyTree::decode(&t.encode()), Err(PolicyError::NotHybridKey(1)));
+        assert_eq!(PolicyTree::decode_under(&t.encode(), SuiteRules::HARDENING2), Err(PolicyError::NotHybridKey(1)));
+        assert_eq!(PolicyTree::decode_under(&t.encode(), SuiteRules::COLD), Ok(t.clone()));
+        let bw = BranchWitness { n_branches: 2, index: 0, path: t.path(0), branch: p, signatures: vec![(0, vec![1])] };
+        assert_eq!(BranchWitness::decode(&bw.encode()), Err(PolicyError::NotHybridKey(1)));
+        assert_eq!(BranchWitness::decode_under(&bw.encode(), SuiteRules::HARDENING2), Err(PolicyError::NotHybridKey(1)));
+        assert_eq!(BranchWitness::decode_under(&bw.encode(), SuiteRules::COLD), Ok(bw.clone()));
+        assert_eq!(bw.script_pubkey(), t.script_pubkey());
+    }
+
+    /// The suite-0x0004 rules only widen what decodes: every policy and
+    /// witness of the earlier rules decodes to the same value under them,
+    /// and every earlier refusal other than "not a policy key" / "signature
+    /// too long" is the same refusal.
+    #[test]
+    fn the_suite4_rules_only_widen_policy_decoding() {
+        let h = keys(2);
+        let c = conservative_key(0x82);
+        let p = SpendPolicy::new_under(2, vec![h[0].clone(), c.clone(), h[1].clone()], 7, 9, SuiteRules::HARDENING2).unwrap();
+        let w = PolicyWitness { policy: p.clone(), signatures: vec![(0, vec![1; 4_000]), (1, vec![2; 9_322])] };
+        assert_eq!(SpendPolicy::decode_under(&p.encode(), SuiteRules::COLD), Ok(p.clone()));
+        assert_eq!(PolicyWitness::decode_under(&w.encode(), SuiteRules::COLD), Ok(w.clone()));
+        assert_eq!(PolicyWitness::decode_under(&w.encode(), SuiteRules::HARDENING2), Ok(w.clone()));
+        let mut bad = w.encode();
+        bad.push(0);
+        let mut swapped = w.clone();
+        swapped.signatures.swap(0, 1);
+        let mut short = w.encode();
+        short.pop();
+        let mut count = w.clone();
+        count.signatures.pop();
+        for (bytes, want) in [
+            (bad, PolicyError::TrailingBytes),
+            (swapped.encode(), PolicyError::KeyIndexOrder),
+            (short, PolicyError::Truncated),
+            (count.encode(), PolicyError::WrongSignatureCount { got: 1, want: 2 }),
+            (vec![0x07], PolicyError::BadTag),
+        ] {
+            for rules in [SuiteRules::HARDENING2, SuiteRules::COLD] {
+                assert_eq!(AnyPolicyWitness::decode_under(&bytes, rules), Err(want.clone()), "{rules:?}");
+            }
+        }
+    }
+
+    /// The wire cap does not move for suite 0x0004, and it binds: a witness
+    /// carries at most three cold signatures. Tooling refuses a policy some
+    /// quorum of which could not fit; the decoders refuse an oversized
+    /// witness themselves under the suite-0x0004 rules.
+    #[test]
+    fn cold_policy_witnesses_meet_the_wire_cap() {
+        use crate::crypto::{COLD_MAX_SIGNATURE_LEN, COLD_PUBLIC_KEY_LEN, HYBRID_PUBLIC_KEY_LEN};
+        assert_eq!(MAX_POLICY_WITNESS_LEN, 114_834, "the wire cap is part of the wire format");
+        assert!(COLD_MAX_SIGNATURE_LEN <= MAX_SIG_LEN_SUITE4);
+        assert_eq!(max_sig_len(SuiteRules::LEGACY), 8 * 1024);
+        assert_eq!(max_sig_len(SuiteRules::HARDENING2), 10 * 1024);
+        assert_eq!(max_sig_len(SuiteRules::COLD), 32 * 1024);
+        let shaped = |m: u8, cold: usize, hybrid: usize| SpendPolicy {
+            threshold: m,
+            pubkeys: (0..cold).map(|i| shaped_key(COLD_PUBLIC_KEY_LEN, i as u8))
+                .chain((0..hybrid).map(|i| shaped_key(HYBRID_PUBLIC_KEY_LEN, 0x40 + i as u8)))
+                .collect(),
+            after: 0,
+            older: 0,
+        };
+        // Three cold signatures fit, over any number of cold keys.
+        assert_eq!(shaped(3, 7, 0).max_witness_len(), 106_927);
+        assert_eq!(shaped(3, 7, 0).check_witness_fits(), Ok(()));
+        assert_eq!(shaped(3, 3, 0).check_witness_fits(), Ok(()));
+        assert_eq!(shaped(1, 1, 0).max_witness_len(), 5 + (3 + 4 + 1_861 + 8) + 1 + (5 + 31_258) + 66);
+        // Four never do, whatever else the policy lists.
+        assert_eq!(shaped(4, 4, 0).check_witness_fits(), Err(PolicyError::TooLarge));
+        assert!(shaped(4, 4, 0).max_witness_len() > MAX_POLICY_WITNESS_LEN);
+        assert!(4 * (5 + COLD_MAX_SIGNATURE_LEN) > MAX_POLICY_WITNESS_LEN, "four cold signatures alone exceed the cap");
+        assert_eq!(shaped(7, 7, 0).check_witness_fits(), Err(PolicyError::TooLarge));
+        // The WORST quorum decides: 4-of-(3 cold + 4 hybrid) could be signed
+        // by the four hybrid keys, but three cold signers and one hybrid
+        // could not, so tooling refuses the policy. 3-of-(3 cold + 4 hybrid)
+        // and 4-of-(2 cold + 5 hybrid) are fine.
+        assert_eq!(shaped(4, 3, 4).max_witness_len(), 119_259);
+        assert_eq!(shaped(4, 3, 4).check_witness_fits(), Err(PolicyError::TooLarge));
+        assert_eq!(shaped(3, 3, 4).check_witness_fits(), Ok(()));
+        assert_eq!(shaped(4, 2, 5).check_witness_fits(), Ok(()));
+        assert_eq!(shaped(7, 2, 5).check_witness_fits(), Ok(()));
+        // `new_under` applies it to real keys.
+        let cold: Vec<Vec<u8>> = (0..4u8).map(|i| cold_key(0x90 + i)).collect();
+        assert_eq!(SpendPolicy::new_under(4, cold.clone(), 0, 0, SuiteRules::COLD), Err(PolicyError::TooLarge));
+        let three = SpendPolicy::new_under(3, cold.clone(), 0, 0, SuiteRules::COLD).unwrap();
+        // Consensus decoding has no such rule (it never sees the witness).
+        let four = SpendPolicy { threshold: 4, pubkeys: cold, after: 0, older: 0 };
+        assert_eq!(SpendPolicy::decode_under(&four.encode(), SuiteRules::COLD), Ok(four.clone()));
+        // A real maximal 3-of-4 cold witness is within the cap and decodes.
+        let fits = PolicyWitness {
+            policy: three.clone(),
+            signatures: (0..3u8).map(|i| (i, vec![0x5A; COLD_MAX_SIGNATURE_LEN])).collect(),
+        }.encode();
+        assert!(fits.len() <= MAX_POLICY_WITNESS_LEN && fits.len() <= three.max_witness_len());
+        assert!(PolicyWitness::decode_under(&fits, SuiteRules::COLD).is_ok());
+        // The four-signature witness is over the cap: the decoder says so
+        // itself (single and branch form), before reading any signature.
+        let over = PolicyWitness {
+            policy: four.clone(),
+            signatures: (0..4u8).map(|i| (i, vec![0x5A; COLD_MAX_SIGNATURE_LEN])).collect(),
+        }.encode();
+        assert!(over.len() > MAX_POLICY_WITNESS_LEN);
+        assert_eq!(PolicyWitness::decode_under(&over, SuiteRules::COLD), Err(PolicyError::TooLarge));
+        assert_eq!(AnyPolicyWitness::decode_under(&over, SuiteRules::COLD), Err(PolicyError::TooLarge));
+        let t = PolicyTree::new(vec![four.clone(), three]).unwrap();
+        let over_branch = BranchWitness {
+            n_branches: 2, index: 0, path: t.path(0), branch: four,
+            signatures: (0..4u8).map(|i| (i, vec![0x5A; COLD_MAX_SIGNATURE_LEN])).collect(),
+        }.encode();
+        assert_eq!(BranchWitness::decode_under(&over_branch, SuiteRules::COLD), Err(PolicyError::TooLarge));
+        // Hybrid keys with oversized (never valid) signatures are covered by
+        // the same bound: seven 20 kB signatures pass the per-signature
+        // limit of these rules and fail the witness limit.
+        let hp = SpendPolicy { threshold: 7, pubkeys: keys(7), after: 0, older: 0 };
+        let padded = PolicyWitness {
+            policy: hp,
+            signatures: (0..7u8).map(|i| (i, vec![0x5A; 20_000])).collect(),
+        }.encode();
+        assert!(padded.len() > MAX_POLICY_WITNESS_LEN);
+        assert_eq!(PolicyWitness::decode_under(&padded, SuiteRules::COLD), Err(PolicyError::TooLarge));
+    }
+
+    /// `check_witness_fits` (part of `new_under` at every height) never
+    /// refuses a policy without cold keys: every key multiset of hybrid
+    /// (enveloped or raw) and conservative keys, every threshold.
+    #[test]
+    fn the_witness_size_check_never_refuses_a_policy_without_cold_keys() {
+        use crate::crypto::{CONSERVATIVE_PUBLIC_KEY_LEN, HYBRID_PUBLIC_KEY_LEN};
+        let lens = [HYBRID_PUBLIC_KEY_LEN, HYBRID_PUBLIC_KEY_LEN - 4, CONSERVATIVE_PUBLIC_KEY_LEN];
+        let mut checked = 0;
+        for n in 1..=MAX_POLICY_KEYS {
+            for combo in 0..lens.len().pow(n as u32) {
+                let pubkeys: Vec<Vec<u8>> = (0..n)
+                    .map(|i| shaped_key(lens[(combo / lens.len().pow(i as u32)) % lens.len()], i as u8))
+                    .collect();
+                for m in 1..=n {
+                    let p = SpendPolicy { threshold: m as u8, pubkeys: pubkeys.clone(), after: 0, older: 0 };
+                    assert_eq!(p.check_witness_fits(), Ok(()), "{m}-of-{n} combo {combo}");
+                    assert!(p.max_witness_len() <= 78_203, "{}", p.max_witness_len());
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 21_324, "every key multiset and threshold was checked");
+        // And the bound is a true upper bound of an encoded witness.
+        let p = SpendPolicy::new(2, keys(3), 0, 0).unwrap();
+        let w = PolicyWitness {
+            policy: p.clone(),
+            signatures: vec![(0, vec![0; crate::crypto::max_signature_len()]), (2, vec![0; crate::crypto::max_signature_len()])],
+        };
+        assert_eq!(w.encode().len() + 66, p.max_witness_len());
+    }
+
+    /// PF-4 covers the cold keys: a cold key is its own identity (one
+    /// encoding), distinct from every hybrid and conservative identity, and
+    /// listing it twice is a duplicate (byte-wise already).
+    #[test]
+    fn key_identity_of_cold_keys() {
+        let c = cold_key(0x83);
+        assert!(matches!(key_identity(&c), Cow::Borrowed(k) if k == c.as_slice()));
+        let h = keys(1).remove(0);
+        let s = conservative_key(0x83);
+        assert_ne!(key_identity(&c), key_identity(&h));
+        assert_ne!(key_identity(&c), key_identity(&h[4..]));
+        assert_ne!(key_identity(&c), key_identity(&s));
+        assert_eq!(SpendPolicy::new_under(1, vec![c.clone(), c.clone()], 0, 0, SuiteRules::COLD),
+                   Err(PolicyError::DuplicateKey));
+        let p = SpendPolicy::new_under(1, vec![c.clone(), s, h], 0, 0, SuiteRules::COLD).unwrap();
+        assert_eq!(p.check_key_identities(), Ok(()));
     }
 }

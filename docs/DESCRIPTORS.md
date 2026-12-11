@@ -36,7 +36,11 @@ representation. The format predicate accepts either exactly 3,745 raw bytes
 or exactly 3,749 bytes beginning with `b1 0c 01 00` followed by that raw body.
 Exact raw length takes priority even if its leading bytes look like an envelope.
 This is the existing shape predicate, not proof that a supplied byte string is
-a usable public key or that someone possesses its private key.
+a usable public key or that someone possesses its private key. Keys of the
+conservative suite 0x0003 and of the cold suite 0x0004 are not descriptor
+keys: every descriptor form and the public pool refuse them with
+`unsupported public key representation`
+(`crates/gnb-crypto/tests/suite4_tooling.rs`).
 
 Every byte is preserved when hashing. A raw public key and its envelope are
 different serialized keys and can produce different scripts. They are one

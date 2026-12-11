@@ -6,7 +6,7 @@
 
 use gnb_crypto::core::genesis::{self, chain_genesis, OBB_REGTEST_GENESIS_HASH, OBB_REGTEST_GENESIS_TIMESTAMP};
 use gnb_crypto::core::pow_scheme::{self, PowScheme, Sha256dParams, OBB_REGTEST_POW_LIMIT_BITS, SLOW_START_BLOCKS};
-use gnb_crypto::core::{self, activation, block_rules, tokenomics, ChainId};
+use gnb_crypto::core::{self, activation, activation_suite4, block_rules, tokenomics, ChainId};
 use gnb_crypto::crypto::SuiteRules;
 
 #[test]
@@ -65,9 +65,26 @@ fn obenblock_regtest_runs_every_rule_from_genesis() {
     assert_eq!(core::sighash::tx_version_for_height(1, act), core::sighash::TX_VERSION_V3);
     assert!(core::sighash::check_tx_version(1, 1, act).is_err());
     assert_eq!(core::sighash::check_tx_version(3, 1, act), Ok(core::sighash::SighashVersion::V3));
+    // Restated for suite 0x0004: regtest opens its gate at height 0 too
+    // (`core::activation_suite4`), so the rules of block 1 are now `COLD`,
+    // which is `HARDENING2` plus the cold suite. What this test asserted
+    // before, `HARDENING2` at block 1, still holds for the same heights
+    // with the suite-4 gate closed (the mainnet default), asserted below.
     let suites = core::sighash::suite_rules_for_height(1);
-    assert_eq!(suites, SuiteRules::HARDENING2);
+    assert_eq!(activation_suite4::suite4_activation_height(), 0);
+    assert_eq!(suites, SuiteRules::COLD);
     assert!(suites.conservative_suite());
+    assert!(suites.cold_suite());
+    let h2 = activation::hardening2_activation_height();
+    assert_eq!(core::sighash::suite_rules_at(1, act, h2), SuiteRules::HARDENING2);
+    assert_eq!(core::sighash::suite_rules_at_gates(1, act, h2, activation::NEVER), SuiteRules::HARDENING2);
+    assert_eq!(core::sighash::suite_rules_at_gates(1, act, h2, 2), SuiteRules::HARDENING2);
+    assert_eq!(core::sighash::suite_rules_at_gates(2, act, h2, 2), SuiteRules::COLD);
+    assert_eq!(core::sighash::widest_scheduled_suite_rules(), SuiteRules::COLD);
+    // ObenBlock mainnet and both GnB networks: not scheduled.
+    for chain in [ChainId::ObenBlockMainnet, ChainId::Mainnet, ChainId::Testnet] {
+        assert_eq!(activation_suite4::suite4_activation_height_for_chain(chain), activation::NEVER);
+    }
     // Every block's witnesses are committed (the coinbase commitment); the
     // GnB-only `|wc:` suffix never applies.
     assert_eq!(genesis::witness_commitment_height(), 0);

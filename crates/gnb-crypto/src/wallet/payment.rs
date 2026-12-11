@@ -49,7 +49,8 @@
 //!   `script_sig`. Wallets sign with the hybrid suite 0x0001
 //!   ([`crate::crypto::is_hybrid_public_key`]) and never produce 0x0002;
 //!   P5-S: a conservative suite-0x0003 key signs only for a block at/after
-//!   the second hardening height of its chain ([`check_signing_suite`]).
+//!   the second hardening height of its chain ([`check_signing_suite`]), a
+//!   cold suite-0x0004 key only at/after the suite-0x0004 height too.
 
 use super::Utxo;
 use crate::core::key_hash256::{self, OutputRules};
@@ -342,7 +343,8 @@ fn varint_len(n: usize) -> usize {
 
 /// Upper bound on the signed wire size: every signature at its maximum
 /// encoded length for the key's suite (P5-S: 9,322 bytes for a conservative
-/// suite-0x0003 key, `crypto::max_signature_len_for_public_key_len`).
+/// suite-0x0003 key, 31,258 bytes for a cold suite-0x0004 key,
+/// `crypto::max_signature_len_for_public_key_len`).
 pub fn signed_size_upper_bound(n_inputs: usize, output_spk_lens: &[usize], public_key_len: usize) -> usize {
     let script_sig = 8 + crate::crypto::max_signature_len_for_public_key_len(public_key_len) + public_key_len;
     let per_input = 32 + 4 + varint_len(script_sig) + script_sig + 4;
@@ -487,20 +489,26 @@ pub fn plan_payment_inputs(
 /// always (CRY-2: never the single-algorithm suite 0x0002); P5-S: a
 /// conservative suite-0x0003 key only at/after the chain's second hardening
 /// height (`crypto::KeySuite::check_allowed_at`), where consensus accepts its
-/// signature.
+/// signature; a cold suite-0x0004 key only at/after the chain's
+/// suite-0x0004 height as well (`crypto::KeySuite::check_allowed_on`).
 pub fn check_signing_suite(public_key: &[u8], chain_id: ChainId, opts: &PaymentOptions<'_>) -> Result<(), String> {
     use crate::crypto::KeySuite;
+    let next_height = || {
+        opts.next_block_height.ok_or_else(|| {
+            "the height of the next block is unknown; ask the node (getdaginfo: next_block_height) \
+             before signing".to_string()
+        })
+    };
     match KeySuite::of_public_key(public_key) {
         Some(KeySuite::Hybrid) => Ok(()),
         Some(KeySuite::Conservative) => {
-            let next = opts.next_block_height.ok_or_else(|| {
-                "the height of the next block is unknown; ask the node (getdaginfo: next_block_height) \
-                 before signing".to_string()
-            })?;
+            let next = next_height()?;
             KeySuite::Conservative.check_allowed_at(next, activation::hardening2_activation_height_for_signer(chain_id))
         }
-        None => Err("wallets sign only with the hybrid ML-DSA-65 + Falcon-1024 suite (0x0001) or, from the \
-                     second hardening height, the conservative suite (0x0003); this key is neither".into()),
+        Some(KeySuite::Cold) => KeySuite::Cold.check_allowed_on(next_height()?, chain_id),
+        None => Err("wallets sign only with the hybrid ML-DSA-65 + Falcon-1024 suite (0x0001), from the \
+                     second hardening height the conservative suite (0x0003), or from the suite-0x0004 \
+                     height the cold suite (0x0004); this key is none of them".into()),
     }
 }
 
@@ -638,6 +646,19 @@ pub fn build_payment(
     let bound = signed_size_upper_bound(tx.inputs.len(), &spk_lens, public_key.len());
     opts.fee_policy.check(plan.fee, bound, paid_to_others)?;
 
+    // Suite 0x0004: a cold signature takes seconds (and may come from an
+    // offline device), and at most twelve cold inputs fit a standard
+    // transaction. Refuse a plan that cannot fit BEFORE asking for its
+    // signatures. Only for cold keys: for every other suite the check stays
+    // where it was, on the signed size below.
+    if crate::crypto::is_cold_public_key(public_key) && bound > opts.max_tx_bytes {
+        return Err(format!(
+            "this payment needs {} inputs (up to {bound} bytes with cold suite-0x0004 signatures), above \
+             the {} kB limit; send a smaller amount and repeat",
+            tx.inputs.len(), opts.max_tx_bytes / 1024
+        ));
+    }
+
     let spent: Vec<TxOutput> = plan.inputs.iter().map(|&i| utxos[i].output.clone()).collect();
     sign_inputs(&mut tx, &spent, public_key, chain_id, sign)?;
 
@@ -695,7 +716,8 @@ pub fn sign_inputs(
         SighashVersion::V3 => {
             // P5-S: every suite a wallet signs with (the callers decided the
             // key's suite is valid at the target height: `check_signing_suite`).
-            let suite = crate::crypto::public_key_suite_under(public_key, crate::crypto::SuiteRules::HARDENING2)
+            // `WIDEST` adds suite 0x0004 and changes nothing for another key.
+            let suite = crate::crypto::public_key_suite_under(public_key, crate::crypto::SuiteRules::WIDEST)
                 .ok_or("public key has no recognised signature suite")?;
             let pre = SighashV3Precomputed::new(tx, spent).map_err(|e| e.to_string())?;
             (0..tx.inputs.len())
@@ -707,7 +729,7 @@ pub fn sign_inputs(
         input.script_sig = Transaction::build_script_sig(&sig, public_key);
         if version == SighashVersion::V3 {
             // The consensus witness rule of version 3 (format only).
-            sighash::canonical_witness_under(&input.script_sig, crate::crypto::SuiteRules::HARDENING2)?;
+            sighash::canonical_witness_under(&input.script_sig, crate::crypto::SuiteRules::WIDEST)?;
         }
     }
     Ok(())
@@ -1032,6 +1054,92 @@ mod tests {
             &PaymentOptions { next_block_height: Some(10_000_000), ..Default::default() },
             &|_, _| Err("must not be asked to sign".into())).unwrap_err();
         assert!(err.contains("not scheduled"), "{err}");
+    }
+
+    /// Suite 0x0004: a cold key pays from the later of the second hardening
+    /// height and the suite-0x0004 height of its chain: the payment passes
+    /// the consensus verifier there and fails one block below. Below it the
+    /// wallet refuses before signing, and the fee is sized for the
+    /// 31,258-byte signature.
+    #[test]
+    fn cold_keys_pay_from_the_suite4_height() {
+        use crate::core::activation_suite4;
+        use crate::crypto::KeySuite;
+        let _act = activation::scoped_override(0);
+        let _act2 = activation::scoped_override_v2(10);
+        let _act4 = activation_suite4::scoped_override(20);
+        let kp = crate::wallet::generate_keypair_for_suite(true, KeySuite::Cold).unwrap();
+        let utxos = [utxo(&kp, 1, 2 * SAT)];
+        let signatures = std::cell::Cell::new(0u32);
+        let pay = |next: u64| build_payment(&utxos, &[5u8; 20], SAT, &kp.address_bytes(), &kp.public_key,
+            ChainId::Testnet, &PaymentOptions { next_block_height: Some(next), ..Default::default() },
+            &|h, v| { signatures.set(signatures.get() + 1); kp.sign_tx_digest(h, v) });
+        // Refused before signing: below both heights, and between them.
+        let err = pay(9).unwrap_err();
+        assert!(err.contains("block at height 9") && err.contains("height 20") && err.contains("0x0004"), "{err}");
+        let err = pay(19).unwrap_err();
+        assert!(err.contains("block at height 19") && err.contains("height 20"), "{err}");
+        assert_eq!(signatures.get(), 0, "no signature below the height");
+        // The height of the next block must be known.
+        let err = build_payment(&utxos, &[5u8; 20], SAT, &kp.address_bytes(), &kp.public_key, ChainId::Testnet,
+            &PaymentOptions::default(), &|_, _| Err("must not be asked to sign".into())).unwrap_err();
+        assert!(err.contains("height of the next block is unknown"), "{err}");
+        let paid = pay(20).unwrap();
+        assert_eq!(signatures.get(), 1);
+        assert_eq!(paid.tx.version, 3);
+        let spent = [utxos[0].output.clone()];
+        assert_eq!(sighash::verify_tx_scripts_at_gates(&paid.tx, &spent, ChainId::Testnet, 20, 0, 10, 20),
+                   Ok(SighashVersion::V3));
+        assert!(sighash::verify_tx_scripts_at_gates(&paid.tx, &spent, ChainId::Testnet, 19, 0, 10, 20).is_err(),
+            "one block below the suite-0x0004 height the same transaction is invalid");
+        assert!(sighash::verify_tx_scripts_at(&paid.tx, &spent, ChainId::Testnet, 20, 0, 10).is_err(),
+            "and at every height where the suite is not scheduled");
+        // A suite-0x0004 height BELOW the second hardening height does not open the suite early.
+        assert!(sighash::verify_tx_scripts_at_gates(&paid.tx, &spent, ChainId::Testnet, 9, 0, 10, 5).is_err());
+        assert_eq!(sighash::verify_tx_scripts_at_gates(&paid.tx, &spent, ChainId::Testnet, 10, 0, 10, 5),
+                   Ok(SighashVersion::V3));
+        let spks: Vec<usize> = paid.tx.outputs.iter().map(|o| o.script_pubkey.len()).collect();
+        let bound = signed_size_upper_bound(1, &spks, kp.public_key.len());
+        assert!(bound >= crate::crypto::COLD_MAX_SIGNATURE_LEN + kp.public_key.len());
+        assert!(paid.size <= bound);
+        assert!(paid.size > 33_000, "a cold input is about 33 kB: {}", paid.size);
+        assert!(paid.fee >= tokenomics::min_tx_fee_sat(paid.size));
+    }
+
+    /// Suite 0x0004: where the suite is not scheduled (every mainnet today)
+    /// a cold key never signs.
+    #[test]
+    fn cold_keys_never_pay_where_suite4_is_not_scheduled() {
+        let kp = crate::wallet::generate_keypair_for_suite(false, crate::crypto::KeySuite::Cold).unwrap();
+        let utxos = [utxo(&kp, 1, 2 * SAT)];
+        for chain in [ChainId::Mainnet, ChainId::Testnet, ChainId::ObenBlockMainnet] {
+            let err = build_payment(&utxos, &[5u8; 20], SAT, &kp.address_bytes(), &kp.public_key, chain,
+                &PaymentOptions { next_block_height: Some(10_000_000), ..Default::default() },
+                &|_, _| Err("must not be asked to sign".into())).unwrap_err();
+            assert!(err.contains("not scheduled"), "{chain:?}: {err}");
+        }
+    }
+
+    /// Suite 0x0004: twelve cold inputs fit a standard transaction and
+    /// thirteen never do; a plan of thirteen is refused before the first
+    /// (multi-second) signature is requested.
+    #[test]
+    fn a_cold_payment_that_cannot_fit_is_refused_before_signing() {
+        use crate::core::activation_suite4;
+        let _act = activation::scoped_override(0);
+        let _act2 = activation::scoped_override_v2(0);
+        let _act4 = activation_suite4::scoped_override(0);
+        let pk_len = crate::crypto::COLD_PUBLIC_KEY_LEN;
+        assert!(signed_size_upper_bound(12, &[20, 20], pk_len) <= MAX_STANDARD_TX_BYTES);
+        assert!(signed_size_upper_bound(13, &[20, 20], pk_len) > MAX_STANDARD_TX_BYTES);
+        // Even with every Falcon half 300 bytes under its maximum.
+        assert!(signed_size_upper_bound(13, &[20, 20], pk_len) - 13 * 300 > MAX_STANDARD_TX_BYTES);
+        let kp = crate::wallet::generate_keypair_for_suite(true, crate::crypto::KeySuite::Cold).unwrap();
+        let utxos: Vec<Utxo> = (1..=13u8).map(|i| utxo(&kp, i, SAT)).collect();
+        let err = build_payment(&utxos, &[5u8; 20], 13 * SAT - 2_000_000, &kp.address_bytes(), &kp.public_key,
+            ChainId::Testnet, &PaymentOptions { next_block_height: Some(1), ..Default::default() },
+            &|_, _| Err("must not be asked to sign".into())).unwrap_err();
+        assert!(err.contains("13 inputs") && err.contains("400 kB limit"), "{err}");
     }
 
     #[test]

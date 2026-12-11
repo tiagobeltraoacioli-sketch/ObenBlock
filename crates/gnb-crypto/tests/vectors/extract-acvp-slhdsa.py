@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Extract the SLH-DSA-SHAKE-128s cases from NIST's ACVP-Server FIPS 205 files.
+"""Extract one SLH-DSA parameter set's cases from NIST's ACVP-Server FIPS 205 files.
 
-Usage: extract-acvp-slhdsa.py <dir with the three internalProjection.json files> <output.json>
+Usage: extract-acvp-slhdsa.py <dir with the three internalProjection.json files> <output.json> [parameter set]
+
+The parameter set is `SLH-DSA-SHAKE-128s` (the default: suite 0x0003, fixture
+`acvp-slhdsa-shake128s.json`) or `SLH-DSA-SHAKE-256s` (suite 0x0004, fixture
+`acvp-slhdsa-shake256s.json`).
 
 The inputs are the unmodified `internalProjection.json` files of
 `gen-val/json-files/SLH-DSA-{keyGen,sigGen,sigVer}-FIPS205/` at the pinned
 ACVP-Server commit (see ACVP-SLHDSA-PROVENANCE.md); their SHA-256 digests are
-checked before anything is read. Only the SLH-DSA-SHAKE-128s groups with the
-pure or internal signature interface are kept (GnB never pre-hashes). Hex is
-lower-cased; sigGen's expected signatures are replaced by their SHA-256 (the
+checked before anything is read. Only the chosen parameter set's groups with
+the pure or internal signature interface are kept (GnB never pre-hashes). Hex
+is lower-cased; sigGen's expected signatures are replaced by their SHA-256 (the
 test compares the digest of the produced signature), sigVer's secret keys and
 the unused `deferred` / `hashAlg` / `reason` fields are dropped. Nothing else
 is transformed and no expected value is computed here.
@@ -25,7 +29,12 @@ FILES = {
     "sigGen": "62b42e7c27fda5de8a94aba2943ae413b59b6ea08141f3bc035b1eceae235dba",
     "sigVer": "a013fc2104f4ed4799d96d51141f65b965969b2cf10646626a021b6d456ce792",
 }
-PARAMETER_SET = "SLH-DSA-SHAKE-128s"
+DEFAULT_PARAMETER_SET = "SLH-DSA-SHAKE-128s"
+# (keyGen, sigGen, sigVer) cases kept per supported parameter set.
+EXPECTED_CASES = {
+    "SLH-DSA-SHAKE-128s": (10, 28, 28),
+    "SLH-DSA-SHAKE-256s": (10, 28, 28),
+}
 
 
 def load(directory: Path, mode: str) -> dict:
@@ -49,15 +58,18 @@ def lower(case: dict, keys) -> dict:
 
 def main() -> None:
     directory, output = Path(sys.argv[1]), Path(sys.argv[2])
-    fixture = {"source": f"usnistgov/ACVP-Server@{COMMIT}", "parameterSet": PARAMETER_SET,
+    parameter_set = sys.argv[3] if len(sys.argv) > 3 else DEFAULT_PARAMETER_SET
+    if parameter_set not in EXPECTED_CASES:
+        raise SystemExit(f"unsupported parameter set {parameter_set}")
+    fixture = {"source": f"usnistgov/ACVP-Server@{COMMIT}", "parameterSet": parameter_set,
                "keyGen": [], "sigGen": [], "sigVer": []}
     for group in load(directory, "keyGen")["testGroups"]:
-        if group["parameterSet"] != PARAMETER_SET:
+        if group["parameterSet"] != parameter_set:
             continue
         for case in group["tests"]:
             fixture["keyGen"].append(lower(case, ["tcId", "skSeed", "skPrf", "pkSeed", "sk", "pk"]))
     for group in load(directory, "sigGen")["testGroups"]:
-        if group["parameterSet"] != PARAMETER_SET or group.get("preHash") == "preHash":
+        if group["parameterSet"] != parameter_set or group.get("preHash") == "preHash":
             continue
         meta = {"tgId": group["tgId"], "deterministic": group["deterministic"],
                 "signatureInterface": group["signatureInterface"], "preHash": group["preHash"]}
@@ -67,15 +79,16 @@ def main() -> None:
             c["signatureLen"] = len(case["signature"]) // 2
             fixture["sigGen"].append({**meta, **c})
     for group in load(directory, "sigVer")["testGroups"]:
-        if group["parameterSet"] != PARAMETER_SET or group.get("preHash") == "preHash":
+        if group["parameterSet"] != parameter_set or group.get("preHash") == "preHash":
             continue
         meta = {"tgId": group["tgId"], "signatureInterface": group["signatureInterface"],
                 "preHash": group["preHash"]}
         for case in group["tests"]:
             c = lower(case, ["tcId", "pk", "message", "context", "signature", "testPassed"])
             fixture["sigVer"].append({**meta, **c})
-    if (len(fixture["keyGen"]), len(fixture["sigGen"]), len(fixture["sigVer"])) != (10, 28, 28):
-        raise SystemExit("unexpected number of SLH-DSA-SHAKE-128s cases")
+    counts = (len(fixture["keyGen"]), len(fixture["sigGen"]), len(fixture["sigVer"]))
+    if counts != EXPECTED_CASES[parameter_set]:
+        raise SystemExit(f"unexpected number of {parameter_set} cases")
     output.write_text(json.dumps(fixture, indent=1) + "\n")
 
 

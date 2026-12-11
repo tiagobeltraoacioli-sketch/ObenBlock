@@ -31,7 +31,11 @@
 //!   (`policy::SpendPolicy::check_key_identities`), and its keys may also be
 //!   conservative suite-0x0003 keys (P5-S: SLH-DSA-SHAKE-128s AND Falcon-1024;
 //!   below that height such a policy does not decode, exactly as before,
-//!   `core::sighash::suite_rules_for_height`). The policy's keys and
+//!   `core::sighash::suite_rules_for_height`), and from the suite-0x0004
+//!   height (`core::activation_suite4`) cold suite-0x0004 keys
+//!   (SLH-DSA-SHAKE-256s AND Falcon-1024), under the same mapping; a policy
+//!   witness is then also bounded as a whole by the wire cap
+//!   (`policy::MAX_POLICY_WITNESS_LEN`). The policy's keys and
 //!   signatures are checked with every other input script
 //!   (`core::sighash::verify_input_signatures`, which checks the same hash
 //!   again);
@@ -269,6 +273,25 @@ pub fn check_tx_chain_rules_with_key_hash256(
     check_policy_spends_with_confirmations(tx, prevouts, height, confirmations)
 }
 
+/// [`check_tx_chain_rules_with_confirmations`] with every suite this node's
+/// chain schedules allowed in policy keys whatever the height
+/// (`core::sighash::widest_scheduled_suite_rules`: suite 0x0004 too, where
+/// it is scheduled), for mempool admission only, like
+/// [`check_tx_chain_rules_with_conservative_suite`]: when the full rules
+/// fail but these pass, the only failure is that a revealed policy lists a
+/// key of a suite that is not valid yet at the next block's height, a policy
+/// refusal.
+pub fn check_tx_chain_rules_with_scheduled_suites(
+    tx: &Transaction,
+    prevouts: &[TxOutput],
+    height: u64,
+    confirmations: &ConfirmationsLookup<'_>,
+) -> Result<(), String> {
+    check_tx_context_free(tx, height)?;
+    check_policy_spends_under(tx, prevouts, height, core::activation::hardening2_active_at(height),
+        core::sighash::widest_scheduled_suite_rules(), confirmations)
+}
+
 /// Where a transaction is being validated: the height of the block it is (or
 /// would be) in, and how to find when a spent output was confirmed.
 pub struct SpendContext<'a> {
@@ -306,10 +329,11 @@ pub fn validate_tx_inputs(
         prevouts.push(out);
     }
     check_tx_chain_rules(tx, &prevouts, ctx.height, ctx.confirm_height)?;
-    core::sighash::verify_tx_scripts_with(tx, &prevouts, core::node_chain_id(), ctx.height,
-                                          core::activation::hardening_activation_height(),
-                                          core::activation::hardening2_activation_height(),
-                                          core::address256_activation::address256_activation_height())?;
+    core::sighash::verify_tx_scripts_at_all_gates(tx, &prevouts, core::node_chain_id(), ctx.height,
+                                                  core::activation::hardening_activation_height(),
+                                                  core::activation::hardening2_activation_height(),
+                                                  core::activation_suite4::suite4_activation_height(),
+                                                  core::address256_activation::address256_activation_height())?;
     if let Some(s) = spent_set.as_mut() {
         s.extend(local);
     }

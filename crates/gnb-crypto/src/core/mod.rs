@@ -21,6 +21,7 @@ pub mod liveness;      // stall relief, faster leak, witness exits (ObenBlock, D
 /// Bloch Genesis-3 carryover: verified, converted opening ledger.
 pub mod carryover;
 pub mod activation;
+pub mod activation_suite4;
 pub mod activation_kes_hash; // gate of the witness key version 2 (DESIGN-powit-kes-hash.md)
 /// Activation schedule of the 256-bit single-key output form (its own gate).
 pub mod address256_activation;

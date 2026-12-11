@@ -143,18 +143,61 @@ pub fn check_tx_version(version: u32, height: u64, activation_height: u64) -> Re
 /// historical rules ([`crypto::SuiteRules::LEGACY`]) apply exactly. The ONE
 /// mapping from heights to suite rules: the witness rule, the signature rule
 /// and the policy-spend rules (`node::blockval`) all derive the rules here.
+///
+/// Suite 0x0004 never active here: [`suite_rules_at_gates`] with `NEVER`.
 pub fn suite_rules_at(height: u64, activation_height: u64, hardening2_activation_height: u64) -> crypto::SuiteRules {
+    suite_rules_at_gates(height, activation_height, hardening2_activation_height, activation::NEVER)
+}
+
+/// [`suite_rules_at`] with the suite-0x0004 activation height
+/// `suite4_activation_height` too (`core::activation_suite4`): the cold
+/// suite 0x0004 from it, and only where the conservative suite is valid
+/// (sighash v3 and the second hardening height; `crypto::SuiteRules::at_gates`).
+/// With `NEVER` exactly [`suite_rules_at`], whatever the other heights.
+pub fn suite_rules_at_gates(
+    height: u64,
+    activation_height: u64,
+    hardening2_activation_height: u64,
+    suite4_activation_height: u64,
+) -> crypto::SuiteRules {
     if activation::is_active_at(height, activation_height) {
-        crypto::SuiteRules::at(height, hardening2_activation_height)
+        crypto::SuiteRules::at_gates(height, hardening2_activation_height, suite4_activation_height)
     } else {
         crypto::SuiteRules::LEGACY
     }
 }
 
-/// [`suite_rules_at`] under the process-wide activation heights (the node's
-/// chain; a test's `scoped_override` / `scoped_override_v2`).
+/// [`suite_rules_at_gates`] under the process-wide activation heights (the
+/// node's chain; a test's `scoped_override` / `scoped_override_v2` /
+/// `activation_suite4::scoped_override`).
 pub fn suite_rules_for_height(height: u64) -> crypto::SuiteRules {
-    suite_rules_at(height, activation::hardening_activation_height(), activation::hardening2_activation_height())
+    suite_rules_at_gates(
+        height,
+        activation::hardening_activation_height(),
+        activation::hardening2_activation_height(),
+        super::activation_suite4::suite4_activation_height(),
+    )
+}
+
+/// The widest suite rules a NODE reads a witness under when it CLASSIFIES
+/// it (relay standardness, the admission verdict of a refusal, the price of
+/// its verification); never the consensus value of a height, which is
+/// [`suite_rules_for_height`].
+///
+/// [`crypto::SuiteRules::HARDENING2`], the value those paths used before
+/// suite 0x0004 existed, wherever the process-wide suite-0x0004 height is
+/// `NEVER`: a node whose chain does not schedule the suite classifies every
+/// transaction exactly as the earlier release did (a suite-0x0004 witness is
+/// an unknown suite: malformed). [`crypto::SuiteRules::COLD`] where the
+/// suite is scheduled: there a suite-0x0004 witness for a block below its
+/// height is premature, not malformed, as a suite-0x0003 witness is below
+/// the second hardening height.
+pub fn widest_scheduled_suite_rules() -> crypto::SuiteRules {
+    if super::activation_suite4::suite4_activation_height() == activation::NEVER {
+        crypto::SuiteRules::HARDENING2
+    } else {
+        crypto::SuiteRules::COLD
+    }
 }
 
 /// Relay policy (standardness) for the version of a non-coinbase transaction
@@ -640,13 +683,16 @@ pub fn verify_tx_scripts_at(
     activation_height: u64,
     hardening2_activation_height: u64,
 ) -> Result<SighashVersion, String> {
-    verify_tx_scripts_with(tx, prevouts, chain_id, height, activation_height, hardening2_activation_height, activation::NEVER)
+    verify_tx_scripts_at_all_gates(tx, prevouts, chain_id, height, activation_height,
+        hardening2_activation_height, activation::NEVER, activation::NEVER)
 }
 
 /// [`verify_tx_scripts_at`] with the activation height of the 256-bit
 /// single-key output form too (`core::address256_activation`): from it (and
 /// from `activation_height`, [`OutputRules::at`]) an input may spend a
 /// `0x04 ‖ hash32` script. `NEVER` gives exactly [`verify_tx_scripts_at`].
+/// The suite-0x0004 gate is closed in this form
+/// ([`verify_tx_scripts_at_all_gates`] takes both heights).
 pub fn verify_tx_scripts_with(
     tx: &Transaction,
     prevouts: &[TxOutput],
@@ -656,8 +702,52 @@ pub fn verify_tx_scripts_with(
     hardening2_activation_height: u64,
     address256_activation_height: u64,
 ) -> Result<SighashVersion, String> {
+    verify_tx_scripts_at_all_gates(tx, prevouts, chain_id, height, activation_height,
+        hardening2_activation_height, activation::NEVER, address256_activation_height)
+}
+
+/// [`verify_tx_scripts_at`] with the suite-0x0004 activation height
+/// `suite4_activation_height` too (the cold suite 0x0004 from it,
+/// [`suite_rules_at_gates`]). `NEVER` gives exactly [`verify_tx_scripts_at`].
+/// The gate of the 256-bit single-key output form is closed in this form
+/// ([`verify_tx_scripts_at_all_gates`] takes both heights).
+pub fn verify_tx_scripts_at_gates(
+    tx: &Transaction,
+    prevouts: &[TxOutput],
+    chain_id: ChainId,
+    height: u64,
+    activation_height: u64,
+    hardening2_activation_height: u64,
+    suite4_activation_height: u64,
+) -> Result<SighashVersion, String> {
+    verify_tx_scripts_at_all_gates(tx, prevouts, chain_id, height, activation_height,
+        hardening2_activation_height, suite4_activation_height, activation::NEVER)
+}
+
+/// The ONE input-script rule of a block at `height`, with every gate that
+/// widens what an input may carry or spend: the signature suites of
+/// [`suite_rules_at_gates`] (the conservative suite 0x0003 from
+/// `hardening2_activation_height`, the cold suite 0x0004 from
+/// `suite4_activation_height`) and the spendable output kinds of
+/// [`OutputRules::at`] (the 256-bit single-key form from
+/// `address256_activation_height`). The two new gates are independent: with
+/// one at `NEVER` the other's rule is exactly that of its own form above
+/// ([`verify_tx_scripts_at_gates`], [`verify_tx_scripts_with`]), and a cold
+/// key spends a coin of the 256-bit form only where both are open
+/// (`tests/suite4_address256.rs`).
+#[allow(clippy::too_many_arguments)]
+pub fn verify_tx_scripts_at_all_gates(
+    tx: &Transaction,
+    prevouts: &[TxOutput],
+    chain_id: ChainId,
+    height: u64,
+    activation_height: u64,
+    hardening2_activation_height: u64,
+    suite4_activation_height: u64,
+    address256_activation_height: u64,
+) -> Result<SighashVersion, String> {
     let version = check_tx_version(tx.version, height, activation_height)?;
-    let rules = suite_rules_at(height, activation_height, hardening2_activation_height);
+    let rules = suite_rules_at_gates(height, activation_height, hardening2_activation_height, suite4_activation_height);
     let outputs = OutputRules::at(height, address256_activation_height, activation_height);
     let witnesses = check_input_witnesses_with(tx, prevouts, version, rules, outputs)?;
     verify_input_signatures_under(tx, prevouts, &witnesses, version, chain_id, rules)?;

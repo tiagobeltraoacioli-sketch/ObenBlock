@@ -97,10 +97,13 @@ pqcrypto-internals = "0.2"
 # verification is consensus and keygen from seeds must stay byte-stable, so a
 # bump is a reviewed action (re-run tests/acvp_slhdsa.rs and the differential
 # test against the RustCrypto `slh-dsa` crate). Only the SHAKE-128s
-# parameter set is compiled; `default-rng` is off (randomness comes from
+# parameter set and, for the cold suite 0x0004 (docs/CONSENSUS.md, "Suite
+# 0x0004"), the SHAKE-256s one are compiled (the same pinned version; a bump
+# also re-runs tests/acvp_slhdsa256s.rs and tests/slhdsa256s_differential.rs);
+# `default-rng` is off (randomness comes from
 # `pqcrypto_internals::randombytes_fill`, the source Falcon uses, so seeded
 # scopes cover SLH-DSA too).
-fips205 = { version = "=0.4.1", default-features = false, features = ["slh_dsa_shake_128s"] }
+fips205 = { version = "=0.4.1", default-features = false, features = ["slh_dsa_shake_128s", "slh_dsa_shake_256s"] }
 # The RNG trait `fips205` signs with (its `try_sign_with_rng` takes a
 # rand_core 0.6 `CryptoRngCore`); traits only, no OS RNG.
 rand_core_06 = { package = "rand_core", version = "0.6.4", default-features = false }
@@ -168,6 +171,8 @@ proptest = "1"
 # miniz_oxide backend; test-only, never linked into a build artifact.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # P5-S: the second, independent SLH-DSA implementation for the differential
-# test of the conservative suite (tests/slhdsa_differential.rs): RustCrypto's
-# `slh-dsa`, test-only, never linked into a build artifact. Pinned exact.
+# test of the conservative suite (tests/slhdsa_differential.rs) and of the
+# cold suite 0x0004 (tests/slhdsa256s_differential.rs, its `Shake256s`
+# parameter set): RustCrypto's `slh-dsa`, test-only, never linked into a
+# build artifact. Pinned exact.
 slh-dsa = { version = "=0.2.0-rc.5", default-features = false }

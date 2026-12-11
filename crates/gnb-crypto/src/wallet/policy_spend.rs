@@ -59,7 +59,17 @@ struct SpendFile {
 /// one of the `threshold` signatures at the maximum length of the policy's
 /// widest key suite (P5-S: 9,322 bytes once a conservative suite-0x0003 key
 /// is listed, `crypto::max_signature_len_for_public_key_len`).
+///
+/// Suite 0x0004: for a policy that lists a cold key the bound is that of its
+/// WORST quorum instead (`SpendPolicy::max_witness_len`: the `threshold`
+/// keys with the longest signatures, each at its own suite's maximum). The
+/// widest-suite rule above would price every signature of a mixed policy at
+/// 31,258 bytes; for a policy of one suite the two rules are equal.
 pub fn max_witness_size(policy: &SpendPolicy) -> usize {
+    if policy.has_cold_key() {
+        // `max_witness_len` includes a branch witness's extra fields.
+        return policy.max_witness_len() - (2 + 2 * 32);
+    }
     let max_sig = policy.pubkeys.iter()
         .map(|k| crypto::max_signature_len_for_public_key_len(k.len()))
         .max()
@@ -68,16 +78,20 @@ pub fn max_witness_size(policy: &SpendPolicy) -> usize {
     1 + 4 + policy.encode().len() + 1 + policy.threshold as usize * (1 + 4 + max_sig)
 }
 
-/// Largest partial signature the spend tooling carries: a conservative
-/// suite-0x0003 signature (9,322 bytes) within the consensus policy
-/// signature bound of the second hardening height (10 KiB; 8 KiB below it).
-pub const MAX_PARTIAL_SIGNATURE_LEN: usize = 10 * 1024;
+/// Largest partial signature the spend tooling carries: a cold suite-0x0004
+/// signature (31,258 bytes) within the consensus policy signature bound of
+/// the suite-0x0004 height (32 KiB; 10 KiB from the second hardening
+/// height, where the longest is a conservative suite-0x0003 signature of
+/// 9,322 bytes; 8 KiB below it). A size limit of the spend FILE: every
+/// partial signature is verified under its key before it is stored or used
+/// ([`PolicySpend::verifies`]).
+pub const MAX_PARTIAL_SIGNATURE_LEN: usize = 32 * 1024;
 
 /// The suite rules the spend tooling reads a policy under: the widest
-/// ([`crypto::SuiteRules::HARDENING2`], conservative keys included).
+/// ([`crypto::SuiteRules::WIDEST`], conservative and cold keys included).
 /// Whether a policy with such keys can be spent at the target block's
 /// height is checked against that height ([`PolicySpend::check_suites_for_height`]).
-const TOOLING_RULES: crypto::SuiteRules = crypto::SuiteRules::HARDENING2;
+const TOOLING_RULES: crypto::SuiteRules = crypto::SuiteRules::WIDEST;
 
 /// Upper bound on a branch witness of a policy tree.
 pub fn max_branch_witness_size(branch: &SpendPolicy) -> usize {
@@ -293,23 +307,34 @@ impl PolicySpend {
     /// P5-S for producers: a policy (or revealed branch) that lists a
     /// conservative suite-0x0003 key decodes only from the second hardening
     /// height (`core::sighash::suite_rules_at`), so no tool targets such a
-    /// spend at a block below it.
+    /// spend at a block below it. Suite 0x0004: one that lists a cold key
+    /// decodes only from the suite-0x0004 height too
+    /// (`core::sighash::suite_rules_at_gates`).
     pub fn check_suites_for_height(&self, next_block_height: u64) -> Result<(), String> {
-        if !self.policy.has_conservative_key() {
-            return Ok(());
+        if self.policy.has_conservative_key() {
+            let h2 = core::activation::hardening2_activation_height_for_signer(self.chain_id());
+            crypto::KeySuite::Conservative.check_allowed_at(next_block_height, h2)
+                .map_err(|e| format!("the policy lists a conservative suite-0x0003 key: {e}"))?;
         }
-        let h2 = core::activation::hardening2_activation_height_for_signer(self.chain_id());
-        crypto::KeySuite::Conservative.check_allowed_at(next_block_height, h2)
-            .map_err(|e| format!("the policy lists a conservative suite-0x0003 key: {e}"))
+        if self.policy.has_cold_key() {
+            crypto::KeySuite::Cold.check_allowed_on(next_block_height, self.chain_id())
+                .map_err(|e| format!("the policy lists a cold suite-0x0004 key: {e}"))?;
+        }
+        Ok(())
     }
 
     /// [`Self::check_suites_for_height`] for a spend not yet targeted at a
     /// height: refused only where no height accepts it (the second
-    /// hardening is not scheduled on the spend's chain).
+    /// hardening, or for a cold key suite 0x0004, is not scheduled on the
+    /// spend's chain).
     fn check_suites_scheduled(&self) -> Result<(), String> {
         let h2 = core::activation::hardening2_activation_height_for_signer(self.chain_id());
         if h2 == core::activation::NEVER {
             return self.check_suites_for_height(0);
+        }
+        if self.policy.has_cold_key() {
+            crypto::KeySuite::Cold.check_scheduled_on(self.chain_id())
+                .map_err(|e| format!("the policy lists a cold suite-0x0004 key: {e}"))?;
         }
         Ok(())
     }
@@ -381,6 +406,10 @@ impl PolicySpend {
             return Err("a conservative suite-0x0003 key signs only version-3 spends (sighash v3) for a block \
                         at or above the second hardening height: target the spend at that height first".into());
         }
+        if version == SighashVersion::V2 && crypto::is_cold_public_key(public_key) {
+            return Err("a cold suite-0x0004 key signs only version-3 spends (sighash v3) for a block at or \
+                        above the suite-0x0004 height: target the spend at that height first".into());
+        }
         for i in 0..self.tx.inputs.len() {
             let digest = self.digest(i, public_key)?;
             let sig = sign(&digest, version)?;
@@ -405,7 +434,43 @@ impl PolicySpend {
         common.unwrap_or_default()
     }
 
-    /// Build the witnesses from the `threshold` lowest-indexed signers.
+    /// The `need` signers whose signatures go into the witnesses: the
+    /// lowest-indexed ones, as always. Suite 0x0004: a witness carries at
+    /// most three cold signatures (`policy::MAX_POLICY_WITNESS_LEN`), so if
+    /// the lowest-indexed quorum of a policy with cold keys would not fit,
+    /// the quorum with the fewest cold signers is used instead (hybrid and
+    /// conservative signers first, each group lowest index first), and if
+    /// even that does not fit the spend cannot be finalized with the
+    /// signatures collected. A policy without cold keys always takes the
+    /// first path.
+    fn choose_signers(&self, signers: &[u8], need: usize) -> Result<Vec<u8>, String> {
+        let cap = core::policy::MAX_POLICY_WITNESS_LEN;
+        let witness_len = |chosen: &[u8]| -> usize {
+            let extra = if self.tree.is_some() { 2 + 2 * 32 } else { 0 };
+            let sigs = |m: &BTreeMap<u8, Vec<u8>>| chosen.iter().map(|k| 1 + 4 + m[k].len()).sum::<usize>();
+            1 + 4 + self.policy.encode().len() + 1 + self.signatures.iter().map(sigs).max().unwrap_or(0) + extra
+        };
+        let lowest = signers[..need].to_vec();
+        if !self.policy.has_cold_key() || witness_len(&lowest) <= cap {
+            return Ok(lowest);
+        }
+        let is_cold = |k: &u8| crypto::is_cold_public_key(&self.policy.pubkeys[*k as usize]);
+        let mut fewest_cold: Vec<u8> = signers.iter().copied().filter(|k| !is_cold(k))
+            .chain(signers.iter().copied().filter(is_cold))
+            .take(need)
+            .collect();
+        fewest_cold.sort_unstable();
+        let len = witness_len(&fewest_cold);
+        if len > cap {
+            return Err(format!(
+                "the witness would be {len} bytes, above the {cap}-byte limit of a policy witness: at most \
+                 three cold suite-0x0004 signatures fit in one; collect signatures of the policy's other keys"));
+        }
+        Ok(fewest_cold)
+    }
+
+    /// Build the witnesses from the `threshold` lowest-indexed signers
+    /// (suite 0x0004: or the quorum of [`Self::choose_signers`]).
     pub fn finalize(&self) -> Result<Transaction, String> {
         self.check_signing_shape()?;
         let need = self.policy.threshold as usize;
@@ -413,7 +478,7 @@ impl PolicySpend {
         if signers.len() < need {
             return Err(format!("{} of {} required signatures", signers.len(), need));
         }
-        let chosen = &signers[..need];
+        let chosen = &self.choose_signers(&signers, need)?[..];
         let mut tx = self.tx.clone();
         for (i, input) in tx.inputs.iter_mut().enumerate() {
             let mut signatures = Vec::with_capacity(need);
@@ -662,6 +727,146 @@ mod tests {
         let err = PolicySpend::new(Network::Mainnet, policy, &[([1u8; 32], 0, 5_000_000)],
                                    vec![9u8; 20], 1_000_000, 0, 0).unwrap_err();
         assert!(err.contains("not scheduled"), "{err}");
+    }
+
+    /// Suite 0x0004: a 2-of-3 of one hybrid, one conservative and one cold
+    /// key. The tooling carries it through spend files (a 31 kB partial
+    /// signature included), refuses to target it below the suite-0x0004
+    /// height or to sign it under sighash v2, and from the height builds a
+    /// spend the consensus rules accept there and reject one block below.
+    #[test]
+    fn a_policy_with_a_cold_key_spends_from_the_suite4_height() {
+        let _act = core::activation::scoped_override(0);
+        let _act2 = core::activation::scoped_override_v2(10);
+        let _act4 = core::activation_suite4::scoped_override(20);
+        let (hpk, hsk) = crypto::generate_keypair();
+        let (cpk, _csk) = crypto::generate_conservative_keypair_from_seed_secret(&[0x42; 32]).unwrap();
+        let (kpk, ksk) = crypto::generate_cold_keypair_from_seed_secret(&[0x43; 32]).unwrap();
+        let keys = vec![hpk.clone(), cpk.clone(), kpk.clone()];
+        assert!(SpendPolicy::new(2, keys.clone(), 0, 0).is_err(), "below the heights such a policy is not valid");
+        assert!(SpendPolicy::new_under(2, keys.clone(), 0, 0, crypto::SuiteRules::HARDENING2).is_err());
+        let policy = SpendPolicy::new_under(2, keys, 0, 0, crypto::SuiteRules::COLD).unwrap();
+        let spend = PolicySpend::new(Network::Testnet, policy.clone(), &[([1u8; 32], 0, 50_000_000)],
+                                     vec![9u8; 20], 1_000_000, 0, 0).unwrap();
+        let mut v1 = PolicySpend::from_json(&spend.to_json().unwrap()).unwrap();
+        assert!(v1.sign_digest(&kpk, signer(&ksk)).unwrap_err().contains("version-3"));
+        for below in [9, 19] {
+            let mut s = spend.clone();
+            assert!(s.target_height(below).unwrap_err().contains("0x000"), "height {below}");
+        }
+        assert!(spend.clone().target_height(19).unwrap_err().contains("cold suite-0x0004"));
+        let mut s = spend.clone();
+        s.target_height(20).unwrap();
+        assert_eq!(s.tx.version, 3);
+        let mut s = PolicySpend::from_json(&s.to_json().unwrap()).unwrap();
+        assert_eq!(s.sign_digest(&kpk, signer(&ksk)).unwrap(), 2);
+        assert!(s.signatures[0][&2].len() > 10 * 1024, "a cold partial signature is about 31 kB");
+        let mut s = PolicySpend::from_json(&s.to_json().unwrap()).unwrap();
+        assert_eq!(s.sign_digest(&hpk, signer(&hsk)).unwrap(), 0);
+        let tx = PolicySpend::from_json(&s.to_json().unwrap()).unwrap().finalize().unwrap();
+        let spent = [TxOutput { value: 50_000_000, script_pubkey: policy.script_pubkey() }];
+        let verify = |height, h2, s4| core::sighash::verify_tx_scripts_at_gates(&tx, &spent, ChainId::Testnet, height, 0, h2, s4);
+        assert_eq!(verify(20, 10, 20), Ok(SighashVersion::V3));
+        assert!(verify(19, 10, 20).is_err());
+        assert!(core::sighash::verify_tx_scripts_at(&tx, &spent, ChainId::Testnet, 20, 0, 10).is_err(),
+            "invalid wherever suite 0x0004 is not scheduled");
+        assert!(tx.inputs[0].script_sig.len() <= max_witness_size(&policy));
+        assert!(tx.inputs[0].script_sig.len() <= core::policy::MAX_POLICY_WITNESS_LEN);
+        let fee = 50_000_000 - tx.outputs.iter().map(|o| o.value).sum::<u64>();
+        assert!(fee >= core::tokenomics::min_tx_fee_sat(tx.to_wire_bytes(true).len()));
+        // The fee bound prices the worst quorum (cold + conservative), not
+        // two cold signatures.
+        assert_eq!(max_witness_size(&policy),
+            1 + 4 + policy.encode().len() + 1 + (5 + crypto::COLD_MAX_SIGNATURE_LEN) + (5 + crypto::CONSERVATIVE_MAX_SIGNATURE_LEN));
+        // A partial signature above the file limit is refused on import.
+        let mut oversized = s.clone();
+        oversized.signatures[0].insert(1, vec![7u8; MAX_PARTIAL_SIGNATURE_LEN + 1]);
+        assert!(oversized.finalize().unwrap_err().contains("partial signature"));
+    }
+
+    /// Suite 0x0004: where the suite is not scheduled no spend of a policy
+    /// listing a cold key is built (the second hardening being scheduled is
+    /// not enough).
+    #[test]
+    fn a_cold_policy_is_refused_where_suite4_is_not_scheduled() {
+        let (kpk, _) = crypto::generate_cold_keypair_from_seed_secret(&[0x43; 32]).unwrap();
+        let policy = SpendPolicy::new_under(1, vec![kpk], 0, 0, crypto::SuiteRules::COLD).unwrap();
+        let build = |network| PolicySpend::new(network, policy.clone(), &[([1u8; 32], 0, 50_000_000)],
+                                               vec![9u8; 20], 1_000_000, 0, 0);
+        {
+            // Hardening 2 scheduled, suite 0x0004 not: GnB testnet today.
+            let _act2 = core::activation::scoped_override_v2(0);
+            let _act4 = core::activation_suite4::scoped_override(core::activation::NEVER);
+            let err = build(Network::Testnet).unwrap_err();
+            assert!(err.contains("cold suite-0x0004") && err.contains("not scheduled"), "{err}");
+        }
+        {
+            let _act2 = core::activation::scoped_override_v2(core::activation::NEVER);
+            let _act4 = core::activation_suite4::scoped_override(0);
+            let err = build(Network::Mainnet).unwrap_err();
+            assert!(err.contains("not scheduled"), "{err}");
+        }
+        // The build's own schedule: no GnB network, not ObenBlock mainnet.
+        assert!(build(Network::Mainnet).unwrap_err().contains("not scheduled"));
+        assert!(build(Network::Testnet).unwrap_err().contains("not scheduled"));
+        let _act2 = core::activation::scoped_override_v2(0);
+        let _act4 = core::activation_suite4::scoped_override(0);
+        assert!(build(Network::Testnet).is_ok());
+    }
+
+    /// Suite 0x0004: a witness carries at most three cold signatures. When
+    /// the lowest-indexed quorum would not fit, `finalize` takes the quorum
+    /// with the fewest cold signers; when none fits it says so. (Fake
+    /// signatures of real lengths: `finalize` is stopped before it verifies
+    /// them by choosing the quorum first; the chosen quorum is observed
+    /// through `choose_signers`.)
+    #[test]
+    fn finalize_prefers_a_quorum_that_fits_the_witness_cap() {
+        let _act = core::activation::scoped_override(0);
+        let _act2 = core::activation::scoped_override_v2(0);
+        let _act4 = core::activation_suite4::scoped_override(0);
+        let cold: Vec<Vec<u8>> = (0..3u8)
+            .map(|i| crypto::generate_cold_keypair_from_seed_secret(&[0x50 + i; 32]).unwrap().0)
+            .collect();
+        let hybrid: Vec<Vec<u8>> = (0..4).map(|_| crypto::generate_keypair().0).collect();
+        // Cold keys first (indices 0..=2), hybrid keys after (3..=6): 4-of-7.
+        // `new_under` refuses such a policy (its worst quorum cannot spend);
+        // a spend of one that exists must still work through its other quorums.
+        let keys: Vec<Vec<u8>> = cold.iter().chain(&hybrid).cloned().collect();
+        assert_eq!(SpendPolicy::new_under(4, keys.clone(), 0, 0, crypto::SuiteRules::COLD),
+                   Err(core::policy::PolicyError::TooLarge));
+        let policy = SpendPolicy { threshold: 4, pubkeys: keys, after: 0, older: 0 };
+        let mut spend = PolicySpend::new(Network::Testnet, policy, &[([1u8; 32], 0, 500_000_000)],
+                                         vec![9u8; 20], 1_000_000, 0, 0).unwrap();
+        spend.target_height(1).unwrap();
+        let fake = |spend: &mut PolicySpend, k: u8| {
+            let len = if k < 3 { crypto::COLD_MAX_SIGNATURE_LEN } else { crypto::max_signature_len() };
+            spend.signatures[0].insert(k, vec![0x5A; len]);
+        };
+        // Signers 0,1,2 (cold) and 3 (hybrid): the only quorum is over the cap.
+        for k in 0..4 { fake(&mut spend, k); }
+        let err = spend.choose_signers(&spend.signers(), 4).unwrap_err();
+        assert!(err.contains("at most three cold"), "{err}");
+        assert!(spend.finalize().unwrap_err().contains("at most three cold"));
+        // One more hybrid signer: the lowest-indexed quorum {0,1,2,3} still
+        // does not fit, {0,1,3,4} does.
+        fake(&mut spend, 4);
+        assert_eq!(spend.choose_signers(&spend.signers(), 4).unwrap(), vec![0, 1, 3, 4]);
+        // All seven: the four hybrid signers.
+        fake(&mut spend, 5);
+        fake(&mut spend, 6);
+        assert_eq!(spend.choose_signers(&spend.signers(), 4).unwrap(), vec![3, 4, 5, 6]);
+        // A policy whose lowest-indexed quorum fits keeps the old rule, cold or not.
+        let two = SpendPolicy::new_under(2, vec![cold[0].clone(), cold[1].clone(), hybrid[0].clone()], 0, 0,
+                                         crypto::SuiteRules::COLD).unwrap();
+        let mut spend = PolicySpend::new(Network::Testnet, two, &[([1u8; 32], 0, 500_000_000)],
+                                         vec![9u8; 20], 1_000_000, 0, 0).unwrap();
+        spend.target_height(1).unwrap();
+        for k in 0..3u8 {
+            let len = if k < 2 { crypto::COLD_MAX_SIGNATURE_LEN } else { crypto::max_signature_len() };
+            spend.signatures[0].insert(k, vec![0x5A; len]);
+        }
+        assert_eq!(spend.choose_signers(&spend.signers(), 2).unwrap(), vec![0, 1]);
     }
 
     #[test]

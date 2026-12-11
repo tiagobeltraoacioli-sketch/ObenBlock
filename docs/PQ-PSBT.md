@@ -131,7 +131,12 @@ A policy is `01 || threshold u8 || key_count u8 || (blob32 key)* || after u32 ||
 older u32`. Require `1 <= threshold <= key_count <= 7`, distinct key bytes,
 no trailing bytes, and the existing hybrid public-key shape: either 3,745
 legacy bytes or `b1 0c 01 00` followed by 3,745 body bytes. This shape check is
-not public-key cryptographic validation. The output script is
+not public-key cryptographic validation. Keys of the conservative suite
+0x0003 and of the cold suite 0x0004 are not PQ-PSBT v1 keys: a policy or tree
+listing one is refused by name (`wallet::pqpsbt`), and a suite-0x0004
+signature (up to 31,258 bytes) would not fit the 8,192-byte signature field.
+Spend such policies with the policy-spend files (`policyspend`,
+`policysign`). The output script is
 `02 || SHA3-256("GNB-POLICY-v1" || policy)`; quoted domains are ASCII without
 NUL terminators.
 

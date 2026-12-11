@@ -340,8 +340,8 @@ fn sig_cache() -> &'static parking_lot::Mutex<(HashSet<[u8; 32]>, std::collectio
 ///   both, so a version-3 transaction verified under v2 below the activation
 ///   never hits at/after it, and vice versa);
 /// * the signature suites valid at the block height (P5-S: the conservative
-///   suite 0x0003 from the second hardening height,
-///   `core::sighash::suite_rules_at`);
+///   suite 0x0003 from the second hardening height, the cold suite 0x0004
+///   from its own, `core::sighash::suite_rules_at_gates`);
 /// * the wtxid (every input's outpoint, sequence, script_sig, every output,
 ///   version and locktime);
 /// * every spent output (value and `script_pubkey`, in input order): sighash
@@ -375,11 +375,13 @@ fn sig_cache_key_for(
     h.update(core::node_chain_id().to_le_bytes());
     // P5-S: whether the conservative suite 0x0003 is valid at the height
     // (the second hardening height), so a conservative spend verified from
-    // that height never answers below it.
+    // that height never answers below it. Suite 0x0004 likewise, as bit 1
+    // of the same byte (`SuiteRules::tag`: 0 or 1, the values of the earlier
+    // releases, wherever suite 0x0004 is not valid).
     h.update([
         match version { SighashVersion::V2 => 2u8, SighashVersion::V3 => 3u8 },
         u8::from(active),
-        u8::from(suites.conservative_suite()),
+        suites.tag(),
     ]);
     h.update(wtxid);
     h.update((prevouts.len() as u64).to_le_bytes());
@@ -412,6 +414,20 @@ fn output_rules_at(block_height: u64, act: u64) -> core::key_hash256::OutputRule
         block_height, core::address256_activation::address256_activation_height(), act)
 }
 
+/// The signature suites valid in a block at header height `block_height`
+/// under the hardening activation `act` and the process-wide second
+/// hardening and suite-0x0004 heights (`core::sighash::suite_rules_at_gates`,
+/// the ONE mapping). With the suite-0x0004 height at `NEVER` exactly the
+/// `core::sighash::suite_rules_at` every caller below used before it.
+fn suite_rules(block_height: u64, act: u64) -> crate::crypto::SuiteRules {
+    core::sighash::suite_rules_at_gates(
+        block_height,
+        act,
+        hardening2_activation_height(),
+        core::activation_suite4::suite4_activation_height(),
+    )
+}
+
 /// True iff the signatures of `tx` spending `prevouts` in a block at header
 /// height `block_height` are in the verified-signature cache, i.e.
 /// [`verify_input_scripts`] would skip the expensive step. Same key as the
@@ -427,7 +443,7 @@ pub fn signatures_cached(tx: &Transaction, prevouts: &[TxOutput], block_height: 
 pub fn signatures_cached_at(tx: &Transaction, prevouts: &[TxOutput], block_height: u64, act: u64) -> bool {
     match core::sighash::check_tx_version(tx.version, block_height, act) {
         Ok(version) => {
-            let suites = core::sighash::suite_rules_at(block_height, act, hardening2_activation_height());
+            let suites = suite_rules(block_height, act);
             let key = sig_cache_key(tx, version, core::activation::is_active_at(block_height, act), suites, prevouts);
             sig_cache().lock().0.contains(&key)
         }
@@ -505,8 +521,9 @@ pub fn verify_input_scripts_gated_with_wtxid_at(
 ) -> Result<(), AdmissionError> {
     let version = core::sighash::check_tx_version(tx.version, block_height, act).map_err(AdmissionError::Rejected)?;
     // P5-S: the signature suites of the block's height (the conservative
-    // suite 0x0003 from the second hardening height, process-wide).
-    let suites = core::sighash::suite_rules_at(block_height, act, hardening2_activation_height());
+    // suite 0x0003 from the second hardening height, the cold suite 0x0004
+    // from its own, process-wide).
+    let suites = suite_rules(block_height, act);
     // The witness checks run on every call, never from the cache: whether a
     // 256-bit key-hash coin can be spent at this height (and that the
     // witness key hashes to all 32 bytes) is decided here, so the cached
@@ -555,8 +572,9 @@ pub fn check_input_scripts_without_signatures_at(
     let version = core::sighash::check_tx_version(tx.version, block_height, act)?;
     // P5-S: the witness rules of the block's height, as the full path
     // ([`verify_input_scripts_at`]): a conservative suite-0x0003 witness is
-    // valid from the second hardening height on the assumed-valid path too.
-    let suites = core::sighash::suite_rules_at(block_height, act, hardening2_activation_height());
+    // valid from the second hardening height on the assumed-valid path too
+    // (and a cold suite-0x0004 witness from its height).
+    let suites = suite_rules(block_height, act);
     core::sighash::check_input_witnesses_with(tx, prevouts, version, suites, output_rules_at(block_height, act))?;
     count_signature_inputs(|c| c.assumed += tx.inputs.len() as u64);
     Ok(())
@@ -690,6 +708,11 @@ pub enum WitnessRefusal {
     /// second hardening height. Consensus-invalid there (exactly the old
     /// verdict), but valid one block later across the height, so a peer
     /// ahead of this node relays it honestly: policy, never a penalty.
+    ///
+    /// Suite 0x0004 likewise, where its height is scheduled on this node's
+    /// chain: a cold witness for a block below it. (Where it is not
+    /// scheduled a suite-0x0004 signature is an unknown suite: `Framing`,
+    /// the verdict of every earlier release.)
     SuiteNotYetActive,
 }
 
@@ -708,29 +731,39 @@ pub fn check_standard_witnesses_classified(tx: &Transaction) -> Result<(), (Witn
 /// witness is [`WitnessRefusal::SuiteNotYetActive`] (checked after the
 /// framing of every input, so a real framing failure elsewhere still
 /// classifies as [`WitnessRefusal::Framing`]).
+///
+/// Suite 0x0004: where this node's chain schedules the suite
+/// (`core::sighash::widest_scheduled_suite_rules`), a cold key-hash witness
+/// (canonical signature, a key of exactly that suite) is standard from the
+/// suite's height and [`WitnessRefusal::SuiteNotYetActive`] below it. Where
+/// the suite is not scheduled this function is, branch for branch, the one
+/// of the earlier release: the widest rules are
+/// [`crate::crypto::SuiteRules::HARDENING2`] and no key is a cold key.
 pub fn check_standard_witnesses_classified_under(
     tx: &Transaction,
     suites: crate::crypto::SuiteRules,
 ) -> Result<(), (WitnessRefusal, String)> {
-    use crate::crypto::SuiteRules;
+    let widest = core::sighash::widest_scheduled_suite_rules();
     let mut keys = Vec::with_capacity(tx.inputs.len());
-    let mut premature: Option<usize> = None;
+    // The first input whose signature suite is premature, and that suite.
+    let mut premature: Option<(usize, u16)> = None;
     for (i, inp) in tx.inputs.iter().enumerate() {
         // A policy spend (multisig / timelocks) carries a strictly parsed
         // policy witness, not the single-key framing; whether it matches the
         // spent output, and whether its keys' suites are valid at the height,
         // is consensus (`core::sighash::check_input_witnesses_under`,
         // `blockval`). Recognised in its widest form (every suite).
-        if core::policy::AnyPolicyWitness::decode_under(&inp.script_sig, SuiteRules::HARDENING2).is_ok() {
+        if core::policy::AnyPolicyWitness::decode_under(&inp.script_sig, widest).is_ok() {
             continue;
         }
         let (_sig, pk) = match core::sighash::canonical_witness_under(&inp.script_sig, suites) {
             Ok(w) => w,
-            Err(e) => match core::sighash::canonical_witness_under(&inp.script_sig, SuiteRules::HARDENING2) {
-                // Canonical once the conservative suite is valid: only the
-                // suite is premature.
-                Ok(w) if !suites.conservative_suite() => {
-                    premature.get_or_insert(i);
+            Err(e) => match core::sighash::canonical_witness_under(&inp.script_sig, widest) {
+                // Canonical once the conservative (or, where scheduled, the
+                // cold) suite is valid: only the suite is premature.
+                Ok(w) if suites != widest => {
+                    let suite = crate::crypto::split_envelope(w.0).map_or(crate::crypto::SUITE_CONSERVATIVE, |(s, _)| s);
+                    premature.get_or_insert((i, suite));
                     w
                 }
                 _ => return Err((WitnessRefusal::Framing, format!("input {i}: {e} (non-standard)"))),
@@ -738,11 +771,20 @@ pub fn check_standard_witnesses_classified_under(
         };
         keys.push(pk);
     }
-    if let Some(i) = premature {
-        return Err((WitnessRefusal::SuiteNotYetActive, format!(
-            "input {i}: the conservative signature suite 0x0003 is not valid before the second \
-             hardening height (non-standard for this block)"
-        )));
+    match premature {
+        Some((i, crate::crypto::SUITE_COLD)) => {
+            return Err((WitnessRefusal::SuiteNotYetActive, format!(
+                "input {i}: the cold signature suite 0x0004 is not valid before its activation \
+                 height (non-standard for this block)"
+            )));
+        }
+        Some((i, _)) => {
+            return Err((WitnessRefusal::SuiteNotYetActive, format!(
+                "input {i}: the conservative signature suite 0x0003 is not valid before the second \
+                 hardening height (non-standard for this block)"
+            )));
+        }
+        None => {}
     }
     for (i, pk) in keys.into_iter().enumerate() {
         let conservative = crate::crypto::is_conservative_public_key(pk);
@@ -752,7 +794,16 @@ pub fn check_standard_witnesses_classified_under(
                  hardening height (non-standard for this block)"
             )));
         }
-        if !crate::crypto::is_hybrid_public_key(pk) && !conservative {
+        // A cold key only where the suite is scheduled; elsewhere it is an
+        // unknown key, refused below exactly as before.
+        let cold = widest.cold_suite() && crate::crypto::is_cold_public_key(pk);
+        if cold && !suites.cold_suite() {
+            return Err((WitnessRefusal::SuiteNotYetActive, format!(
+                "input {i}: a cold suite-0x0004 key is not valid before the suite's activation \
+                 height (non-standard for this block)"
+            )));
+        }
+        if !crate::crypto::is_hybrid_public_key(pk) && !conservative && !cold {
             return Err((WitnessRefusal::Suite, format!(
                 "input {i}: single-algorithm signature suite (non-standard; only the hybrid \
                  ML-DSA-65 + Falcon-1024 suite 0x0001 and, from the second hardening height, \
@@ -780,7 +831,7 @@ pub fn check_witnesses_for_next_block(tx: &Transaction, next_block_height: u64) 
 
 /// [`check_witnesses_for_next_block`] for an explicit activation height.
 pub fn check_witnesses_for_next_block_at(tx: &Transaction, next_block_height: u64, act: u64) -> Result<(), AdmissionError> {
-    let suites = core::sighash::suite_rules_at(next_block_height, act, hardening2_activation_height());
+    let suites = suite_rules(next_block_height, act);
     match check_standard_witnesses_classified_under(tx, suites) {
         Ok(()) => Ok(()),
         Err((WitnessRefusal::Framing, m))
@@ -1085,6 +1136,27 @@ fn classify_chain_rule_failure(
                 core::address256_activation::address256_activation_height())),
             Err(other) if other.starts_with(crate::blockval::STORAGE_ERR) => return AdmissionError::Pool(other),
             Err(_) => {}
+        }
+    }
+    // Suite 0x0004, where this node's chain schedules it: a revealed policy
+    // that lists a cold key for a block below the suite's height. The same
+    // split: invalid there, valid from the height, so a policy refusal when
+    // it is the only failure. Where the suite is not scheduled this branch
+    // never runs (such a policy is malformed at every height: `Rejected`,
+    // the verdict of the earlier release).
+    let widest = core::sighash::widest_scheduled_suite_rules();
+    if widest.cold_suite() && !core::sighash::suite_rules_for_height(next_block_height).cold_suite() {
+        let lists_cold_key = tx.inputs.iter().any(|i| {
+            core::policy::AnyPolicyWitness::decode_under(&i.script_sig, widest).is_ok_and(|w| w.policy().has_cold_key())
+        });
+        if lists_cold_key {
+            match crate::blockval::check_tx_chain_rules_with_scheduled_suites(tx, prevouts, next_block_height, confirmations) {
+                Ok(()) => return AdmissionError::NonStandard(format!(
+                    "{e} (a policy key of the cold signature suite 0x0004 is not valid before the suite's \
+                     activation height; non-standard for this block)")),
+                Err(other) if other.starts_with(crate::blockval::STORAGE_ERR) => return AdmissionError::Pool(other),
+                Err(_) => {}
+            }
         }
     }
     AdmissionError::Rejected(e)

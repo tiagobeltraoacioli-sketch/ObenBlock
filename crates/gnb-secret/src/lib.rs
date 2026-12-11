@@ -304,6 +304,36 @@ pub fn scrub_stack() {
     std::hint::black_box(&buf);
 }
 
+/// Bytes of stack [`scrub_stack_deep`] overwrites. The SLH-DSA-SHAKE-256s
+/// signer of the cold suite 0x0004 (`fips205`) works in frames about four
+/// times the size of the SHAKE-128s ones (32-byte hashes, 67 WOTS+ chains,
+/// FORS trees of height 14). Measured on the reference machine (x86_64,
+/// rustc 1.94.1) it writes 529,752 bytes below its caller in an unoptimized
+/// build, past [`STACK_SCRUB_BYTES`], and 144,936 bytes in a release build,
+/// within it; its key generator 13,736 and 7,528 bytes (measured by
+/// `crates/gnb-crypto/tests/secret_hygiene.rs`,
+/// `the_cold_signer_and_key_generator_stay_within_the_deep_scrub`, which
+/// fails if either comes within a quarter of this bound in the profile it
+/// is run in). The bound is sized for the unoptimized build: tests and
+/// development wallets run that code too.
+pub const DEEP_STACK_SCRUB_BYTES: usize = 1024 * 1024;
+
+/// [`scrub_stack`] over [`DEEP_STACK_SCRUB_BYTES`]: for the callers of the
+/// SLH-DSA-SHAKE-256s signer, whose frames can reach deeper than
+/// [`STACK_SCRUB_BYTES`], and of its key generator, which does not reach
+/// that deep and gets the same scrub (one rule for the parameter set). It
+/// needs that much free stack itself, about twice what the unoptimized
+/// signer uses and seven times what the optimized one does: the cold suite
+/// has to run on a thread with more than [`DEEP_STACK_SCRUB_BYTES`] of free
+/// stack (the main thread of the command-line tools has it; a thread
+/// created with the default 2 MiB has it unless it is already deep).
+#[inline(never)]
+pub fn scrub_stack_deep() {
+    let mut buf = [0u8; DEEP_STACK_SCRUB_BYTES];
+    buf.zeroize();
+    std::hint::black_box(&buf);
+}
+
 // ── Static assertion: no `Copy`, no `Clone` ──────────────────────────────────
 
 /// Compile-time assertion that a type implements neither `Copy` nor `Clone`

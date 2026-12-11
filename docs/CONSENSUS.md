@@ -1981,6 +1981,7 @@ Sighash v3 signatures (bound): component `c` of a suite-`s` signature signs
 "GNB-TXSIG-v3" (12) ‖ s u16 LE ‖ c (1) ‖ sighash_v3 (32)          (47 bytes)
 c = 0x01 for ML-DSA-65, 0x02 for Falcon-1024,
     0x03 for SLH-DSA-SHAKE-128s (suite 0x0003 only, "Conservative suite 0x0003")
+    0x04 for SLH-DSA-SHAKE-256s (suite 0x0004 only, "Suite 0x0004")
 ```
 
 Suite 0x0001 (hybrid) signature body: `mldsa_sig (3,309) ‖ falcon_sig`; both
@@ -2018,7 +2019,8 @@ must hash to the spent output: `SHA3-256(pk)[0..20] == script_pubkey`.
   and `sig` has its single canonical encoding
   (`crypto::is_canonical_signature_encoding`): the 4-byte envelope
   `B1 0C ‖ suite u16 LE` is present and names suite 0x0001 or 0x0002 (from
-  the second hardening height also 0x0003, "Conservative suite 0x0003"); for
+  the second hardening height also 0x0003, "Conservative suite 0x0003"; from
+  the suite-0x0004 height also 0x0004, "Suite 0x0004"); for
   0x0001 the Falcon half is the COMPACT encoding (header byte 0x3A, 40-byte
   nonce, exactly framed coefficients, zero padding bits, nothing after it, at
   most 1,462 bytes); for 0x0002 the body is exactly 3,309 bytes.
@@ -2145,6 +2147,8 @@ weight and the sigops cost).
 Producers (`crypto::KeySuite`). Wallets and `gnb-cli` generate hybrid keys
 by default, and conservative keys only on request (`gnb-cli newwallet` /
 `restorewallet --suite conservative`, `wallet::generate_keypair_for_suite`).
+(On an ObenBlock chain whose build schedules the suite-0x0004 rules, the
+default for a NEW key is the conservative suite: "Suite 0x0004", "Producers".)
 A conservative key is the seed-phrase key derived from
 `SHA3-256("GNB-SUITE-0003/keygen-v1" ‖ seed[..32])`, so one mnemonic gives
 independent keys for the two suites. The hybrid key of a phrase is unchanged.
@@ -2161,17 +2165,226 @@ independent keys for the two suites. The hybrid key of a phrase is unchanged.
   version-1 (sighash v2) spend.
 - Fees are sized for the 9,322-byte signature
   (`crypto::max_signature_len_for_public_key_len`). The policy-spend files
-  carry signatures of up to 10 KiB.
+  carry signatures of up to 10 KiB (32 KiB since suite 0x0004).
 - The PQ-PSBT format (`docs/PQ-PSBT.md`), descriptors, the bridge vault and
   the browser wallet still carry hybrid keys only. Their independent
   references pin that, and extending them is a separate change.
+
+### Suite 0x0004
+
+Suite 0x0004 is SLH-DSA-SHAKE-256s AND Falcon-1024, the cold suite: an
+opt-in suite for keys that hold coins for a long time (cold storage,
+treasuries). Both halves are NIST security category 5 (FIPS 205, Table 2;
+the Falcon specification), so the level of the suite does not drop when one
+of the two families of assumptions falls. Suite 0x0003 pairs the same
+Falcon-1024 with a category-1 hash-based half. The reasoning, the costs and
+what is not proven are in `docs/DESIGN-suite-0004.md`.
+
+The suite has its own activation height, in
+`crates/gnb-crypto/src/core/activation_suite4.rs`, with the API of
+`activation.rs` (`suite4_activation_height`, `suite4_active_at`,
+`suite4_activation_height_for_chain`, `_for_network`, `_for_signer`,
+`scoped_override`):
+
+| Network | Suite-0x0004 activation height |
+| --- | --- |
+| GnB mainnet | never (`MAINNET_SUITE4_ACTIVATION_HEIGHT = NEVER`) |
+| GnB testnet | never (`TESTNET_SUITE4_ACTIVATION_HEIGHT = NEVER`) |
+| ObenBlock mainnet | not scheduled (`OBENBLOCK_SUITE4_ACTIVATION_HEIGHT = NEVER`; the owner sets it at release) |
+| regtest (ObenBlock regtest) | 0 (from genesis) |
+
+Encodings, with the fixed-length component first and no raw (unenveloped)
+form (`crypto::SUITE_SLHDSA256S_FALCON1024`, alias `SUITE_COLD`):
+
+```text
+pk  = B1 0C 04 00 ‖ slh_pk (64) ‖ falcon_pk (1,793)                     exactly 1,861 bytes
+sig = B1 0C 04 00 ‖ slh_sig (29,792) ‖ falcon_sig (compact, ≤ 1,462)   at most 31,258 bytes
+sk  = B1 0C 04 00 ‖ slh_sk (128) ‖ falcon_sk (2,305)                    2,437 bytes (wallet only)
+```
+
+`slh_pk` is `PK.seed ‖ PK.root` and `slh_sk` is `SK.seed ‖ SK.prf ‖ PK.seed ‖
+PK.root`, 32 bytes each (FIPS 205, parameter set SLH-DSA-SHAKE-256s: n = 32,
+h = 64, d = 8, h' = 8, a = 14, k = 22, lg w = 4, m = 47; category 5).
+`slh_sig` is `R (32) ‖ SIG_FORS (10,560) ‖ SIG_HT (19,200)`.
+
+Which rule applies is decided by the header height `h` of the block that
+contains the transaction (mempool and producers: the next block's height),
+through the ONE function of "Conservative suite 0x0003" with one more gate,
+`core::sighash::suite_rules_at_gates` (`crypto::SuiteRules::at_gates`);
+`suite_rules_at` is that function with the suite-0x0004 height at `NEVER`.
+Suite 0x0004 is valid at `h` iff the second hardening rules are active at
+`h` AND `h` is at or above the suite-0x0004 height, so no schedule opens it
+before the rules it is specified under (sighash v3, PF-4, suite 0x0003):
+
+| Height | Suite 0x0004 |
+| --- | --- |
+| below the suite-0x0004 height, below the second hardening height, or on a network where the suite is not scheduled | invalid everywhere, with exactly the verdict of a suite no release knows: a non-canonical signature in a key-hash witness, and a policy listing such a key does not decode (`NotHybridKey`) |
+| from the later of the two heights | valid in sighash-v3 transaction signatures: key-hash witnesses and spend-policy keys, mixed freely with hybrid and conservative keys |
+
+With the suite-0x0004 height at `NEVER` (every network but regtest in this
+release) a node validates and produces exactly the bytes of the release
+before this section: `SuiteRules` for every height is the earlier value, and
+every verdict on suites 0x0001, 0x0002 and 0x0003 is unchanged at every
+height whether or not the gate is open
+(`node/tests/fix_suite4_cold.rs`, `crypto::suite4_tests`).
+
+At every height suite 0x0004 is refused by every other verifier: sighash v2,
+`crypto::verify`, signed messages, disclosures, KES keys, PoWit shares and
+attestations, and the P2P identity. `crypto::sign` (the legacy binding)
+refuses a suite-0x0004 key.
+
+From its height a suite-0x0004 signature verifies under a key
+(`crypto::verify_bound_under` with `SuiteRules::COLD`) iff:
+
+1. the key is exactly 1,861 bytes with the envelope `B1 0C 04 00`
+   (`crypto::public_key_suite_under`), and the signature's envelope names
+   the same suite;
+2. the signature is canonical
+   (`crypto::is_canonical_signature_encoding_under`): its body is longer
+   than 29,792 bytes and the bytes after the first 29,792 are a canonical
+   COMPACT Falcon-1024 signature, the same rule as the Falcon half of suites
+   0x0001 and 0x0003 ("Witnesses");
+3. both components verify, each over its own bound message ("Signature
+   binding") with `s` = 0x0004: the first 29,792 bytes by FIPS 205
+   `slh_verify` (Algorithm 24, pure, with the EMPTY context, so the signed
+   string is `M' = 00 ‖ 00 ‖ message`) under `slh_pk` with `c` = 0x04, and
+   the rest by the canonical Falcon-1024 verification under `falcon_pk` with
+   `c` = 0x02.
+
+The verifier checks the Falcon half first and runs the SLH-DSA verification
+only when it passed: the verdict is the same in either order (both must
+verify), and an invalid signature then costs the node the cheap half only.
+
+Neither half crosses suites. The Falcon half of a suite-0x0004 signature
+signs a message that names suite 0x0004, so it is no valid Falcon half of a
+suite-0x0001 or 0x0003 signature under the same Falcon key, and the reverse.
+The SLH-DSA half is of another parameter set, another length and another
+component id than suite 0x0003's, so it never verifies under an
+SLH-DSA-SHAKE-128s key, and the reverse (`crypto::suite4_tests`, every
+direction).
+
+Policies. A policy signature may be up to 32 KiB from the suite's height
+(10 KiB under the second hardening rules, 8 KiB before). The policy-witness
+wire cap (`MAX_POLICY_WITNESS_LEN`, 114,834 bytes, also the wire parser's
+`script_sig` cap) does not move. A suite-0x0004 signature is at least 30,989
+bytes, so a policy witness holds at most three of them, and under the
+suite's rules the witness decoders refuse a witness above the cap
+(`PolicyError::TooLarge`; no witness of the earlier rules can reach it).
+Consensus does not stop anyone from locking coins to the hash of a policy
+that needs four cold signatures; such an output cannot be spent. The tools
+refuse to create a policy any quorum of which could not fit
+(`SpendPolicy::check_witness_fits`, in `SpendPolicy::new_under`), and when
+they spend an existing one they choose a quorum that fits. A suite-0x0004
+key has one encoding, so its PF-4 identity is the key itself.
+
+SLH-DSA-SHAKE-256s is implemented by the same pinned `fips205` crate as
+suite 0x0003 (feature `slh_dsa_shake_256s`), wrapped by
+`crypto::slhdsa::shake256s`. It is validated against the NIST ACVP keyGen,
+sigGen and sigVer vectors of the parameter set
+(`crates/gnb-crypto/tests/acvp_slhdsa256s.rs`; source and hashes in
+`tests/vectors/ACVP-SLHDSA-PROVENANCE.md`) and differentially against the
+independent RustCrypto `slh-dsa` crate
+(`crates/gnb-crypto/tests/slhdsa256s_differential.rs`). Signing is hedged
+(32 fresh bytes of `opt_rand`); the verdict does not depend on them. The
+`fips205` crate has no external audit known to us
+(`docs/DESIGN-suite-0004.md`, "Not done / not proven").
+
+Cost, measured in a release build on the reference machine
+(Intel Core i9-9880H, 16 logical cores, 16 GB, macOS 26.6.2, rustc 1.94.1;
+other builds were running on it, 1-minute load average about 7;
+`cargo test --release -p gnb-crypto --test suite4_cost --
+--ignored --nocapture`, medians of 21 runs, verification 101):
+
+| | suite 0x0001 | suite 0x0003 | suite 0x0004 |
+| --- | --- | --- | --- |
+| public key | 3,749 bytes | 1,829 bytes | 1,861 bytes |
+| signature | at most 4,775 bytes | at most 9,322 bytes | at most 31,258 bytes (31,064 measured) |
+| key generation | 58.9 ms | 454.6 ms | 463.1 ms |
+| signing | 13.8 ms | 3.52 s | 5.11 s |
+| verification | 0.417 ms | 3.155 ms | 6.443 ms (15.5 times a hybrid one) |
+
+Every limit a suite-0x0004 signature meets
+(`crates/gnb-crypto/tests/suite4_cost.rs` asserts each from the code's
+constants). None of them was changed for the suite except the two policy
+limits named above:
+
+- a key-hash witness is 33,127 bytes, under the wire `script_sig` cap of
+  114,834;
+- one key-hash input is 32,901 to 33,170 bytes; a one-input, two-output
+  payment at most 33,238;
+- a standard transaction (`MAX_TX_SIZE`, 400 KiB) holds 12 such inputs and
+  never 13;
+- a 1,000,000-byte block holds at most 30 such inputs (at most 32
+  suite-0x0004 signatures in any form), a block template 29 typical
+  payments;
+- the size floor of the fee (2,000 base units per 1,000 bytes) prices the
+  one-input payment at 66,476 base units at most; on ObenBlock the 1% rule
+  exceeds that for payments above about 0.0665 OBB. The fee rules
+  themselves are unchanged.
+
+The worst block: 30 suite-0x0004 inputs verify in 195.9 ms on one
+thread, against 49.6 ms for the 120 hybrid inputs and
+282.3 ms for the 91 conservative inputs the same block
+size admits. The conservative block is valid wherever the cold one is, so a
+block of cold inputs is cheaper to verify than the worst block already
+valid there (and four times a block of hybrid inputs), and the suite adds no
+per-block verification limit.
+
+Relay policy: where the suite is scheduled, from the next block's
+suite-0x0004 height a suite-0x0004 key-hash witness (canonical signature,
+key of exactly that suite) and a policy listing such keys are standard;
+below the height they are non-standard
+(`WitnessRefusal::SuiteNotYetActive`, and for a policy the admission split
+of `blockval::check_tx_chain_rules_with_scheduled_suites`), answered with
+`Ignore` and no penalty. Where the suite is not scheduled they are what they
+were before: a non-canonical witness, refused like any unknown suite. The
+signature budget charges `COLD_VERIFY_TOKENS` = 16 tokens for each
+suite-0x0004 signature (`mempool::relay::input_verification_tokens`), the
+measured ratio to a hybrid verification (15.2 and 15.5 in two runs) rounded
+up. The verified-signature cache key carries the suite rules
+(`SuiteRules::tag`), so no entry answers across the height.
+
+Producers (`crypto::KeySuite::Cold`, name `cold`):
+
+- `gnb-wallet new|restore --suite cold` and `gnb-cli newwallet|restorewallet
+  --suite cold` create a suite-0x0004 key, and only on a chain where the
+  suite is scheduled; elsewhere they refuse, since coins locked to it could
+  never move. The seed-phrase key is derived from
+  `SHA3-256("GNB-SUITE-0004/keygen-v1" ‖ seed[..32])`, so one phrase gives
+  independent keys for suites 0x0001, 0x0003 and 0x0004 that share no key
+  material.
+- The default suite of a NEW key (`wallet::default_key_suite`) is the
+  conservative suite 0x0003 exactly when the chain is an ObenBlock chain AND
+  the build schedules the suite-0x0004 rules there; otherwise the hybrid
+  suite, as before. The choice reads the build's schedule only (no node, no
+  height), so key creation stays offline. It never applies to a stored key:
+  a keystore's suite is the suite of its stored public key. `restore`
+  without `--suite` is refused where the default is not the hybrid suite,
+  because one phrase restores a different address per suite.
+- The paths that know the next block's height refuse to sign with a
+  suite-0x0004 key below the suite's height
+  (`KeySuite::check_allowed_on`): payments and policy spends. A payment
+  that could not fit a standard transaction (more than 12 cold inputs) is
+  refused before the first multi-second signature is made.
+- Fees are sized for the 31,258-byte signature.
+- PQ-PSBT v1, descriptors, the bridge vault and the browser wallets carry
+  hybrid keys only, as for suite 0x0003; the command-line tools refuse a
+  suite-0x0004 key there by name
+  (`crates/gnb-crypto/tests/suite4_tooling.rs`, `wallet::pqpsbt`).
+- Secret hygiene (CRY-4): the SHAKE-256s signer and key generator work
+  deeper in the stack than `gnb_secret::scrub_stack` clears, so their
+  wrapper uses `gnb_secret::scrub_stack_deep`
+  (`DEEP_STACK_SCRUB_BYTES`, sized from the reach measured in
+  `tests/secret_hygiene.rs`).
 
 ### Relay policy (all heights)
 
 Mempool admission (gossip, RPC; not reorg re-injection of already-mined
 transactions) additionally requires, at every height, the canonical witness of
 every input and a hybrid public key (from the next block's second hardening
-height also a conservative suite-0x0003 key, "Conservative suite 0x0003"). Transactions are admitted only if valid
+height also a conservative suite-0x0003 key, "Conservative suite 0x0003";
+where suite 0x0004 is scheduled, from the next block's suite-0x0004 height
+also a suite-0x0004 key, "Suite 0x0004"). Transactions are admitted only if valid
 and standard for the next block's height (see "Which height"): below the
 activation version ≥ 3 is non-standard, at/after it only version 3 is valid.
 Whenever the next height moves (after every connect, and after a DAG change

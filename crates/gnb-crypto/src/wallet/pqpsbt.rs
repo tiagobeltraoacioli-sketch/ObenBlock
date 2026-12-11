@@ -141,6 +141,14 @@ impl PqPsbt {
             return Err("PQ-PSBT version 1 carries hybrid keys only: spend a policy with a conservative \
                         suite-0x0003 key with policyspend / policysign".into());
         }
+        // Suite 0x0004 likewise: a cold key (and its 31 kB signature, above
+        // this format's `MAX_SIG`) never enters a version-1 document.
+        let cold = self.spend.policy.has_cold_key()
+            || self.spend.tree.as_ref().is_some_and(|(t, _)| t.branches.iter().any(|b| b.has_cold_key()));
+        if cold {
+            return Err("PQ-PSBT version 1 carries hybrid keys only: spend a policy with a cold \
+                        suite-0x0004 key with policyspend / policysign".into());
+        }
         if self.inputs.len() != self.spend.tx.inputs.len() {
             return Err("PQ-PSBT input count mismatch".into());
         }
@@ -1180,6 +1188,29 @@ mod tests {
                                      vec![9u8; 20], 1_000_000, 0, 0).unwrap();
         let err = PqPsbt::from_policy_spend(spend).unwrap_err();
         assert!(err.contains("hybrid keys only"), "{err}");
+    }
+
+    /// Suite 0x0004: PQ-PSBT version 1 carries hybrid keys only; a spend of
+    /// a policy (or tree) listing a cold suite-0x0004 key is refused at
+    /// creation, exactly as one listing a conservative key is.
+    #[test]
+    fn cold_key_policies_are_refused_by_pqpsbt_v1() {
+        let _act2 = crate::core::activation::scoped_override_v2(0);
+        let _act4 = crate::core::activation_suite4::scoped_override(0);
+        let (hpk, _) = crate::crypto::generate_keypair();
+        let (kpk, _) = crate::crypto::generate_cold_keypair_from_seed_secret(&[0x43; 32]).unwrap();
+        let policy = SpendPolicy::new_under(1, vec![hpk.clone(), kpk], 0, 0, crate::crypto::SuiteRules::COLD).unwrap();
+        let spend = PolicySpend::new(Network::Testnet, policy.clone(), &[([1u8; 32], 0, 50_000_000)],
+                                     vec![9u8; 20], 1_000_000, 0, 0).unwrap();
+        let err = PqPsbt::from_policy_spend(spend).unwrap_err();
+        assert!(err.contains("hybrid keys only") && err.contains("0x0004"), "{err}");
+        // A tree with the cold key in a branch that is NOT the one spent.
+        let hybrid_branch = SpendPolicy::new(1, vec![hpk], 0, 0).unwrap();
+        let tree = crate::core::policy::PolicyTree::new(vec![hybrid_branch, policy]).unwrap();
+        let spend = PolicySpend::new_branch(Network::Testnet, tree, 0, &[([1u8; 32], 0, 50_000_000)],
+            vec![TxOutput { value: 1_000_000, script_pubkey: vec![9u8; 20] }], 0, 0).unwrap();
+        let err = PqPsbt::from_policy_spend(spend).unwrap_err();
+        assert!(err.contains("hybrid keys only") && err.contains("0x0004"), "{err}");
     }
 
     #[test]

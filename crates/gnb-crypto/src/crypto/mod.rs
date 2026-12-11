@@ -75,6 +75,30 @@ pub const CONSERVATIVE_SECRET_KEY_LEN: usize = SUITE_HEADER_LEN + slhdsa::SECRET
 pub const CONSERVATIVE_MAX_SIGNATURE_LEN: usize =
     SUITE_HEADER_LEN + slhdsa::SIGNATURE_LEN + gnb_secret::pq::FALCON1024_SIGNATURE_BYTES;
 
+/// The cold suite: SLH-DSA-SHAKE-256s (FIPS 205, hash-based, security
+/// category 5) AND Falcon-1024 (lattice, category 5). The composition of
+/// suite 0x0003 with its hash-based half at the category of its lattice
+/// half, for cold storage and treasury keys: about 31 kB per signature and
+/// seconds per signing. Valid only in sighash-v3 transaction signatures from
+/// the suite's own activation height ([`SuiteRules`],
+/// `core::activation_suite4`, `docs/CONSENSUS.md`, "Suite 0x0004").
+///
+/// Layout (fixed-length component first, like suites 0x0001 and 0x0003; no
+/// raw, unenveloped form):
+/// `pk = B1 0C 04 00 ‖ slh_pk (64) ‖ falcon_pk (1,793)`,
+/// `sk = B1 0C 04 00 ‖ slh_sk (128) ‖ falcon_sk (2,305)`,
+/// `sig = B1 0C 04 00 ‖ slh_sig (29,792) ‖ falcon_sig (compact)`.
+pub const SUITE_SLHDSA256S_FALCON1024: u16 = 0x0004;
+/// [`SUITE_SLHDSA256S_FALCON1024`] by its role.
+pub const SUITE_COLD: u16 = SUITE_SLHDSA256S_FALCON1024;
+/// Enveloped cold public key: 4 + 64 + 1,793 = 1,861 bytes.
+pub const COLD_PUBLIC_KEY_LEN: usize = SUITE_HEADER_LEN + slhdsa::shake256s::PUBLIC_KEY_LEN + FALCON_PUBKEY_LEN;
+/// Enveloped cold secret key: 4 + 128 + 2,305 = 2,437 bytes.
+pub const COLD_SECRET_KEY_LEN: usize = SUITE_HEADER_LEN + slhdsa::shake256s::SECRET_KEY_LEN + FALCON_SECRET_LEN;
+/// Longest canonical cold signature: 4 + 29,792 + 1,462 = 31,258 bytes.
+pub const COLD_MAX_SIGNATURE_LEN: usize =
+    SUITE_HEADER_LEN + slhdsa::shake256s::SIGNATURE_LEN + gnb_secret::pq::FALCON1024_SIGNATURE_BYTES;
+
 /// Which signature suites a TRANSACTION signature may use: the consensus rule
 /// of the block it is in (mempool and producers: the next block).
 ///
@@ -89,21 +113,45 @@ pub const CONSERVATIVE_MAX_SIGNATURE_LEN: usize =
 /// identity) keeps refusing it. The second hardening height is at or above
 /// the first on every network (`core::activation`), so the conservative suite
 /// never meets sighash v2.
+///
+/// Suite 0x0004 (cold: SLH-DSA-SHAKE-256s AND Falcon-1024) has its own
+/// activation height (`core::activation_suite4`) and is held closed below
+/// the second hardening height whatever that height is ([`Self::at_gates`]):
+///
+/// | | suites 0x0001, 0x0002, 0x0003 | suite 0x0004 (cold) |
+/// | --- | --- | --- |
+/// | below the second hardening height or the suite-0x0004 height | as above | invalid (an unknown suite, exactly the old verdict) |
+/// | from both | as above | valid under sighash v3 |
+///
+/// Like suite 0x0003 it exists only in sighash-v3 transaction signatures.
+/// The three reachable values are [`Self::LEGACY`], [`Self::HARDENING2`] and
+/// [`Self::COLD`]; no constructor yields suite 0x0004 without suite 0x0003.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SuiteRules {
     conservative: bool,
+    cold: bool,
 }
 
 impl SuiteRules {
     /// The rules before the second hardening height: suites 0x0001 and
     /// 0x0002, exactly the historical verdicts.
-    pub const LEGACY: SuiteRules = SuiteRules { conservative: false };
+    pub const LEGACY: SuiteRules = SuiteRules { conservative: false, cold: false };
     /// The rules from the second hardening height: the conservative suite
     /// 0x0003 too.
-    pub const HARDENING2: SuiteRules = SuiteRules { conservative: true };
+    pub const HARDENING2: SuiteRules = SuiteRules { conservative: true, cold: false };
+    /// The rules from the suite-0x0004 activation height (at or above the
+    /// second hardening height): the conservative suite 0x0003 and the cold
+    /// suite 0x0004 too.
+    pub const COLD: SuiteRules = SuiteRules { conservative: true, cold: true };
+    /// Every suite this build can verify. For PRODUCERS (wallets, spend
+    /// tooling) that read or check an object whose target height they
+    /// decide separately ([`KeySuite::check_allowed_at_gates`]); never a
+    /// consensus value by itself.
+    pub const WIDEST: SuiteRules = SuiteRules::COLD;
 
     /// The rules for a block at header height `height` under the second
-    /// hardening activation height `hardening2_activation_height`.
+    /// hardening activation height `hardening2_activation_height`, with
+    /// suite 0x0004 never active ([`Self::at_gates`] with `NEVER`).
     pub const fn at(height: u64, hardening2_activation_height: u64) -> SuiteRules {
         if crate::core::activation::is_active_at(height, hardening2_activation_height) {
             SuiteRules::HARDENING2
@@ -112,9 +160,41 @@ impl SuiteRules {
         }
     }
 
+    /// The rules for a block at header height `height` under the second
+    /// hardening activation height and the suite-0x0004 activation height
+    /// (`core::activation_suite4`). Suite 0x0004 needs BOTH heights: it is
+    /// specified on top of the second hardening rules (sighash v3, the PF-4
+    /// key-identity rule, suite 0x0003), so a schedule that put its height
+    /// below the second hardening height still opens it only from the latter.
+    /// With `suite4_activation_height` = `NEVER` exactly [`Self::at`], at
+    /// every `u64` height (`activation_suite4::is_active_at`: `NEVER` is
+    /// never open).
+    pub const fn at_gates(
+        height: u64,
+        hardening2_activation_height: u64,
+        suite4_activation_height: u64,
+    ) -> SuiteRules {
+        let conservative = crate::core::activation::is_active_at(height, hardening2_activation_height);
+        let cold = conservative
+            && crate::core::activation_suite4::is_active_at(height, suite4_activation_height);
+        SuiteRules { conservative, cold }
+    }
+
     /// Whether suite 0x0003 is valid.
     pub const fn conservative_suite(self) -> bool {
         self.conservative
+    }
+
+    /// Whether suite 0x0004 is valid.
+    pub const fn cold_suite(self) -> bool {
+        self.cold
+    }
+
+    /// One byte naming the rules, for cache keys: bit 0 is suite 0x0003, bit
+    /// 1 suite 0x0004. `0` and `1` are the values (`u8::from` of the
+    /// conservative flag) of the releases before suite 0x0004.
+    pub const fn tag(self) -> u8 {
+        (self.conservative as u8) | ((self.cold as u8) << 1)
     }
 }
 
@@ -127,13 +207,17 @@ pub fn max_signature_len() -> usize {
 
 /// Maximum encoded signature length of a key whose encoding is
 /// `public_key_len` bytes long: [`CONSERVATIVE_MAX_SIGNATURE_LEN`] for the
-/// conservative key length, otherwise the hybrid maximum
-/// ([`max_signature_len`], at least the maximum of every other suite).
-/// Exact length decides, as for [`public_key_suite`]. Producers size fees
-/// with it before signing.
+/// conservative key length, [`COLD_MAX_SIGNATURE_LEN`] for the cold key
+/// length, otherwise the hybrid maximum ([`max_signature_len`], at least the
+/// maximum of suite 0x0002). Exact length decides, as for
+/// [`public_key_suite`] (the four key lengths, 3,749 / 3,745, 1,956, 1,829
+/// and 1,861 bytes, are distinct). Producers size fees with it before
+/// signing.
 pub fn max_signature_len_for_public_key_len(public_key_len: usize) -> usize {
     if public_key_len == CONSERVATIVE_PUBLIC_KEY_LEN {
         CONSERVATIVE_MAX_SIGNATURE_LEN
+    } else if public_key_len == COLD_PUBLIC_KEY_LEN {
+        COLD_MAX_SIGNATURE_LEN
     } else {
         max_signature_len()
     }
@@ -141,18 +225,21 @@ pub fn max_signature_len_for_public_key_len(public_key_len: usize) -> usize {
 
 /// Maximum encoded signature length of a key of `suite` (`None` for an
 /// unknown suite): the hybrid maximum ([`max_signature_len`]), 3,313 for
-/// suite 0x0002, [`CONSERVATIVE_MAX_SIGNATURE_LEN`] for suite 0x0003.
-/// Producers size fees and budgets with it.
+/// suite 0x0002, [`CONSERVATIVE_MAX_SIGNATURE_LEN`] for suite 0x0003,
+/// [`COLD_MAX_SIGNATURE_LEN`] for suite 0x0004. Producers size fees and
+/// budgets with it.
 pub fn max_signature_len_for_suite(suite: u16) -> Option<usize> {
     match suite {
         SUITE_MLDSA65_FALCON1024 => Some(max_signature_len()),
         SUITE_MLDSA65_ONLY => Some(SUITE_HEADER_LEN + MLDSA_SIG_LEN),
         SUITE_SLHDSA128S_FALCON1024 => Some(CONSERVATIVE_MAX_SIGNATURE_LEN),
+        SUITE_SLHDSA256S_FALCON1024 => Some(COLD_MAX_SIGNATURE_LEN),
         _ => None,
     }
 }
 
-/// SLH-DSA-SHAKE-128s, the hash-based component of the conservative suite.
+/// SLH-DSA-SHAKE-128s, the hash-based component of the conservative suite,
+/// and (`slhdsa::shake256s`) SLH-DSA-SHAKE-256s, that of the cold suite.
 pub mod slhdsa;
 
 // 0x0000 and 0xFFFF are reserved and never valid ⇒ verify returns false.
@@ -323,7 +410,10 @@ pub fn generate_keypair_from_seed_secret(seed: &[u8]) -> Result<(Vec<u8>, Secret
 /// 0x0001 (ML-DSA-65 AND Falcon-1024, compact) or the opt-in conservative
 /// suite 0x0003 (SLH-DSA-SHAKE-128s AND Falcon-1024: family diversity, about
 /// 9.3 kB per signature, slow signing; valid from the second hardening
-/// height, [`SuiteRules`]).
+/// height, [`SuiteRules`]), or the opt-in cold suite 0x0004
+/// (SLH-DSA-SHAKE-256s AND Falcon-1024: both halves at security category 5,
+/// about 31 kB per signature, slower signing; valid from the suite-0x0004
+/// activation height).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum KeySuite {
     /// Suite 0x0001.
@@ -331,66 +421,131 @@ pub enum KeySuite {
     Hybrid,
     /// Suite 0x0003.
     Conservative,
+    /// Suite 0x0004.
+    Cold,
 }
 
 impl KeySuite {
+    /// Every suite a wallet can generate a key of.
+    pub const ALL: [KeySuite; 3] = [KeySuite::Hybrid, KeySuite::Conservative, KeySuite::Cold];
+
     /// The suite id in the key's envelope.
     pub const fn id(self) -> u16 {
         match self {
             KeySuite::Hybrid => SUITE_MLDSA65_FALCON1024,
             KeySuite::Conservative => SUITE_SLHDSA128S_FALCON1024,
+            KeySuite::Cold => SUITE_SLHDSA256S_FALCON1024,
         }
     }
 
     /// The suite of a public key a wallet can sign with, by its exact
-    /// encoding: [`is_hybrid_public_key`] (enveloped or raw carry-over) or
-    /// [`is_conservative_public_key`]. `None` for suite 0x0002, a key of
-    /// another length and unknown encodings.
+    /// encoding: [`is_hybrid_public_key`] (enveloped or raw carry-over),
+    /// [`is_conservative_public_key`] or [`is_cold_public_key`]. `None` for
+    /// suite 0x0002, a key of another length and unknown encodings.
     pub fn of_public_key(public_key_bytes: &[u8]) -> Option<KeySuite> {
         if is_hybrid_public_key(public_key_bytes) {
             Some(KeySuite::Hybrid)
         } else if is_conservative_public_key(public_key_bytes) {
             Some(KeySuite::Conservative)
+        } else if is_cold_public_key(public_key_bytes) {
+            Some(KeySuite::Cold)
         } else {
             None
         }
     }
 
-    /// The name used by the CLIs (`--suite hybrid|conservative`), the
+    /// The name used by the CLIs (`--suite hybrid|conservative|cold`), the
     /// descriptors and the RPC.
     pub const fn name(self) -> &'static str {
         match self {
             KeySuite::Hybrid => "hybrid",
             KeySuite::Conservative => "conservative",
+            KeySuite::Cold => "cold",
         }
     }
 
-    /// Parse [`KeySuite::name`] (also accepts the hex suite ids `0x0001` and
-    /// `0x0003`).
+    /// Parse [`KeySuite::name`] (also accepts the hex suite ids `0x0001`,
+    /// `0x0003` and `0x0004`).
     pub fn parse(s: &str) -> Result<KeySuite, String> {
         match s.trim().to_ascii_lowercase().as_str() {
             "hybrid" | "0x0001" | "1" => Ok(KeySuite::Hybrid),
             "conservative" | "0x0003" | "3" => Ok(KeySuite::Conservative),
-            other => Err(format!("unknown signature suite `{other}` (expected hybrid or conservative)")),
+            "cold" | "0x0004" | "4" => Ok(KeySuite::Cold),
+            other => Err(format!("unknown signature suite `{other}` (expected hybrid, conservative or cold)")),
         }
     }
 
     /// Whether a producer may emit a key or signature of this suite for a
     /// block at `height` under the second hardening activation height `h2`
-    /// (the conservative suite only at/after it). Error text for the CLIs.
+    /// (the conservative suite only at/after it), with suite 0x0004 never
+    /// active: [`Self::check_allowed_at_gates`] with `NEVER`, so a cold key
+    /// is always refused here. Error text for the CLIs.
     pub fn check_allowed_at(self, height: u64, h2: u64) -> Result<(), String> {
-        if self == KeySuite::Conservative && !SuiteRules::at(height, h2).conservative_suite() {
-            let when = if h2 == crate::core::activation::NEVER {
-                "the second hardening upgrade is not scheduled on this chain".to_string()
-            } else {
-                format!("it activates at height {h2}")
-            };
-            return Err(format!(
-                "the conservative signature suite (0x0003, SLH-DSA + Falcon-1024) is not valid for a \
-                 block at height {height}: {when}; funds locked to such a key could not be spent before it"
-            ));
+        self.check_allowed_at_gates(height, h2, crate::core::activation::NEVER)
+    }
+
+    /// Whether a producer may emit a key or signature of this suite for a
+    /// block at `height` under the second hardening activation height `h2`
+    /// and the suite-0x0004 activation height `suite4`
+    /// ([`SuiteRules::at_gates`]): the hybrid suite always, the conservative
+    /// suite at/after `h2`, the cold suite at/after both. Error text for the
+    /// CLIs.
+    pub fn check_allowed_at_gates(self, height: u64, h2: u64, suite4: u64) -> Result<(), String> {
+        let never = crate::core::activation::NEVER;
+        let rules = SuiteRules::at_gates(height, h2, suite4);
+        match self {
+            KeySuite::Hybrid => Ok(()),
+            KeySuite::Conservative if rules.conservative_suite() => Ok(()),
+            KeySuite::Conservative => {
+                let when = if h2 == never {
+                    "the second hardening upgrade is not scheduled on this chain".to_string()
+                } else {
+                    format!("it activates at height {h2}")
+                };
+                Err(format!(
+                    "the conservative signature suite (0x0003, SLH-DSA + Falcon-1024) is not valid for a \
+                     block at height {height}: {when}; funds locked to such a key could not be spent before it"
+                ))
+            }
+            KeySuite::Cold if rules.cold_suite() => Ok(()),
+            KeySuite::Cold => {
+                let when = if h2 == never {
+                    "the second hardening upgrade is not scheduled on this chain".to_string()
+                } else if suite4 == never {
+                    "suite 0x0004 is not scheduled on this chain".to_string()
+                } else {
+                    format!("it activates at height {}", if h2 > suite4 { h2 } else { suite4 })
+                };
+                Err(format!(
+                    "the cold signature suite (0x0004, SLH-DSA-SHAKE-256s + Falcon-1024) is not valid for a \
+                     block at height {height}: {when}; funds locked to such a key could not be spent before it"
+                ))
+            }
         }
-        Ok(())
+    }
+
+    /// [`Self::check_allowed_at_gates`] under the activation heights of a
+    /// signer of chain `chain_id`
+    /// (`activation::hardening2_activation_height_for_signer`,
+    /// `activation_suite4::suite4_activation_height_for_signer`).
+    pub fn check_allowed_on(self, height: u64, chain_id: crate::core::ChainId) -> Result<(), String> {
+        self.check_allowed_at_gates(
+            height,
+            crate::core::activation::hardening2_activation_height_for_signer(chain_id),
+            crate::core::activation_suite4::suite4_activation_height_for_signer(chain_id),
+        )
+    }
+
+    /// Whether SOME height accepts this suite on the chain of a signer of
+    /// `chain_id` (its activation heights are scheduled there). Offline
+    /// commands that create a key or an address refuse a suite that is not:
+    /// coins locked to it could never move. `Err` carries the reason.
+    pub fn check_scheduled_on(self, chain_id: crate::core::ChainId) -> Result<(), String> {
+        // The last height below `NEVER`: active there iff ever active.
+        self.check_allowed_on(crate::core::activation::NEVER - 1, chain_id).map_err(|_| {
+            // The message of height 0 names the missing schedule.
+            self.check_allowed_on(0, chain_id).unwrap_err()
+        })
     }
 }
 
@@ -398,6 +553,15 @@ impl KeySuite {
 /// `SHA3-256("GNB-SUITE-0003/keygen-v1" ‖ seed[..32])`. A mnemonic used for
 /// both suites therefore yields two independent Falcon-1024 keys (the hybrid
 /// derivation feeds `seed[..32]` itself to the seeded RNG).
+///
+/// Never inlined (CRY-4), for the reason given at [`cold_seed`]: inlined
+/// into [`generate_conservative_keypair_from_seed_secret`], the hasher's
+/// block buffer (`tag ‖ seed`, not wiped on drop) lies in that function's
+/// own frame, which its stack scrub cannot clear. A release build did so
+/// and left the wallet seed there (`tests/secret_hygiene.rs`,
+/// `conservative_wrappers_leave_no_secret_in_their_own_dead_frames`). The
+/// derived bytes are unchanged.
+#[inline(never)]
 fn conservative_seed(seed32: &[u8; 32]) -> zeroize::Zeroizing<[u8; 32]> {
     let mut h = Sha3_256::new();
     h.update(b"GNB-SUITE-0003/keygen-v1");
@@ -451,23 +615,104 @@ pub fn generate_conservative_keypair_from_seed_secret(seed: &[u8]) -> Result<(Ve
     r.map(|()| (pk, sk))
 }
 
+// ── Cold suite 0x0004 key generation ────────────────────────────────────────
+
+/// Domain tag of the cold suite's seeded key derivation. The same form and
+/// length as the conservative suite's `"GNB-SUITE-0003/keygen-v1"`, one byte
+/// apart, so the two SHA3-256 inputs can never be equal.
+const COLD_KEYGEN_DOMAIN: &[u8; 24] = b"GNB-SUITE-0004/keygen-v1";
+
+/// Domain-separated seed of a cold key derived from a wallet seed:
+/// `SHA3-256("GNB-SUITE-0004/keygen-v1" ‖ seed[..32])`. The conservative
+/// derivation hashes another tag ([`conservative_seed`]) and the hybrid
+/// derivation feeds `seed[..32]` itself to the seeded RNG, so one mnemonic
+/// yields three independent keys: no SLH-DSA seed and no Falcon-1024 key is
+/// shared between suites.
+///
+/// Never inlined (CRY-4): the hasher's block buffer holds `tag ‖ seed` and
+/// is not wiped when the hasher is dropped. Out of line, that buffer lies in
+/// this function's own frame, below the caller's, where the caller's stack
+/// scrub reaches it. Inlined, it lies in the caller's frame, which no scrub
+/// called from that frame can clear: a release build did inline it and left
+/// the wallet seed there (`tests/secret_hygiene.rs`,
+/// `cold_signing_and_key_generation_leave_no_secret_in_dead_stack`).
+#[inline(never)]
+fn cold_seed(seed32: &[u8; 32]) -> zeroize::Zeroizing<[u8; 32]> {
+    let mut h = Sha3_256::new();
+    h.update(COLD_KEYGEN_DOMAIN);
+    h.update(seed32);
+    zeroize::Zeroizing::new(h.finalize().into())
+}
+
+/// Generate the enveloped cold key pair in place (CRY-4, as
+/// [`conservative_keypair_into`]). SLH-DSA-SHAKE-256s first (96 bytes of
+/// `randombytes`), then Falcon-1024.
+fn cold_keypair_into(pk: &mut [u8], sk: &mut [u8]) -> Result<(), CryptoError> {
+    let mut header = [0u8; SUITE_HEADER_LEN];
+    header[..2].copy_from_slice(&SUITE_MAGIC);
+    header[2..].copy_from_slice(&SUITE_SLHDSA256S_FALCON1024.to_le_bytes());
+    pk[..SUITE_HEADER_LEN].copy_from_slice(&header);
+    sk[..SUITE_HEADER_LEN].copy_from_slice(&header);
+    let (spk, fpk) = pk[SUITE_HEADER_LEN..].split_at_mut(slhdsa::shake256s::PUBLIC_KEY_LEN);
+    let (ssk, fsk) = sk[SUITE_HEADER_LEN..].split_at_mut(slhdsa::shake256s::SECRET_KEY_LEN);
+    slhdsa::shake256s::keypair_into(spk, ssk)?;
+    gnb_secret::pq::falcon1024_keypair(fpk, fsk)
+        .map_err(|e| CryptoError::InvalidKey(format!("Falcon-1024 key generation: {e}")))?;
+    Ok(())
+}
+
+/// A fresh cold (suite 0x0004) key pair, OS randomness, the secret key only
+/// in a [`SecretBytes`] (CRY-4).
+pub fn generate_cold_keypair_secret() -> Result<(Vec<u8>, SecretBytes), CryptoError> {
+    let mut pk = vec![0u8; COLD_PUBLIC_KEY_LEN];
+    let mut sk = SecretBytes::zeroed(COLD_SECRET_KEY_LEN);
+    let r = cold_keypair_into(&mut pk, &mut sk);
+    // One rule for the cold suite (CRY-4): the deep scrub after every
+    // operation on the secret key. The key generator itself stays within
+    // `scrub_stack`; it is the signer that does not in an unoptimized build
+    // (`gnb_secret::DEEP_STACK_SCRUB_BYTES`).
+    gnb_secret::scrub_stack_deep();
+    r.map(|()| (pk, sk))
+}
+
+/// Deterministic cold key pair from a seed of at least 32 bytes (wallet
+/// recovery): [`cold_seed`] of `seed[..32]` drives the same seeded RNG as
+/// [`generate_keypair_from_seed_secret`]. Same seed, same key, on every
+/// platform (SLH-DSA is integer hashing, Falcon the `clean` variant).
+pub fn generate_cold_keypair_from_seed_secret(seed: &[u8]) -> Result<(Vec<u8>, SecretBytes), CryptoError> {
+    if seed.len() < 32 {
+        return Err(CryptoError::InvalidKey(format!("seed too short: {} bytes (need 32+)", seed.len())));
+    }
+    let mut seed32 = zeroize::Zeroizing::new([0u8; 32]);
+    seed32.copy_from_slice(&seed[..32]);
+    let derived = cold_seed(&seed32);
+    let mut pk = vec![0u8; COLD_PUBLIC_KEY_LEN];
+    let mut sk = SecretBytes::zeroed(COLD_SECRET_KEY_LEN);
+    let r = pqcrypto_internals::with_seeded_rng_scope(&derived, || cold_keypair_into(&mut pk, &mut sk));
+    gnb_secret::scrub_stack_deep();
+    r.map(|()| (pk, sk))
+}
+
 /// A fresh key pair of `suite` (secret in a [`SecretBytes`]).
 pub fn generate_keypair_for_suite_secret(suite: KeySuite) -> Result<(Vec<u8>, SecretBytes), CryptoError> {
     match suite {
         KeySuite::Hybrid => Ok(generate_keypair_secret()),
         KeySuite::Conservative => generate_conservative_keypair_secret(),
+        KeySuite::Cold => generate_cold_keypair_secret(),
     }
 }
 
 /// The deterministic key pair of `suite` from a wallet seed (at least 32
-/// bytes): [`generate_keypair_from_seed_secret`] or
-/// [`generate_conservative_keypair_from_seed_secret`].
+/// bytes): [`generate_keypair_from_seed_secret`],
+/// [`generate_conservative_keypair_from_seed_secret`] or
+/// [`generate_cold_keypair_from_seed_secret`].
 pub fn generate_keypair_from_seed_for_suite_secret(suite: KeySuite, seed: &[u8])
     -> Result<(Vec<u8>, SecretBytes), CryptoError>
 {
     match suite {
         KeySuite::Hybrid => generate_keypair_from_seed_secret(seed),
         KeySuite::Conservative => generate_conservative_keypair_from_seed_secret(seed),
+        KeySuite::Cold => generate_cold_keypair_from_seed_secret(seed),
     }
 }
 
@@ -479,13 +724,23 @@ pub fn is_conservative_public_key(public_key_bytes: &[u8]) -> bool {
         && matches!(parse_envelope(public_key_bytes), Some((SUITE_SLHDSA128S_FALCON1024, _)))
 }
 
+/// Whether `public_key_bytes` is exactly an enveloped cold key
+/// (`B1 0C 04 00 ‖ 64 ‖ 1,793` bytes). A format predicate; it does not check
+/// the key material. There is no raw (unenveloped) form of this suite.
+pub fn is_cold_public_key(public_key_bytes: &[u8]) -> bool {
+    public_key_bytes.len() == COLD_PUBLIC_KEY_LEN
+        && matches!(parse_envelope(public_key_bytes), Some((SUITE_SLHDSA256S_FALCON1024, _)))
+}
+
 /// Whether a key may be a spend-policy key (`core::policy`) under `rules`:
 /// a hybrid key ([`is_hybrid_public_key`]: enveloped suite 0x0001 or the
-/// raw carry-over encoding) at every height, and from the second hardening
-/// height also a conservative key ([`is_conservative_public_key`]).
+/// raw carry-over encoding) at every height, from the second hardening
+/// height also a conservative key ([`is_conservative_public_key`]), and from
+/// the suite-0x0004 height also a cold key ([`is_cold_public_key`]).
 pub fn is_policy_key_under(public_key_bytes: &[u8], rules: SuiteRules) -> bool {
     is_hybrid_public_key(public_key_bytes)
         || (rules.conservative_suite() && is_conservative_public_key(public_key_bytes))
+        || (rules.cold_suite() && is_cold_public_key(public_key_bytes))
 }
 
 // ── Signed-message domain (A4-M-4) ──────────────────────────────────────────
@@ -592,6 +847,10 @@ pub fn sign(secret_key_bytes: &[u8], message: &[u8]) -> Result<Vec<u8>, CryptoEr
         // unbound messages accepts it.
         SUITE_SLHDSA128S_FALCON1024 => Err(CryptoError::InvalidKey(
             "the conservative suite 0x0003 signs only sighash-v3 transaction digests (crypto::sign_bound)".into(),
+        )),
+        // The cold suite likewise.
+        SUITE_SLHDSA256S_FALCON1024 => Err(CryptoError::InvalidKey(
+            "the cold suite 0x0004 signs only sighash-v3 transaction digests (crypto::sign_bound)".into(),
         )),
         _ => Err(CryptoError::InvalidKey(format!("unknown/reserved suite {:#06x}", suite))),
     }
@@ -1019,8 +1278,11 @@ pub fn public_key_suite(public_key_bytes: &[u8]) -> Option<u16> {
 
 /// [`public_key_suite`] under `rules`: from the second hardening height also
 /// suite 0x0003, for a key of exactly [`CONSERVATIVE_PUBLIC_KEY_LEN`] bytes
-/// (no raw form, no other length). Under [`SuiteRules::LEGACY`] exactly
-/// [`public_key_suite`].
+/// (no raw form, no other length), and from the suite-0x0004 height also
+/// suite 0x0004, for a key of exactly [`COLD_PUBLIC_KEY_LEN`] bytes (likewise).
+/// Under [`SuiteRules::LEGACY`] exactly [`public_key_suite`]; under
+/// [`SuiteRules::HARDENING2`] a suite-0x0004 key is `None`, like any unknown
+/// suite.
 pub fn public_key_suite_under(public_key_bytes: &[u8], rules: SuiteRules) -> Option<u16> {
     if public_key_bytes.len() == legacy_hybrid_pubkey_len() {
         return Some(SUITE_MLDSA65_FALCON1024);
@@ -1031,6 +1293,11 @@ pub fn public_key_suite_under(public_key_bytes: &[u8], rules: SuiteRules) -> Opt
             if rules.conservative_suite() && public_key_bytes.len() == CONSERVATIVE_PUBLIC_KEY_LEN =>
         {
             Some(SUITE_SLHDSA128S_FALCON1024)
+        }
+        Some((SUITE_SLHDSA256S_FALCON1024, _))
+            if rules.cold_suite() && public_key_bytes.len() == COLD_PUBLIC_KEY_LEN =>
+        {
+            Some(SUITE_SLHDSA256S_FALCON1024)
         }
         _ => None,
     }
@@ -1061,6 +1328,12 @@ pub fn is_canonical_signature_encoding(signature_bytes: &[u8]) -> bool {
 /// padding bits, nothing after it, at most 1,462 bytes), so the whole body is
 /// 7,898..=9,318 bytes. Under [`SuiteRules::LEGACY`] exactly
 /// [`is_canonical_signature_encoding`].
+///
+/// From the suite-0x0004 height also suite 0x0004, by the same rule with the
+/// SHAKE-256s length: `slh_sig (exactly 29,792 bytes) ‖ falcon_sig` with the
+/// Falcon half in its COMPACT encoding, so the whole body is 29,834..=31,254
+/// bytes. Without that height a suite-0x0004 envelope is an unknown suite:
+/// `false`, as before.
 pub fn is_canonical_signature_encoding_under(signature_bytes: &[u8], rules: SuiteRules) -> bool {
     match parse_envelope(signature_bytes) {
         Some((SUITE_MLDSA65_FALCON1024, body)) => {
@@ -1069,6 +1342,10 @@ pub fn is_canonical_signature_encoding_under(signature_bytes: &[u8], rules: Suit
         Some((SUITE_MLDSA65_ONLY, body)) => body.len() == MLDSA_SIG_LEN,
         Some((SUITE_SLHDSA128S_FALCON1024, body)) if rules.conservative_suite() => {
             body.len() > slhdsa::SIGNATURE_LEN && falcon::is_canonical_encoding(&body[slhdsa::SIGNATURE_LEN..])
+        }
+        Some((SUITE_SLHDSA256S_FALCON1024, body)) if rules.cold_suite() => {
+            body.len() > slhdsa::shake256s::SIGNATURE_LEN
+                && falcon::is_canonical_encoding(&body[slhdsa::shake256s::SIGNATURE_LEN..])
         }
         _ => false,
     }
@@ -1104,6 +1381,11 @@ pub const COMPONENT_FALCON1024: u8 = 0x02;
 /// Component id of the SLH-DSA-SHAKE-128s signature in a v3 component
 /// message (suite 0x0003 only).
 pub const COMPONENT_SLHDSA_SHAKE128S: u8 = 0x03;
+/// Component id of the SLH-DSA-SHAKE-256s signature in a v3 component
+/// message (suite 0x0004 only). Its own id, not 0x03: a component id names
+/// one algorithm and parameter set, so the SLH-DSA messages of suites 0x0003
+/// and 0x0004 differ in the suite AND in the component.
+pub const COMPONENT_SLHDSA_SHAKE256S: u8 = 0x04;
 /// Length of a v3 component message: 12 + 2 + 1 + 32.
 pub const BOUND_COMPONENT_MESSAGE_LEN: usize = 47;
 
@@ -1161,6 +1443,24 @@ pub fn sign_bound(secret_key_bytes: &[u8], digest: &[u8; 32]) -> Result<Vec<u8>,
             gnb_secret::scrub_stack();
             Ok(wrap_envelope(suite, &signed?))
         }
+        SUITE_SLHDSA256S_FALCON1024 => {
+            // Cold body: slh_sk (128) ‖ falcon_sk (2,305). Produce slh_sig
+            // (29,792) ‖ falcon_sig (compact), each component over its own
+            // bound message. SLH-DSA-SHAKE-256s signing takes seconds.
+            if sk_body.len() != slhdsa::shake256s::SECRET_KEY_LEN + FALCON_SECRET_LEN {
+                return Err(CryptoError::InvalidKey("cold secret key wrong length".into()));
+            }
+            let (ssk, fsk) = sk_body.split_at(slhdsa::shake256s::SECRET_KEY_LEN);
+            let signed = slhdsa::shake256s::sign(ssk, &bound_component_message(suite, COMPONENT_SLHDSA_SHAKE256S, digest))
+                .and_then(|mut out| {
+                    out.extend_from_slice(&falcon::sign(fsk, &bound_component_message(suite, COMPONENT_FALCON1024, digest))?);
+                    Ok(out)
+                });
+            // The SHAKE-256s signer reaches past `scrub_stack` in an
+            // unoptimized build (CRY-4, `gnb_secret::DEEP_STACK_SCRUB_BYTES`).
+            gnb_secret::scrub_stack_deep();
+            Ok(wrap_envelope(suite, &signed?))
+        }
         _ => Err(CryptoError::InvalidKey(format!("unknown/reserved suite {:#06x}", suite))),
     }
 }
@@ -1168,16 +1468,19 @@ pub fn sign_bound(secret_key_bytes: &[u8], digest: &[u8; 32]) -> Result<Vec<u8>,
 /// [`sign_bound`] followed by verification under `public_key_bytes`
 /// (enveloped, or the exact raw legacy hybrid key of a carry-over wallet)
 /// with every suite allowed ([`verify_bound_under`] with
-/// [`SuiteRules::HARDENING2`]: whether the conservative suite may be used at
-/// the target height is the producer's check, [`KeySuite::check_allowed_at`]).
-/// The wallet entry point for version-3 transactions.
+/// [`SuiteRules::WIDEST`]: whether the conservative or the cold suite may be
+/// used at the target height is the producer's check,
+/// [`KeySuite::check_allowed_at_gates`]). For a hybrid or conservative key
+/// the verdict is that of [`SuiteRules::HARDENING2`], the rules this check
+/// ran under before suite 0x0004 (`suite4_tests`). The wallet entry point
+/// for version-3 transactions.
 pub fn sign_bound_checked(
     secret_key_bytes: &[u8],
     public_key_bytes: &[u8],
     digest: &[u8; 32],
 ) -> Result<Vec<u8>, CryptoError> {
     let sig = sign_bound(secret_key_bytes, digest)?;
-    if !verify_bound_under(public_key_bytes, digest, &sig, SuiteRules::HARDENING2) {
+    if !verify_bound_under(public_key_bytes, digest, &sig, SuiteRules::WIDEST) {
         return Err(CryptoError::SignFailed(
             "produced signature does not verify under the wallet public key \
              (corrupted or mismatched secret key)".into(),
@@ -1205,6 +1508,15 @@ pub fn verify_bound(public_key_bytes: &[u8], digest: &[u8; 32], signature_bytes:
 /// components verify, each over its own [`bound_component_message`]: Falcon
 /// (component 0x02) first, the cheaper check, then SLH-DSA-SHAKE-128s
 /// (component 0x03, FIPS 205 pure verification, empty context). Never panics.
+///
+/// From the suite-0x0004 height also suite 0x0004, by the same rule: the key
+/// is exactly `B1 0C 04 00 ‖ slh_pk (64) ‖ falcon_pk (1,793)`, the signature
+/// canonical, and BOTH components verify over their own messages for suite
+/// 0x0004: Falcon (component 0x02) first, and only if it holds
+/// SLH-DSA-SHAKE-256s (component 0x04, FIPS 205 pure verification, empty
+/// context), so bytes that are not a signature of the Falcon key never reach
+/// the expensive half. Without that height a suite-0x0004 key or signature is
+/// refused by the first two checks below, exactly like any unknown suite.
 pub fn verify_bound_under(public_key_bytes: &[u8], digest: &[u8; 32], signature_bytes: &[u8], rules: SuiteRules) -> bool {
     #[cfg(test)]
     POLICY_VERIFICATION_CALLS.with(|n| n.set(n.get() + 1));
@@ -1226,6 +1538,20 @@ pub fn verify_bound_under(public_key_bytes: &[u8], digest: &[u8; 32], signature_
         SLHDSA_VERIFICATION_CALLS.with(|n| n.set(n.get() + 1));
         return falcon::verify_canonical(fpk, &bound_component_message(sig_suite, COMPONENT_FALCON1024, digest), fsig)
             && slhdsa::verify(spk, &bound_component_message(sig_suite, COMPONENT_SLHDSA_SHAKE128S, digest), ssig);
+    }
+    if sig_suite == SUITE_SLHDSA256S_FALCON1024 {
+        // `public_key_suite_under` admitted exactly the enveloped length and
+        // `is_canonical_signature_encoding_under` the 29,792-byte split
+        // (both only under rules with the cold suite).
+        let pk_body = &public_key_bytes[SUITE_HEADER_LEN..];
+        let (spk, fpk) = pk_body.split_at(slhdsa::shake256s::PUBLIC_KEY_LEN);
+        let (ssig, fsig) = sig_body.split_at(slhdsa::shake256s::SIGNATURE_LEN);
+        if !falcon::verify_canonical(fpk, &bound_component_message(sig_suite, COMPONENT_FALCON1024, digest), fsig) {
+            return false;
+        }
+        #[cfg(test)]
+        SLHDSA256S_VERIFICATION_CALLS.with(|n| n.set(n.get() + 1));
+        return slhdsa::shake256s::verify(spk, &bound_component_message(sig_suite, COMPONENT_SLHDSA_SHAKE256S, digest), ssig);
     }
     let pk_body = if public_key_bytes.len() == legacy_hybrid_pubkey_len() {
         public_key_bytes
@@ -2954,6 +3280,10 @@ thread_local! {
     /// Suite-0x0003 verifications that reached the component checks (P5-S
     /// cost evidence: a malformed or out-of-regime witness must not get here).
     pub(crate) static SLHDSA_VERIFICATION_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// SLH-DSA-SHAKE-256s verifications of suite 0x0004 actually run (cost
+    /// evidence: the Falcon half is checked first, so a signature that is
+    /// not the Falcon key's never gets here).
+    pub(crate) static SLHDSA256S_VERIFICATION_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 // ── Conservative suite 0x0003 (P5-S) ─────────────────────────────────────────
@@ -2983,7 +3313,13 @@ mod conservative_suite_tests {
         assert_eq!(max_signature_len_for_suite(3), Some(9_322));
         assert_eq!(max_signature_len_for_suite(1), Some(max_signature_len()));
         assert_eq!(max_signature_len_for_suite(2), Some(3_313));
-        assert_eq!(max_signature_len_for_suite(4), None);
+        // Restated with suite 0x0004: 4 was the first unknown suite id when
+        // this test was written; it is the cold suite now (`suite4_tests`),
+        // and the first unknown id is 5.
+        assert_eq!(max_signature_len_for_suite(4), Some(31_258));
+        assert_eq!(max_signature_len_for_suite(5), None);
+        assert_eq!(max_signature_len_for_suite(0), None);
+        assert_eq!(max_signature_len_for_suite(0xFFFF), None);
         // The rule boundary is the second hardening height, inclusive.
         assert_eq!(SuiteRules::at(99, 100), L);
         assert_eq!(SuiteRules::at(100, 100), H);
@@ -3233,3 +3569,7 @@ mod conservative_suite_tests {
         assert!(q.all_released_zeroed(), "a dropped conservative secret key left bytes behind");
     }
 }
+
+// ── Cold suite 0x0004 ────────────────────────────────────────────────────────
+#[cfg(test)]
+mod suite4_tests;
