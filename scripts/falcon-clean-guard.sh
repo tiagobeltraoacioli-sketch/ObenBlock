@@ -22,6 +22,12 @@
 #      (`falcon_native_fp_variants_are_not_linked`,
 #      `mldsa_avx2_and_aarch64_variants_are_not_linked`) find an AVX2/AARCH64
 #      symbol of either scheme in the linked test binary.
+#
+# HQC-256 (P2P handshake version 3, crates/gnb-secret feature `hqc`) is held
+# to the same rule: pqcrypto-hqc 0.2.2 builds PQClean's `clean` HQC only and
+# has no avx2 / neon feature, and the pin is exact. The guard fails if a
+# later release that has one is enabled anywhere, or if a non-clean HQC-256
+# symbol is linked (`hqc256_only_the_clean_variant_is_linked`).
 # Run from the repository root: sh scripts/falcon-clean-guard.sh
 set -eu
 
@@ -40,3 +46,17 @@ cargo test -p gnb-crypto --locked --lib -- --exact \
   crypto::mldsa_one_verdict::mldsa_avx2_and_aarch64_variants_are_not_linked 2>&1 \
   | tee /dev/stderr | grep -q "test result: ok. 2 passed"
 echo "falcon-clean-guard: symbol tripwires ok (Falcon-1024, ML-DSA-65)"
+
+crate=pqcrypto-hqc
+tree=$(cargo tree --workspace --locked --target all -e features -i "$crate")
+if printf '%s\n' "$tree" | grep -Eq "$crate feature \"(avx2|neon|default)\""; then
+  printf '%s\n' "$tree" | grep -E "$crate feature \"(avx2|neon|default)\"" >&2
+  echo "falcon-clean-guard: $crate native (avx2/neon) or default features are enabled" >&2
+  exit 1
+fi
+echo "falcon-clean-guard: feature graph ok (no avx2/neon/default on $crate)"
+
+cargo test -p gnb-secret --locked --features mlkem,hqc --test kem_kat -- --exact \
+  hqc256_only_the_clean_variant_is_linked 2>&1 \
+  | tee /dev/stderr | grep -q "test result: ok. 1 passed"
+echo "falcon-clean-guard: symbol tripwire ok (HQC-256)"

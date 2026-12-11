@@ -41,6 +41,11 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.slh-dsa]
 opt-level = 3
+# HQC-256 (P2P handshake version 3) is three multiplications of 57,637-bit
+# binary polynomials per operation; unoptimized C makes every handshake of
+# the in-process network tests several times slower.
+[profile.dev.package.pqcrypto-hqc]
+opt-level = 3
 # Argon2id is memory-hard by design; unoptimized it makes keystore tests slow.
 [profile.dev.package.argon2]
 opt-level = 3
