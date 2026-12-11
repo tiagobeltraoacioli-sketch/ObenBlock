@@ -1622,9 +1622,9 @@ async fn dispatch(method: &str, params: Option<&Value>, state: &AppState) -> Val
             let addr = params.and_then(|p| p.get(0)).and_then(|v| v.as_str()).unwrap_or("");
             // B1-T11: one read of the holder aggregate (was a walk of every
             // UTXO of the address, ~426,000 for the carryover address).
-            let addr_bytes = parse_address(addr);
+            let addr_bytes = parse_address_id(addr);
             match addr_bytes {
-                Ok(ab) => match state.store.address_balance(&ab, &state.cancel) {
+                Ok(ab) => match state.store.balance_of(&ab, &state.cancel) {
                     // R3 (docs/specs/BLOCH-RPC-V4.md): satoshi amounts are
                     // decimal STRINGS on the wire — V4's supply exceeds both
                     // i64::MAX and JS Number.MAX_SAFE_INTEGER. Display-only
@@ -1633,7 +1633,7 @@ async fn dispatch(method: &str, params: Option<&Value>, state: &AppState) -> Val
                         "satoshis":   sats.to_string(),
                         "gnb":       sats as f64 / 1e8,
                         "utxo_count": utxo_count,
-                        "address":    crate::address::display_address(addr),
+                        "address":    rpc_display_address(addr),
                     }),
                     Err(e) => storage_err_response(&e),
                 },
@@ -1649,7 +1649,11 @@ async fn dispatch(method: &str, params: Option<&Value>, state: &AppState) -> Val
                 Ok((addrs, utxos)) => json!({
                     "addresses_with_balance": addrs,
                     "utxo_entries":           utxos,
-                    "note": "distinct 20-byte addresses currently holding >=1 UTXO (on-chain wallets with a non-zero balance) and their UTXOs; addresses that spent to zero or never held a UTXO are not counted",
+                    "note": if address256_scheduled() {
+                        "distinct single-key destinations (20-byte addresses and 256-bit key-hash addresses) currently holding >=1 UTXO (on-chain wallets with a non-zero balance) and their UTXOs; addresses that spent to zero or never held a UTXO are not counted"
+                    } else {
+                        "distinct 20-byte addresses currently holding >=1 UTXO (on-chain wallets with a non-zero balance) and their UTXOs; addresses that spent to zero or never held a UTXO are not counted"
+                    },
                 }),
                 Err(e) => stats_err_response(&e),
             }
@@ -1720,10 +1724,12 @@ async fn dispatch(method: &str, params: Option<&Value>, state: &AppState) -> Val
             let limit = params.and_then(|p| p.get(1)).and_then(|v| v.as_u64())
                 .map(|n| usize::try_from(n).unwrap_or(usize::MAX).min(GETUTXOS_MAX))
                 .unwrap_or(GETUTXOS_MAX);
-            // Single-key (gnb1q…, 20-byte script) or policy (gnb1m…, 33-byte
-            // script) address. The address index is keyed by the FULL script,
-            // so the lookup must use all of it (a 20-byte prefix never matches
-            // a policy entry); results are still filtered on the full script.
+            // Single-key (gnb1q…, 20-byte script), policy (gnb1m…, 33-byte
+            // script) or, where the form is scheduled, 256-bit single-key
+            // (obb1r…, 33-byte script) address. The address index is keyed by
+            // the FULL script, so the lookup must use all of it (a 20-byte
+            // prefix never matches a 33-byte entry); results are still
+            // filtered on the full script.
             match state.store.get_utxos_for_address_limited(&spk, limit) {
                     Ok((utxos, truncated)) => {
                         let utxos: Vec<_> = utxos.into_iter()
@@ -1781,7 +1787,7 @@ async fn dispatch(method: &str, params: Option<&Value>, state: &AppState) -> Val
                             }
                         }
                         let mut result = json!({
-                            "address":    crate::address::display_address(addr),
+                            "address":    rpc_display_address(addr),
                             "utxo_count": list.len(),
                             "returned":   list.len(),
                             "truncated":  truncated,
@@ -2354,10 +2360,10 @@ async fn dispatch(method: &str, params: Option<&Value>, state: &AppState) -> Val
             }
             let offset = offset as usize;
 
-            let addr_bytes = parse_address(addr);
+            let addr_bytes = parse_address_id(addr);
             match addr_bytes {
                 Ok(addr_hash) => {
-                    match state.store.query_address_history(&addr_hash, start_height, end_height, limit, offset) {
+                    match state.store.query_history_of(&addr_hash, start_height, end_height, limit, offset) {
                         Ok(entries) => {
                             let tip = selected_tip_height(&state);
                             // B1-T11: the whole history is counted by the
@@ -2369,13 +2375,13 @@ async fn dispatch(method: &str, params: Option<&Value>, state: &AppState) -> Val
                             // `total_available` is null and `total_at_least`
                             // says how many there are at least.
                             let counter = if start_height == 0 && end_height >= tip {
-                                state.store.address_history_count(&addr_hash).ok().flatten()
+                                state.store.history_count_of(&addr_hash).ok().flatten()
                             } else {
                                 None
                             };
                             let total = match counter {
                                 Some(n) => Some(n),
-                                None => match state.store.count_address_history_capped(
+                                None => match state.store.count_history_of_capped(
                                     &addr_hash, start_height, end_height, LISTTX_COUNT_CAP, &state.cancel)
                                 {
                                     Ok(n) if n >= LISTTX_COUNT_CAP => None,
@@ -2398,7 +2404,7 @@ async fn dispatch(method: &str, params: Option<&Value>, state: &AppState) -> Val
                                 })
                             }).collect();
                             json!({
-                                "address":         crate::address::display_address(addr),
+                                "address":         rpc_display_address(addr),
                                 "count":           txs.len(),
                                 "total_available": total,
                                 "total_at_least":  total.unwrap_or(LISTTX_COUNT_CAP),
@@ -2603,14 +2609,14 @@ async fn dispatch(method: &str, params: Option<&Value>, state: &AppState) -> Val
                 .and_then(|a| a.first())
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let addr_hash = match parse_address(addr_str) {
+            let addr_hash = match parse_address_id(addr_str) {
                 Ok(hash) => hash,
                 Err(error) => return json!({ "error": error }),
             };
 
-            match crate::analytics::address_info(&state.store, &state.mempool, addr_str, &addr_hash) {
+            match crate::analytics::address_info_of(&state.store, &state.mempool, addr_str, &addr_hash) {
                 Ok(info) => json!({
-                    "address":           crate::address::display_address(&info.address),
+                    "address":           rpc_display_address(&info.address),
                     // R3: satoshi amounts → decimal strings.
                     "balance_sats":      info.balance_sats.to_string(),
                     "balance_gnb":      info.balance_gnb,
@@ -2773,18 +2779,18 @@ async fn dispatch(method: &str, params: Option<&Value>, state: &AppState) -> Val
             let addr = params.and_then(|p| p.get(0)).and_then(|v| v.as_str()).unwrap_or("");
             let height = params.and_then(|p| p.get(1)).and_then(|v| v.as_u64()).unwrap_or(0);
 
-            let addr_bytes = parse_address(addr);
+            let addr_bytes = parse_address_id(addr);
             match addr_bytes {
                 Ok(addr_hash) => {
                     // NET-12: streamed and cancellable (heavy method).
-                    match state.store.balance_at_height_cancellable(&addr_hash, height, &state.cancel) {
+                    match state.store.balance_at_height_of(&addr_hash, height, &state.cancel) {
                         Ok((balance, _)) => {
-                            let tx_count = match state.store.count_address_history_cancellable(&addr_hash, 0, height, &state.cancel) {
+                            let tx_count = match state.store.count_history_of_capped(&addr_hash, 0, height, u64::MAX, &state.cancel) {
                                 Ok(n) => n,
                                 Err(_) => return json!({ "error": "cancelled" }),
                             };
                             json!({
-                                "address":               crate::address::display_address(addr),
+                                "address":               rpc_display_address(addr),
                                 "height":                height,
                                 // R3: satoshi amount → decimal string.
                                 "balance_sats":          balance.to_string(),
@@ -2866,9 +2872,62 @@ fn parse_address(addr: &str) -> Result<[u8; 20], String> {
     Ok(*address.hash())
 }
 
-/// UTXO indices use the full output script, including the policy tag/hash.
+/// Whether this node's network has the 256-bit single-key output form on
+/// its schedule (`core::address256_activation`). Where it has not (every
+/// network at the default), no such output can exist and the address
+/// methods answer a 256-bit address string exactly as before the form
+/// existed: an invalid address.
+fn address256_scheduled() -> bool {
+    crate::core::address256_activation::address256_activation_height() != crate::core::activation::NEVER
+}
+
+/// Whether `addr` is to be read as a 256-bit single-key address here.
+fn is_rpc_address256(addr: &str) -> bool {
+    address256_scheduled()
+        && crate::address::KeyHash256Address::is_candidate(addr, crate::address::process_family())
+}
+
+/// A single-key destination for the holder and history indices:
+/// [`parse_address`], or, where the form is scheduled, a 256-bit single-key
+/// address (the indices file it under its whole script).
+fn parse_address_id(addr: &str) -> Result<crate::storage::indexer::AddrId, String> {
+    use crate::storage::indexer::AddrId;
+    if is_rpc_address256(addr) {
+        let address = crate::address::KeyHash256Address::parse_in(addr, crate::address::process_family())
+            .map_err(address_query_error)?;
+        require_rpc_address_network(address.network()).map_err(address_query_error)?;
+        return AddrId::from_script(&address.script_pubkey()).ok_or_else(|| "invalid address".to_string());
+    }
+    parse_address(addr).map(AddrId::KeyHash)
+}
+
+/// [`crate::address::display_address`], or the canonical spelling of a
+/// 256-bit single-key address where the form is scheduled.
+fn rpc_display_address(addr: &str) -> String {
+    if is_rpc_address256(addr) {
+        return crate::address::normalize_address_any_in(addr, crate::address::process_family());
+    }
+    crate::address::display_address(addr)
+}
+
+/// The address a holder or history index id is shown as: for a 20-byte key
+/// hash [`crate::address::display_hash`]; for a 256-bit key-hash script its
+/// ADDRESS-V2 version-3 string on ObenBlock and `None` on GnB, which has no
+/// such address (and no such output).
+fn addr_id_address(id: &crate::storage::indexer::AddrId) -> Option<String> {
+    crate::address::script_address_in(
+        id.script(), crate::core::node_chain_id().network(), crate::address::process_family())
+}
+
+/// UTXO indices use the full output script, including the policy tag/hash
+/// and, where the form is scheduled, the 256-bit single-key tag/hash.
 fn parse_rpc_destination(addr: &str) -> Result<Vec<u8>, String> {
-    let (network, script) = crate::address::destination_script_in(addr, crate::address::process_family()).map_err(address_query_error)?;
+    let family = crate::address::process_family();
+    let (network, script) = if is_rpc_address256(addr) {
+        crate::address::destination_script_any_in(addr, family)
+    } else {
+        crate::address::destination_script_in(addr, family)
+    }.map_err(address_query_error)?;
     require_rpc_address_network(network).map_err(address_query_error)?;
     Ok(script)
 }
@@ -2879,12 +2938,19 @@ fn parse_rpc_destination(addr: &str) -> Result<Vec<u8>, String> {
 /// The canonical and Bech32m forms are the process's address family
 /// (`obb1…` on ObenBlock, which also accepts every GnB form).
 fn validate_rpc_address(addr: &str, verbose: bool) -> Value {
-    use crate::address::{Address, Network, PolicyAddress};
+    use crate::address::{Address, KeyHash256Address, Network, PolicyAddress};
     let family = crate::address::process_family();
     let field = if verbose { "valid" } else { "isvalid" };
     let mut result = json!({ "address": addr });
     result[field] = json!(false);
-    let (network, script) = match crate::address::destination_script_in(addr, family) {
+    // A 256-bit single-key address is read only where the form is scheduled;
+    // elsewhere the answer is the one the string always had.
+    let parsed = if is_rpc_address256(addr) {
+        crate::address::destination_script_any_in(addr, family)
+    } else {
+        crate::address::destination_script_in(addr, family)
+    };
+    let (network, script) = match parsed {
         Ok(parsed) => parsed,
         Err(error) => {
             result["reason"] = json!(error.to_string());
@@ -2910,6 +2976,24 @@ fn validate_rpc_address(addr: &str, verbose: bool) -> Value {
     } else if let Some(address) = PolicyAddress::from_script(&script, network) {
         (address.to_string_in(family), address.to_bech32m_in(family), hex::encode(&script[1..]),
             family.policy_prefix(network))
+    } else if let Some(address) = KeyHash256Address::from_script(&script, network) {
+        // One spelling: the ADDRESS-V2 version-3 string is the canonical
+        // address and the Bech32m form at once. `prefix` is the human-readable
+        // part with the separator and the version character.
+        let text = address.to_string();
+        let prefix = text.split_at(text.rfind('1').map_or(0, |i| i + 2)).0.to_string();
+        let height = crate::core::address256_activation::address256_activation_height();
+        result[field] = json!(true);
+        result["canonical_address"] = json!(text);
+        result["bech32m"] = json!(text);
+        result["kind"] = json!("single-key-256");
+        // Payable only in a block at or above this height.
+        result["activation_height"] = json!(height);
+        if verbose {
+            result["hash_hex"] = json!(hex::encode(address.hash()));
+            result["prefix"] = json!(prefix);
+        }
+        return result;
     } else {
         result["reason"] = json!("unsupported address script");
         return result;

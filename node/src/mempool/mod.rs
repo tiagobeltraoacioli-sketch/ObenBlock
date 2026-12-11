@@ -1373,12 +1373,23 @@ impl Mempool {
         addr_hash: &[u8; 20],
         utxo_lookup: Option<&dyn Fn(&[u8; 32], u32) -> Option<crate::core::TxOutput>>,
     ) -> Vec<AddressTxInfo> {
+        self.txs_affecting_script(addr_hash, utxo_lookup)
+    }
+
+    /// [`Self::txs_affecting_address`] for any output script, compared
+    /// whole (a 20-byte key hash, or the 33-byte script of a 256-bit key
+    /// hash).
+    pub fn txs_affecting_script(
+        &self,
+        addr_hash: &[u8],
+        utxo_lookup: Option<&dyn Fn(&[u8; 32], u32) -> Option<crate::core::TxOutput>>,
+    ) -> Vec<AddressTxInfo> {
         let g = self.inner.read();
         let mut results = Vec::new();
 
         for (txid, entry) in g.txs.iter() {
             let incoming: u64 = entry.tx.outputs.iter()
-                .filter(|o| o.script_pubkey.as_slice() == addr_hash.as_slice())
+                .filter(|o| o.script_pubkey.as_slice() == addr_hash)
                 .map(|o| o.value)
                 .sum();
 
@@ -1386,7 +1397,7 @@ impl Mempool {
                 entry.tx.inputs.iter()
                     .filter_map(|inp| {
                         let utxo = lookup(&inp.prev_txid, inp.prev_index)?;
-                        if utxo.script_pubkey.as_slice() == addr_hash.as_slice() {
+                        if utxo.script_pubkey.as_slice() == addr_hash {
                             Some(utxo.value)
                         } else {
                             None
@@ -1424,6 +1435,16 @@ impl Mempool {
         addr_hash: &[u8; 20],
         utxo_lookup: Option<&dyn Fn(&[u8; 32], u32) -> Option<crate::core::TxOutput>>,
     ) -> (u64, u64) {
+        self.pending_balance_for_script(addr_hash, utxo_lookup)
+    }
+
+    /// [`Self::pending_balance_for`] for any output script, compared whole
+    /// (a 20-byte key hash, or the 33-byte script of a 256-bit key hash).
+    pub fn pending_balance_for_script(
+        &self,
+        addr_hash: &[u8],
+        utxo_lookup: Option<&dyn Fn(&[u8; 32], u32) -> Option<crate::core::TxOutput>>,
+    ) -> (u64, u64) {
         // B1-R2-11: totals need no history vector, cloned PQ signatures,
         // or timestamp sort. O(total inputs + outputs), constant auxiliary
         // space; preserve the history query's matching/missing-input and
@@ -1432,13 +1453,13 @@ impl Mempool {
         let (mut incoming, mut outgoing) = (0u64, 0u64);
         for entry in g.txs.values() {
             incoming += entry.tx.outputs.iter()
-                .filter(|o| o.script_pubkey.as_slice() == addr_hash.as_slice())
+                .filter(|o| o.script_pubkey.as_slice() == addr_hash)
                 .map(|o| o.value)
                 .sum::<u64>();
             if let Some(lookup) = utxo_lookup {
                 outgoing += entry.tx.inputs.iter()
                     .filter_map(|inp| lookup(&inp.prev_txid, inp.prev_index))
-                    .filter(|o| o.script_pubkey.as_slice() == addr_hash.as_slice())
+                    .filter(|o| o.script_pubkey.as_slice() == addr_hash)
                     .map(|o| o.value)
                     .sum::<u64>();
             }

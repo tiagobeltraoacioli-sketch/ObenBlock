@@ -22,6 +22,10 @@ pub mod liveness;      // stall relief, faster leak, witness exits (ObenBlock, D
 pub mod carryover;
 pub mod activation;
 pub mod activation_kes_hash; // gate of the witness key version 2 (DESIGN-powit-kes-hash.md)
+/// Activation schedule of the 256-bit single-key output form (its own gate).
+pub mod address256_activation;
+/// The 256-bit single-key output form: `0x04 ‖ SHA3-256(enveloped public key)`.
+pub mod key_hash256;
 
 /// Sighash v2/v3, the transaction-version activation rule and the shared
 /// input-script (witness + signature) rules (audit CRY-1/2/3, MEM-5).

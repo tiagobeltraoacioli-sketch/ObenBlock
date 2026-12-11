@@ -103,6 +103,14 @@ For `pkh(KEY)`:
 script = SHA3(exact KEY bytes)[0:20]
 ```
 
+`pkh(KEY)` is this 20-byte form on every network. ObenBlock's 256-bit
+single-key output (`04 || SHA3(enveloped KEY)`, 33 bytes;
+[DESIGN-address-256.md](DESIGN-address-256.md)) has **no descriptor
+expression**: a descriptor cannot name it, and the addresses a descriptor
+derives are legacy single-key addresses. The 256-bit address of a key is
+derived by the wallet from the key itself (`gnb-wallet address
+--address256`).
+
 For a policy, let `n` be its number of keys and `m` its threshold:
 
 ```text

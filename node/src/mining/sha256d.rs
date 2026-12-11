@@ -285,7 +285,8 @@ pub fn stratum_object(header: &[u8; sha256d::POW_HEADER_LEN], coinb1: &[u8], coi
 }
 
 /// Build the [`HeaderJob`] of `tmpl` paying `script_pubkey` (an output kind
-/// the chain accepts, `core::policy::output_kind`) with `extranonce`, for a
+/// the chain accepts at the template's height,
+/// `template::check_external_coinbase_script`) with `extranonce`, for a
 /// node whose clock reads `now` (the job's time is the window's `curtime`).
 /// Runs the template self-check (`template::assemble_block`) and checks that
 /// the coinbase split and [`header_merkle_root`] reproduce the block's own
@@ -298,11 +299,7 @@ pub fn header_job(
     now: u64,
 ) -> Result<HeaderJob, String> {
     merkle_rule(tmpl)?;
-    if script_pubkey.len() > template::EXTERNAL_COINBASE_MAX_SPK || core::policy::output_kind(script_pubkey).is_none() {
-        return Err(format!(
-            "coinbase script_pubkey ({} bytes) is not a supported output (a 20-byte key hash or a 33-byte spend policy)",
-            script_pubkey.len()));
-    }
+    template::check_external_coinbase_script(script_pubkey, tmpl.height)?;
     sha256d::check_parents(&tmpl.parents, core::MAX_PARENTS)
         .map_err(|e| format!("template parents are not in SHA-256d header order: {e}"))?;
     let window = time_window(tmpl, now);

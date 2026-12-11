@@ -1166,6 +1166,45 @@ impl Keypair {
         Sha3_256::digest(&self.public_key)[..20].to_vec()
     }
 
+    /// The key's 256-bit single-key address (`core::key_hash256`,
+    /// docs/DESIGN-address-256.md): `obb1r…` / `tobb1r…`, committing to the
+    /// whole SHA3-256 of the enveloped public key. Derived from the public
+    /// key each time: nothing about it is stored in the keystore, whose
+    /// `address` stays the legacy string its associated data binds, so every
+    /// existing keystore has one and opens exactly as before. The form
+    /// exists on ObenBlock only, and is an output there from its activation
+    /// height (`payment::check_key_hash256_active`).
+    pub fn address256(&self) -> Result<crate::address::KeyHash256Address, String> {
+        crate::address::KeyHash256Address::from_public_key(&self.public_key, self.network()?)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The 33-byte script of [`Self::address256`] (`0x04 ‖ hash32`).
+    pub fn address256_bytes(&self) -> Result<Vec<u8>, String> {
+        crate::core::key_hash256::script_for_public_key(&self.public_key).map_err(|e| e.to_string())
+    }
+
+    /// The script a payment from `form` spends and returns its change to.
+    pub fn source_script(&self, form: SourceForm) -> Result<Vec<u8>, String> {
+        match form {
+            SourceForm::Legacy => Ok(self.address_bytes()),
+            SourceForm::KeyHash256 => self.address256_bytes(),
+        }
+    }
+
+    /// The public key a witness spending `form` carries: the key as stored
+    /// for the legacy script (raw for a carry-over key, which is what that
+    /// script commits to), the enveloped encoding for the 256-bit script
+    /// (the only encoding consensus accepts there).
+    pub fn witness_public_key(&self, form: SourceForm) -> Result<std::borrow::Cow<'_, [u8]>, String> {
+        match form {
+            SourceForm::Legacy => Ok(std::borrow::Cow::Borrowed(&self.public_key)),
+            SourceForm::KeyHash256 => {
+                crate::core::key_hash256::enveloped_public_key(&self.public_key).map_err(|e| e.to_string())
+            }
+        }
+    }
+
     // ── Keystore ──────────────────────────────────────────────────────────────
 
     pub fn save_encrypted(&self, path: &Path, password: &str) -> Result<(), String> {
@@ -1690,6 +1729,29 @@ impl std::fmt::Debug for Keypair {
 
 // ── TX builder ────────────────────────────────────────────────────────────────
 
+/// Which of a key's two single-key scripts a payment spends (and returns its
+/// change to). One payment uses one: the change is exempt from the 1% only
+/// when it returns to the script the inputs spend (the consensus rule,
+/// `core::paid_to_others_sat`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum SourceForm {
+    /// The legacy 20-byte script, `SHA3-256(public key)[..20]`.
+    #[default]
+    Legacy,
+    /// The 256-bit script, `0x04 ‖ SHA3-256(enveloped public key)`.
+    KeyHash256,
+}
+
+impl SourceForm {
+    /// The name the CLIs use (`--from legacy|address256`).
+    pub const fn name(self) -> &'static str {
+        match self {
+            SourceForm::Legacy => "legacy",
+            SourceForm::KeyHash256 => "address256",
+        }
+    }
+}
+
 pub struct TxBuilder;
 
 impl TxBuilder {
@@ -1727,9 +1789,10 @@ impl TxBuilder {
 
     /// Build and sign a transaction paying exactly `outputs` (in order),
     /// change last, back to the wallet. Every output must be a valid script
-    /// (a 20-byte key hash or a 33-byte policy script) and at least the dust
-    /// threshold. `next_block_height` selects the transaction version and
-    /// sighash, as in [`Self::build`].
+    /// (a 20-byte key hash, a 33-byte policy script or, from its activation
+    /// height on the wallet's chain, a 256-bit single-key script) and at
+    /// least the dust threshold. `next_block_height` selects the transaction
+    /// version and sighash, as in [`Self::build`].
     pub fn build_outputs(
         keypair:         &Keypair,
         available_utxos: &[(Vec<u8>, u32, TxOutput)],
@@ -1742,9 +1805,15 @@ impl TxBuilder {
         }
         let mut amount_sats: u64 = 0;
         for o in &outputs {
-            // A 20-byte key hash or a 33-byte policy script (core::policy).
+            // A 20-byte key hash or a 33-byte policy script (core::policy),
+            // or a 256-bit single-key script (core::key_hash256) where the
+            // block at `next_block_height` accepts one.
             if crate::core::policy::output_kind(&o.script_pubkey).is_none() {
-                return Err("destination must be a 20-byte key hash or a 33-byte policy script".into());
+                if !crate::core::key_hash256::is_script(&o.script_pubkey) {
+                    return Err("destination must be a 20-byte key hash or a 33-byte policy script".into());
+                }
+                payment::key_hash256_active_at(
+                    next_block_height, crate::core::ChainId::for_network(keypair.network()?))?;
             }
             if o.value < crate::core::DUST_THRESHOLD {
                 return Err("output below the dust threshold".into());
@@ -1839,6 +1908,35 @@ impl TxBuilder {
             return Err("destination address network differs from wallet".into());
         }
         Self::build_payment_to_spk(keypair, utxos, to.hash(), amount, opts)
+    }
+
+    /// [`Self::build_payment`] from either of the key's single-key scripts
+    /// (`source`) to an output script: a 20-byte key hash or, from the
+    /// form's activation height, a 33-byte 256-bit key hash
+    /// (`payment::build_payment`). `to_network` is the network the
+    /// destination address named. Every input must be locked by the source
+    /// script and the change returns to it. With `SourceForm::Legacy` and a
+    /// 20-byte destination this is [`Self::build_payment`] exactly.
+    pub fn build_payment_from(
+        keypair: &Keypair,
+        utxos:   &[Utxo],
+        source:  SourceForm,
+        to_spk:  &[u8],
+        to_network: Network,
+        amount:  u64,
+        opts:    &PaymentOptions<'_>,
+    ) -> Result<BuiltPayment, String> {
+        let network = keypair.network()?;
+        if to_network != network {
+            return Err("destination address network differs from wallet".into());
+        }
+        let chain_id = crate::core::ChainId::for_network(network);
+        let own_spk = keypair.source_script(source)?;
+        let witness_key = keypair.witness_public_key(source)?;
+        payment::build_payment(
+            utxos, to_spk, amount, &own_spk, &witness_key,
+            chain_id, opts, &|digest, version| keypair.sign_tx_digest(digest, version),
+        )
     }
 
     /// Outpoints [`Self::build_payment`] would spend, chosen on the claimed

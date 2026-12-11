@@ -349,6 +349,134 @@ pub fn destination_script_in(s: &str, family: AddressFamily) -> Result<(Network,
     Ok((a.network(), a.hash().to_vec()))
 }
 
+// ── 256-bit single-key addresses (core::key_hash256; ObenBlock only) ─────────
+
+/// Address of a 256-bit single-key output, `0x04 ‖ SHA3-256(enveloped public
+/// key)` (`core::key_hash256`, docs/DESIGN-address-256.md): ADDRESS-V2 format
+/// version 3 (docs/ADDRESS-V2.md), Bech32m with ObenBlock's HRPs, `obb1r…`
+/// on mainnet (64 characters) and `tobb1r…` on regtest (65).
+///
+/// The form exists on ObenBlock only. There is no legacy (hex) spelling and
+/// no GnB spelling: a GnB parser refuses these strings as it always did.
+/// Parsing a string says nothing about whether the form is active at a given
+/// height: a producer checks `key_hash256::OutputRules` before paying one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KeyHash256Address {
+    hash: [u8; 32],
+    network: Network,
+}
+
+impl KeyHash256Address {
+    pub fn from_hash(hash: [u8; 32], network: Network) -> Self {
+        Self { hash, network }
+    }
+
+    /// The address of a 256-bit single-key output script (`0x04 ‖ hash32`);
+    /// `None` for every other script.
+    pub fn from_script(script: &[u8], network: Network) -> Option<Self> {
+        crate::core::key_hash256::script_hash(script).map(|hash| Self { hash, network })
+    }
+
+    /// The address of a public key: the hash of its enveloped encoding, so
+    /// the raw and the enveloped encoding of one hybrid key give one address
+    /// (`key_hash256::hash_public_key`).
+    pub fn from_public_key(
+        public_key: &[u8],
+        network: Network,
+    ) -> Result<Self, crate::core::key_hash256::KeyHash256Error> {
+        crate::core::key_hash256::hash_public_key(public_key).map(|hash| Self { hash, network })
+    }
+
+    /// The whole 32-byte SHA3-256 of the enveloped public key.
+    pub fn hash(&self) -> &[u8; 32] {
+        &self.hash
+    }
+
+    pub fn network(&self) -> Network {
+        self.network
+    }
+
+    /// The 33-byte output script (`0x04 ‖ hash`).
+    pub fn script_pubkey(&self) -> Vec<u8> {
+        crate::core::key_hash256::script(&self.hash)
+    }
+
+    /// Whether `s` has the shape of a version-3 string that `family` reads
+    /// (ObenBlock only): an ObenBlock HRP, the separator and the version
+    /// word `r`, in either case.
+    pub fn is_candidate(s: &str, family: AddressFamily) -> bool {
+        bech32m::is_v3_candidate(s, family)
+    }
+
+    /// Parse a version-3 string. Refused: every other version or kind, a
+    /// payload that is not exactly 32 bytes, mixed case, a GnB HRP, and any
+    /// string when `family` is GnB.
+    pub fn parse_in(s: &str, family: AddressFamily) -> Result<Self, AddressError> {
+        if !bech32m::is_v3_candidate(s, family) {
+            return Err(AddressError::BadPrefix);
+        }
+        let (network, hash) = bech32m::decode_address256(s, family)?;
+        Ok(Self { hash, network })
+    }
+}
+
+/// The canonical (lowercase) version-3 string.
+impl std::fmt::Display for KeyHash256Address {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&bech32m::encode_address256(self.network, &self.hash))
+    }
+}
+
+/// [`destination_script_in`] plus the 256-bit single-key form: a version-3
+/// string (`obb1r…`/`tobb1r…`, ObenBlock only) gives its 33-byte
+/// `0x04 ‖ hash32` script; every other string is parsed exactly as
+/// [`destination_script_in`] does.
+///
+/// A separate function, so that every caller of [`destination_script_in`]
+/// (the pinned web-wallet core among them) keeps refusing the new strings
+/// until it is moved here on purpose. The caller must still require the
+/// expected network and, before paying the script, that the form is active
+/// (`key_hash256::OutputRules`).
+pub fn destination_script_any_in(s: &str, family: AddressFamily) -> Result<(Network, Vec<u8>), AddressError> {
+    if bech32m::is_v3_candidate(s, family) {
+        let a = KeyHash256Address::parse_in(s, family)?;
+        return Ok((a.network(), a.script_pubkey()));
+    }
+    destination_script_in(s, family)
+}
+
+/// [`normalize_legacy_address_in`] plus the 256-bit single-key form: a valid
+/// version-3 string is shown in its canonical lowercase spelling; a
+/// malformed one is returned unchanged, so the caller's parser reports the
+/// error.
+pub fn normalize_address_any_in(s: &str, family: AddressFamily) -> String {
+    if bech32m::is_v3_candidate(s, family) {
+        return match KeyHash256Address::parse_in(s, family) {
+            Ok(a) => a.to_string(),
+            Err(_) => s.to_string(),
+        };
+    }
+    normalize_legacy_address_in(s, family)
+}
+
+/// The address string of an output script as `family` writes it: the legacy
+/// single-key string of a 20-byte script, the legacy policy string of a
+/// `0x02 ‖ hash32` script and, on ObenBlock, the version-3 string of a
+/// `0x04 ‖ hash32` script. `None` for any other script (and for the 256-bit
+/// form on GnB, which has no such address).
+pub fn script_address_in(script: &[u8], network: Network, family: AddressFamily) -> Option<String> {
+    if let Ok(hash) = <[u8; 20]>::try_from(script) {
+        return Some(Address::from_hash(hash, network).to_string_in(family));
+    }
+    if let Some(p) = PolicyAddress::from_script(script, network) {
+        return Some(p.to_string_in(family));
+    }
+    match family {
+        AddressFamily::ObenBlock => KeyHash256Address::from_script(script, network).map(|a| a.to_string()),
+        AddressFamily::Gnb => None,
+    }
+}
+
 // ──────────────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -673,5 +801,101 @@ mod tests {
         let a = Address::from_hash([7u8; 20], Network::Testnet);
         assert_eq!(destination_script(&a.to_string()).unwrap(), (Network::Testnet, vec![7u8; 20]));
         assert!(destination_script("gnb1zzz").is_err());
+    }
+
+    #[test]
+    fn key_hash256_address_round_trips_on_obenblock_only() {
+        let ob = AddressFamily::ObenBlock;
+        for (network, head, len) in [(Network::Mainnet, "obb1rq", 64), (Network::Testnet, "tobb1rq", 65)] {
+            let a = KeyHash256Address::from_hash([0x5C; 32], network);
+            let s = a.to_string();
+            assert!(s.starts_with(head) && s.len() == len, "{s}");
+            assert_eq!(a.script_pubkey().len(), 33);
+            assert_eq!(a.script_pubkey()[0], 0x04);
+            assert_eq!(a.script_pubkey()[1..], [0x5C; 32]);
+            assert_eq!(KeyHash256Address::from_script(&a.script_pubkey(), network), Some(a));
+            assert_eq!(KeyHash256Address::parse_in(&s, ob), Ok(a));
+            assert_eq!(KeyHash256Address::parse_in(&s.to_ascii_uppercase(), ob), Ok(a));
+            assert_eq!(destination_script_any_in(&s, ob), Ok((network, a.script_pubkey())));
+            assert_eq!(normalize_address_any_in(&s.to_ascii_uppercase(), ob), s);
+            assert_eq!(script_address_in(&a.script_pubkey(), network, ob), Some(s.clone()));
+            // GnB has no such address, in or out.
+            assert!(!KeyHash256Address::is_candidate(&s, AddressFamily::Gnb));
+            assert_eq!(KeyHash256Address::parse_in(&s, AddressFamily::Gnb), Err(AddressError::BadPrefix));
+            assert!(destination_script_any_in(&s, AddressFamily::Gnb).is_err());
+            assert_eq!(normalize_address_any_in(&s, AddressFamily::Gnb), s);
+            assert_eq!(script_address_in(&a.script_pubkey(), network, AddressFamily::Gnb), None);
+            // The parsers that predate the form keep refusing the string.
+            assert!(destination_script_in(&s, ob).is_err());
+            assert!(destination_script(&s).is_err());
+            assert!(Address::parse_in(&s, ob).is_err());
+            assert!(PolicyAddress::parse_in(&s, ob).is_err());
+            assert_eq!(normalize_legacy_address_in(&s.to_ascii_uppercase(), ob), s.to_ascii_uppercase());
+            // One changed character, mixed case, the other network's HRP.
+            let mut bad = s.clone().into_bytes();
+            let last = bad.len() - 1;
+            bad[last] = if bad[last] == b'q' { b'p' } else { b'q' };
+            assert_eq!(KeyHash256Address::parse_in(std::str::from_utf8(&bad).unwrap(), ob), Err(AddressError::BadChecksum));
+            let mixed = format!("{}{}", s[..1].to_ascii_uppercase(), &s[1..]);
+            assert!(KeyHash256Address::parse_in(&mixed, ob).is_err());
+            assert_eq!(normalize_address_any_in(&mixed, ob), mixed);
+        }
+        // Not a script of the form: no address.
+        assert_eq!(KeyHash256Address::from_script(&[0x02; 33], Network::Mainnet), None);
+        assert_eq!(KeyHash256Address::from_script(&[0x04; 32], Network::Mainnet), None);
+        assert_eq!(KeyHash256Address::from_script(&[0x04; 20], Network::Mainnet), None);
+    }
+
+    /// Every other destination goes through `destination_script_any_in`
+    /// unchanged, and the three scripts of one 32-byte value are three
+    /// different destinations with three different strings.
+    #[test]
+    fn the_256_bit_form_never_reads_or_writes_another_form() {
+        let ob = AddressFamily::ObenBlock;
+        let hash = [0x9E; 32];
+        let kh256 = KeyHash256Address::from_hash(hash, Network::Mainnet);
+        let policy = PolicyAddress::from_script(&[&[0x02u8][..], &hash[..]].concat(), Network::Mainnet).unwrap();
+        let mut h20 = [0u8; 20];
+        h20.copy_from_slice(&hash[..20]);
+        let legacy = Address::from_hash(h20, Network::Mainnet);
+        let strings = [
+            kh256.to_string(),
+            policy.to_string_in(ob),
+            policy.to_bech32m_in(ob),
+            legacy.to_string_in(ob),
+            legacy.to_bech32m_in(ob),
+        ];
+        let scripts: Vec<Vec<u8>> =
+            strings.iter().map(|s| destination_script_any_in(s, ob).unwrap().1).collect();
+        assert_eq!(scripts[0], kh256.script_pubkey());
+        assert_eq!(scripts[1], policy.script_pubkey());
+        assert_eq!(scripts[2], policy.script_pubkey());
+        assert_eq!(scripts[3], h20.to_vec());
+        assert_eq!(scripts[4], h20.to_vec());
+        assert_ne!(scripts[0], scripts[1]);
+        for s in &strings[1..] {
+            assert_eq!(destination_script_any_in(s, ob), destination_script_in(s, ob), "{s}");
+            assert_eq!(normalize_address_any_in(s, ob), normalize_legacy_address_in(s, ob), "{s}");
+            assert!(KeyHash256Address::parse_in(s, ob).is_err(), "{s}");
+        }
+        assert_eq!(script_address_in(&scripts[1], Network::Mainnet, ob), Some(strings[1].clone()));
+        assert_eq!(script_address_in(&scripts[3], Network::Mainnet, ob), Some(strings[3].clone()));
+        assert_eq!(script_address_in(&[0x05; 33], Network::Mainnet, ob), None);
+        assert_eq!(script_address_in(&[], Network::Mainnet, ob), None);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "generates a hybrid key through the PQClean C code, which Miri cannot execute")]
+    fn key_hash256_address_of_a_key_is_the_hash_of_its_enveloped_encoding() {
+        let (pk, _) = crypto::generate_keypair_from_seed(&[0x21; 32]).unwrap();
+        let a = KeyHash256Address::from_public_key(&pk, Network::Mainnet).unwrap();
+        let whole: [u8; 32] = Sha3_256::digest(&pk).into();
+        assert_eq!(a.hash(), &whole);
+        // The raw encoding of the same key names the same address.
+        assert_eq!(KeyHash256Address::from_public_key(&pk[4..], Network::Mainnet), Ok(a));
+        // The legacy address of the enveloped key is the first 20 bytes of
+        // the same hash: the same owner, a different script.
+        assert_eq!(Address::from_pubkey(&pk, Network::Mainnet).hash()[..], whole[..20]);
+        assert!(KeyHash256Address::from_public_key(b"not a key", Network::Mainnet).is_err());
     }
 }

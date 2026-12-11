@@ -54,6 +54,13 @@ not only to policy spends.
 
 ## Validation
 
+A policy spend may pay a legacy single-key address, a policy address or,
+on ObenBlock from the activation height of the 256-bit single-key output
+([DESIGN-address-256.md](DESIGN-address-256.md)), a 256-bit single-key
+script. The wallet library checks the height where it is known
+(`PolicySpend::target_height`, `PqPsbt::review`); the `gnb-cli` policy and
+vault commands below still take legacy destinations only.
+
 One implementation (`node/src/blockval.rs`) serves block validation, reorgs,
 `sendrawtransaction`, gossip admission and block templates. Templates are
 built only from transactions valid together at the template height, and

@@ -403,6 +403,15 @@ fn hardening2_activation_height() -> u64 {
     core::activation::hardening2_activation_height()
 }
 
+/// The output kinds a block at header height `block_height` may spend and
+/// create (`core::key_hash256::OutputRules`): the 256-bit single-key form
+/// from its activation height (process-wide, `core::address256_activation`)
+/// where the hardening upgrade `act` is active too.
+fn output_rules_at(block_height: u64, act: u64) -> core::key_hash256::OutputRules {
+    core::key_hash256::OutputRules::at(
+        block_height, core::address256_activation::address256_activation_height(), act)
+}
+
 /// True iff the signatures of `tx` spending `prevouts` in a block at header
 /// height `block_height` are in the verified-signature cache, i.e.
 /// [`verify_input_scripts`] would skip the expensive step. Same key as the
@@ -498,7 +507,12 @@ pub fn verify_input_scripts_gated_with_wtxid_at(
     // P5-S: the signature suites of the block's height (the conservative
     // suite 0x0003 from the second hardening height, process-wide).
     let suites = core::sighash::suite_rules_at(block_height, act, hardening2_activation_height());
-    let witnesses = core::sighash::check_input_witnesses_under(tx, prevouts, version, suites)
+    // The witness checks run on every call, never from the cache: whether a
+    // 256-bit key-hash coin can be spent at this height (and that the
+    // witness key hashes to all 32 bytes) is decided here, so the cached
+    // signature results need no output-rule state in their key.
+    let witnesses = core::sighash::check_input_witnesses_with(
+        tx, prevouts, version, suites, output_rules_at(block_height, act))
         .map_err(AdmissionError::Rejected)?;
     let key = sig_cache_key_for(tx_wtxid, version, core::activation::is_active_at(block_height, act), suites, prevouts);
     if sig_cache().lock().0.contains(&key) {
@@ -543,7 +557,7 @@ pub fn check_input_scripts_without_signatures_at(
     // ([`verify_input_scripts_at`]): a conservative suite-0x0003 witness is
     // valid from the second hardening height on the assumed-valid path too.
     let suites = core::sighash::suite_rules_at(block_height, act, hardening2_activation_height());
-    core::sighash::check_input_witnesses_under(tx, prevouts, version, suites)?;
+    core::sighash::check_input_witnesses_with(tx, prevouts, version, suites, output_rules_at(block_height, act))?;
     count_signature_inputs(|c| c.assumed += tx.inputs.len() as u64);
     Ok(())
 }
@@ -1048,6 +1062,27 @@ fn classify_chain_rule_failure(
             Ok(()) => return AdmissionError::NonStandard(format!(
                 "{e} (a policy key of the conservative signature suite 0x0003 is not valid before the second \
                  hardening height; non-standard for this block)")),
+            Err(other) if other.starts_with(crate::blockval::STORAGE_ERR) => return AdmissionError::Pool(other),
+            Err(_) => {}
+        }
+    }
+    // The 256-bit single-key output form (`core::key_hash256`) for a block
+    // below its activation height, on a network that has scheduled it.
+    // Invalid there (exactly the old verdict), valid from the height: a
+    // policy refusal when it is the only failure (the form only loosens the
+    // rules from the height; the split of the two cases above). Where the
+    // form is not scheduled (`NEVER`: every network today) nothing changes:
+    // such an output is `Rejected`, as before.
+    let scheduled = core::address256_activation::address256_activation_height() != core::activation::NEVER;
+    if scheduled
+        && !core::key_hash256::OutputRules::for_height(next_block_height).key_hash256()
+        && tx.outputs.iter().any(|o| core::key_hash256::is_script(&o.script_pubkey))
+    {
+        match crate::blockval::check_tx_chain_rules_with_key_hash256(tx, prevouts, next_block_height, confirmations) {
+            Ok(()) => return AdmissionError::NonStandard(format!(
+                "{e} (the 256-bit key-hash output form is valid from its activation height {} and the \
+                 hardening activation; non-standard for this block)",
+                core::address256_activation::address256_activation_height())),
             Err(other) if other.starts_with(crate::blockval::STORAGE_ERR) => return AdmissionError::Pool(other),
             Err(_) => {}
         }

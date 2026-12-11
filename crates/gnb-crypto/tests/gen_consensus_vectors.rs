@@ -517,6 +517,10 @@ struct TxCase {
     /// one), when it differs from its header height `height` (emitted only
     /// then; re-audit B1-T14).
     dag_height: Option<u64>,
+    /// The activation height of the 256-bit single-key output form in this
+    /// case (`address256_activation_height`, emitted only when set; absent:
+    /// never, the default of every network).
+    address256: Option<u64>,
 }
 
 fn net_name(c: ChainId) -> &'static str {
@@ -560,7 +564,15 @@ impl TxCases {
             "{id}: version 3 at/after the activation: a non-canonical witness is `witness-non-canonical`");
         assert!(v3_post || !matches!(policy, Policy::Reject("witness-non-canonical")),
             "{id}: only version 3 at/after the activation is refused with `witness-non-canonical`; elsewhere it is `non-standard-witness`");
-        self.cases.push(TxCase { id, description: description.into(), chain, activation, height, prevouts, bytes, error, policy, dag_height: None });
+        self.cases.push(TxCase { id, description: description.into(), chain, activation, height, prevouts, bytes, error, policy, dag_height: None, address256: None });
+    }
+
+    /// Schedules the 256-bit single-key output form at `height` for the last
+    /// case pushed.
+    fn with_address256(&mut self, height: u64) {
+        let c = self.cases.last_mut().expect("a case");
+        assert!(height < NEVER, "{}: never is the absent field", c.id);
+        c.address256 = Some(height);
     }
 
     /// Sets the DAG height of the evaluation block of the last case pushed
@@ -1524,7 +1536,173 @@ fn tx_cases(k: &Keys) -> Vec<TxCase> {
         }
     }
 
+    address256_tx_cases(&mut c, k);
+
     c.cases
+}
+
+// ── The 256-bit single-key output form (docs/DESIGN-address-256.md) ─────────
+
+/// The form's tag byte and script, built by the generator itself:
+/// `0x04 ‖ SHA3-256(enveloped public key)`, 33 bytes.
+const KEY_HASH256_TAG: u8 = 0x04;
+
+fn spk256_of(enveloped_pk: &[u8]) -> Vec<u8> {
+    assert_eq!(enveloped_pk[..2], [0xB1, 0x0C], "the form commits to the enveloped encoding");
+    let mut s = vec![KEY_HASH256_TAG];
+    s.extend_from_slice(&Sha3_256::digest(enveloped_pk));
+    s
+}
+
+/// The form's activation height in the cases that schedule it: above the
+/// hardening activation `ACT`, so "below both", "hardened, form not yet
+/// active" and "active" are three different heights.
+const A256: u64 = ACT + 50;
+
+/// Appended after every earlier case (their bytes do not move). Every case
+/// states the form's height in `address256_activation_height`, or leaves it
+/// out: never, the default of every network.
+fn address256_tx_cases(c: &mut TxCases, k: &Keys) {
+    let (ka, kb, kr) = (&k.a, &k.b, &k.a_raw);
+    let spk_a = spk256_of(&ka.pk);
+    let spk_b = spk256_of(&kb.pk);
+    assert_eq!(spk_a.len(), 33);
+    assert_eq!(spk_a[1..21], ka.spk()[..], "an enveloped key's legacy script is the first 20 bytes of the same hash");
+
+    // A legacy coin of A paying `PAY` to `script`, signed for a block at `height`.
+    let pays = |label: &str, height: u64, script: &[u8]| -> (Transaction, Prev) {
+        let r = if height >= ACT { Post } else { Pre };
+        let p = fund(label, FUND, &ka.spk());
+        let mut tx = unsigned(r.version(), &[&p], vec![TxOutput { value: PAY, script_pubkey: script.to_vec() }]);
+        sign_all(&mut tx, &[ka], &[p.out()], r.how(), ChainId::Mainnet, label);
+        (tx, p)
+    };
+    // A coin locked by `script`, spent by `signer` (its key in the witness)
+    // under sighash v3.
+    let spends = |label: &str, script: &[u8], signer: &Key| -> (Transaction, Prev) {
+        let p = fund(label, FUND, script);
+        let mut tx = unsigned(3, &[&p], vec![pay(PAY, label)]);
+        sign_all(&mut tx, &[signer], &[p.out()], How::V3, ChainId::Mainnet, label);
+        (tx, p)
+    };
+    let mut add = |id: &str, desc: &str, height: u64, a256: Option<u64>, prevouts: Vec<Prev>, tx: &Transaction,
+                   error: Option<&'static str>, policy: Policy| {
+        c.push_full(id, desc, ChainId::Mainnet, ACT, height, prevouts, tx.to_wire_bytes(true), error, policy);
+        if let Some(h) = a256 {
+            c.with_address256(h);
+        }
+    };
+    let bad_output = Some("bad-output-script");
+    let mismatch = Some("pubkey-mismatch");
+
+    // ── Creating the output ─────────────────────────────────────────────────
+    let l = "addr256/output/below-its-height";
+    let (tx, p) = pays(l, A256 - 1, &spk_b);
+    add(l, "An output `04 || SHA3-256(enveloped key)` (33 bytes) in a block one below the form's activation height: no output kind yet, the verdict and class of every unsupported script. The mempool of a network that has scheduled the form refuses it as relay policy (it is valid one block later).",
+        A256 - 1, Some(A256), vec![p], &tx, bad_output, Policy::Reject("non-standard-output-form"));
+    let l = "addr256/output/at-its-height";
+    let (tx, p) = pays(l, A256, &spk_b);
+    add(l, "The same output in a block at the form's activation height: the third output kind.",
+        A256, Some(A256), vec![p], &tx, None, Policy::Accept);
+    let l = "addr256/output/not-scheduled";
+    let (tx, p) = pays(l, A256, &spk_b);
+    add(l, "The same output where the form is not scheduled (no `address256_activation_height`: every network's default): invalid at every height, and the mempool refuses it with the consensus class, as before the form existed.",
+        A256, None, vec![p], &tx, bad_output, Policy::Reject("bad-output-script"));
+    let l = "addr256/output/below-the-hardening-activation";
+    let (tx, p) = pays(l, ACT - 1, &spk_b);
+    add(l, "The form scheduled from height 0, in a block below the hardening activation: the form needs both heights (it is spent only under sighash v3), so the output is still unsupported.",
+        ACT - 1, Some(0), vec![p], &tx, bad_output, Policy::Reject("non-standard-output-form"));
+    let l = "addr256/output/far-above-its-height";
+    let (tx, p) = pays(l, A256 + 100_000, &spk_b);
+    add(l, "The form stays an output kind at every later height.",
+        A256 + 100_000, Some(A256), vec![p], &tx, None, Policy::Accept);
+
+    // ── Scripts that are near the form and are not it ───────────────────────
+    for (name, script, what) in [
+        ("32-bytes", spk_a[..32].to_vec(), "the tag and 31 hash bytes"),
+        ("34-bytes", [&spk_a[..], &[0u8][..]].concat(), "the tag, the 32 hash bytes and one more byte"),
+        ("tag-00", [&[0x00u8][..], &spk_a[1..]].concat(), "tag byte 0x00"),
+        ("tag-01", [&[0x01u8][..], &spk_a[1..]].concat(), "tag byte 0x01"),
+        ("tag-03", [&[0x03u8][..], &spk_a[1..]].concat(), "tag byte 0x03 (the tapleaf witness tag is no script tag)"),
+        ("tag-05", [&[0x05u8][..], &spk_a[1..]].concat(), "tag byte 0x05"),
+        ("tag-ff", [&[0xFFu8][..], &spk_a[1..]].concat(), "tag byte 0xff"),
+        ("hash-only", spk_a[1..].to_vec(), "the 32 hash bytes without the tag"),
+    ] {
+        let l = format!("addr256/malformed/{name}");
+        let (tx, p) = pays(&l, A256, &script);
+        add(&l, &format!("With the form active, an output script of {} bytes ({what}): only the exact 33-byte `04 || hash` is the form; this is no output kind. Relay policy does not soften it (it is never valid).", script.len()),
+            A256, Some(A256), vec![p], &tx, bad_output, Policy::Reject("bad-output-script"));
+    }
+    let l = "addr256/malformed/policy-tag-is-the-policy-form";
+    let policy_script = [&[0x02u8][..], &spk_a[1..]].concat();
+    let (tx, p) = pays(l, A256, &policy_script);
+    add(l, "Tag byte 0x02 with the same 32 bytes is a spend-policy output, as it always was: valid to create, whatever the form's schedule, and a different script from the 256-bit key-hash form.",
+        A256, None, vec![p], &tx, None, Policy::Accept);
+
+    // ── Spending the output ─────────────────────────────────────────────────
+    let l = "addr256/spend/own-key";
+    let (tx, p) = spends(l, &spk_a, ka);
+    add(l, "A coin locked by A's 256-bit script, spent with A's enveloped key in the ordinary single-key witness under sighash v3: SHA3-256 of the witness key equals all 32 committed bytes.",
+        A256, Some(A256), vec![p], &tx, None, Policy::Accept);
+    let l = "addr256/spend/other-key";
+    let (tx, p) = spends(l, &spk_a, kb);
+    add(l, "A coin locked by A's 256-bit script, spent with B's key and B's valid signature.",
+        A256, Some(A256), vec![p], &tx, mismatch, Policy::Reject("pubkey-mismatch"));
+    let l = "addr256/spend/raw-encoding-of-the-key";
+    let (tx, p) = spends(l, &spk_a, kr);
+    add(l, "A coin locked by A's 256-bit script, spent with the RAW (pre-envelope) encoding of A's own key and a valid signature: the form commits to the enveloped encoding only, so one key has one 256-bit script.",
+        A256, Some(A256), vec![p], &tx, mismatch, Policy::Reject("pubkey-mismatch"));
+    let l = "addr256/spend/below-its-height";
+    let (tx, p) = spends(l, &spk_a, ka);
+    add(l, "A 256-bit script in the UTXO view of a block below the form's height (no valid chain holds one): it is no output kind there, and no witness spends it.",
+        A256 - 1, Some(A256), vec![p], &tx, mismatch, Policy::Reject("pubkey-mismatch"));
+    let l = "addr256/spend/not-scheduled";
+    let (tx, p) = spends(l, &spk_a, ka);
+    add(l, "The same coin where the form is not scheduled.",
+        A256, None, vec![p], &tx, mismatch, Policy::Reject("pubkey-mismatch"));
+    let l = "addr256/spend/with-a-legacy-input";
+    let p0 = fund(&format!("{l}/0"), FUND, &kb.spk());
+    let p1 = fund(&format!("{l}/1"), FUND, &spk_a);
+    let mut tx = unsigned(3, &[&p0, &p1], vec![pay(PAY, l), TxOutput { value: PAY, script_pubkey: spk_a.clone() }]);
+    sign_all(&mut tx, &[kb, ka], &[p0.out(), p1.out()], How::V3, ChainId::Mainnet, l);
+    add(l, "Two inputs, B's legacy 20-byte coin and A's 256-bit coin, and an output back to A's 256-bit script: each input is checked against its own form.",
+        A256, Some(A256), vec![p0, p1], &tx, None, Policy::Accept);
+
+    // ── No ownership crosses the forms ──────────────────────────────────────
+    let l = "addr256/cross/legacy-coin-of-the-same-key";
+    let (tx, p) = spends(l, &ka.spk(), ka);
+    add(l, "A's legacy 20-byte coin (the first 20 bytes of the same hash) with the form active: spent exactly as before. The two scripts of one key are two destinations.",
+        A256, Some(A256), vec![p], &tx, None, Policy::Accept);
+    let l = "addr256/cross/256-bit-script-stretched-from-a-legacy-hash";
+    let stretched = [&[KEY_HASH256_TAG][..], &ka.spk()[..], &[0u8; 12][..]].concat();
+    let (tx, p) = spends(l, &stretched, ka);
+    add(l, "A 256-bit script whose first 20 hash bytes are A's legacy hash and whose last 12 are zero: matching 160 bits owns nothing under the 256-bit form.",
+        A256, Some(A256), vec![p], &tx, mismatch, Policy::Reject("pubkey-mismatch"));
+    let l = "addr256/cross/legacy-coin-on-the-first-20-bytes-of-a-256-bit-script";
+    let (tx, p) = spends(l, &spk_a[..20], ka);
+    add(l, "A legacy 20-byte coin whose script is the first 20 bytes of A's 256-bit script (the tag and 19 hash bytes): A's key does not hash to it.",
+        A256, Some(A256), vec![p], &tx, mismatch, Policy::Reject("pubkey-mismatch"));
+    let l = "addr256/cross/signature-made-for-the-legacy-coin";
+    let p = fund(l, FUND, &spk_a);
+    let mut tx = unsigned(3, &[&p], vec![pay(PAY, l)]);
+    let as_legacy = TxOutput { value: FUND, script_pubkey: ka.spk() };
+    sign_all(&mut tx, &[ka], &[as_legacy], How::V3, ChainId::Mainnet, l);
+    add(l, "A's 256-bit coin spent with A's key and a signature made over the same transaction as if the coin spent were A's legacy coin of the same amount: sighash v3 commits to the spent script, so a signature never moves between the two forms.",
+        A256, Some(A256), vec![p], &tx, Some("bad-signature"), Policy::Reject("bad-signature"));
+
+    // ── Testnet (the node runner's second chain id; hardening from 0) ───────
+    for (name, height, error, policy) in [
+        ("below-its-height", 19u64, bad_output, Policy::Reject("non-standard-output-form")),
+        ("at-its-height", 20, None, Policy::Accept),
+    ] {
+        let l = format!("addr256/testnet/output-{name}");
+        let p = fund(&l, FUND, &ka.spk());
+        let mut tx = unsigned(3, &[&p], vec![TxOutput { value: PAY, script_pubkey: spk_b.clone() }]);
+        sign_all(&mut tx, &[ka], &[p.out()], How::V3, ChainId::Testnet, &l);
+        c.push_full(l, format!("On testnet (hardening from genesis) with the form scheduled at height 20: a 256-bit output in a block at height {height}."),
+            ChainId::Testnet, TESTNET_ACT, height, vec![p], tx.to_wire_bytes(true), error, policy);
+        c.with_address256(20);
+    }
 }
 
 /// The coinbase the tx-vector runners put in front of the transaction: one
@@ -1593,6 +1771,10 @@ fn tx_case_json(case: &TxCase) -> J {
         let at = fields.iter().position(|(k, _)| *k == "height").expect("height") + 1;
         fields.insert(at, ("dag_height", dec(d)));
     }
+    if let Some(h) = case.address256 {
+        let at = fields.iter().position(|(k, _)| *k == "activation_source").expect("activation_source") + 1;
+        fields.insert(at, ("address256_activation_height", dec(h)));
+    }
     fields.push(("derived", derived));
     J::O(fields)
 }
@@ -1644,7 +1826,9 @@ fn tx_doc(k: &Keys) -> (J, usize) {
              locktime 0. `expected` is the consensus verdict and the class of the first rule that fails in the node's order; `policy` \
              is mempool admission for a block at `height` on a store holding the `utxo` prevouts, each prevout's txid indexed as a \
              confirmed transaction (a node applies every coin with its creating transaction): accept, or reject with the class of \
-             the first admission rule that refuses it (a consensus-invalid case is always rejected). `derived` holds values the code computes and the Python reference recomputes. Format: docs/testing/VECTORS.md.")),
+             the first admission rule that refuses it (a consensus-invalid case is always rejected). `derived` holds values the code computes and the Python reference recomputes. \
+             A case with `address256_activation_height` schedules the 256-bit single-key output form (`04 || SHA3-256(enveloped public key)`, docs/DESIGN-address-256.md) \
+             from that height; without the field the form is never active, as on every network that has not scheduled it. Format: docs/testing/VECTORS.md.")),
         ("generator", s("crates/gnb-crypto/tests/gen_consensus_vectors.rs")),
         ("constants", constants_json()),
         ("keys", keys_json(k)),
@@ -1675,6 +1859,9 @@ struct BlockCase {
     rle: Option<(usize, usize, usize)>,
     /// Bytes that are not the encoding of `block` (decode cases).
     raw: Option<Vec<u8>>,
+    /// The activation height of the 256-bit single-key output form in this
+    /// case (emitted only when set; absent: never).
+    address256: Option<u64>,
 }
 
 fn parent(label: &str) -> [u8; 32] {
@@ -1798,7 +1985,15 @@ fn mine_from(b: &Block, from: u64) -> u64 {
 /// nonce from 0 that meets the genesis target for that block (found once by
 /// `mine_from(.., 0)`, about 4,500 evaluations expected). A change to the
 /// block's header moves the search on from here.
-const GENESIS_BITS_NONCE_HINT: u64 = 4_440;
+///
+/// The hint had stayed 4,440 while the block changed: the vectors held nonce
+/// 4,995 before the subsidy change of 03d67b4 and hold 6,848 since, so every
+/// regeneration evaluated the 2,408 nonces from 4,440 to 6,848 (about 20
+/// minutes of proofs on the machine that measured it). The hint is now that
+/// nonce: the same block and the same bytes, in one evaluation. 6,848 is the
+/// first nonce at or above 4,440 that meets the target for the current
+/// block; nonces below 4,440 were not searched for it.
+const GENESIS_BITS_NONCE_HINT: u64 = 6_848;
 
 /// The bincode-2 "standard" size of a block (a filler target only: no rule
 /// of this chain measures it).
@@ -1818,7 +2013,7 @@ impl BlockCases {
     #[allow(clippy::too_many_arguments)]
     fn push_full(&mut self, id: String, desc: &str, activation: u64, block: Block, prevouts: Vec<Prev>, error: Option<&'static str>, scope: &'static str, pow: Pow) {
         assert!(!self.cases.iter().any(|c| c.id == id), "duplicate case id {id}");
-        self.cases.push(BlockCase { id, description: desc.into(), activation, block, prevouts, error, scope, pow, rle: None, raw: None });
+        self.cases.push(BlockCase { id, description: desc.into(), activation, block, prevouts, error, scope, pow, rle: None, raw: None, address256: None });
     }
 }
 
@@ -2466,6 +2661,8 @@ fn block_cases(k: &Keys) -> Vec<BlockCase> {
         }
     }
 
+    address256_block_cases(&mut c, k);
+
     c.cases
 }
 
@@ -2511,6 +2708,10 @@ fn block_case_json(case: &BlockCase) -> J {
         ("pow", s(match case.pow { Pow::Skip => "skip", Pow::Limit => "limit", Pow::Full => "full" })),
         ("prevouts", J::A(case.prevouts.iter().map(prev_json).collect())),
     ];
+    if let Some(h) = case.address256 {
+        let at = fields.iter().position(|(k, _)| *k == "activation_source").expect("activation_source") + 1;
+        fields.insert(at, ("address256_activation_height", dec(h)));
+    }
     if let J::O(enc) = encoding {
         fields.extend(enc);
     }
@@ -2535,13 +2736,56 @@ fn block_doc(k: &Keys) -> (J, usize) {
              decode and the target is within the pow limit of the height, `full` = also the GnB-SMH proof), the context-free \
              MoneyRange / encoding limits, then the connect-time rules (BIP30, every transaction, coinbase value). Scope \
              `connect`: decode, then the connect-time rules only. Header-chain context (parents known, height = max parent height \
-             + 1, expected bits, timestamps) is not part of these vectors. Format: docs/testing/VECTORS.md.")),
+             + 1, expected bits, timestamps) is not part of these vectors. `address256_activation_height` as in tx_vectors.json \
+             (absent: the 256-bit single-key output form is never active). Format: docs/testing/VECTORS.md.")),
         ("generator", s("crates/gnb-crypto/tests/gen_consensus_vectors.rs")),
         ("constants", constants_json()),
         ("keys", keys_json(k)),
         ("cases", J::A(cases.iter().map(block_case_json).collect())),
     ]);
     (doc, n)
+}
+
+/// Block cases of the 256-bit single-key output form, appended after every
+/// earlier case.
+fn address256_block_cases(c: &mut BlockCases, k: &Keys) {
+    let ka = &k.a;
+    let spk_a = spk256_of(&ka.pk);
+    let one_parent = || vec![parent("p1")];
+    for (name, h, a256, ok) in [
+        ("below-its-height", A256 - 1, Some(A256), false),
+        ("at-its-height", A256, Some(A256), true),
+        ("not-scheduled", A256, None, false),
+    ] {
+        let err = if ok { None } else { Some("bad-output-script") };
+        let when = match (a256, ok) {
+            (None, _) => "where the form is not scheduled",
+            (_, true) => "at the form's activation height",
+            (_, false) => "one below the form's activation height",
+        };
+
+        let l = format!("addr256/coinbase-pays-the-form/{name}");
+        let mut cb = coinbase(subsidy(h), &l, b"");
+        cb.outputs[0].script_pubkey = spk_a.clone();
+        let mut b = raw_block(h, ACT, one_parent(), vec![cb]);
+        seal(&mut b, ACT);
+        c.push_full(l, &format!("A block {when} whose coinbase pays a 256-bit single-key script: the output-kind rule covers the coinbase too."),
+            ACT, b, vec![], err, "full", Pow::Skip);
+        c.cases.last_mut().unwrap().address256 = a256;
+
+        let l = format!("addr256/created-and-spent-in-one-block/{name}");
+        let p0 = fund(&l, FUND, &ka.spk());
+        let mut t1 = unsigned(3, &[&p0], vec![TxOutput { value: FUND - 100_000, script_pubkey: spk_a.clone() }]);
+        sign_all(&mut t1, &[ka], &[p0.out()], How::V3, ChainId::Mainnet, &format!("{l}/1"));
+        let mid = Prev { txid: t1.txid(), vout: 0, amount: FUND - 100_000, spk: spk_a.clone(), coinbase_height: None, coinbase_dag_height: None, block_coinbase: false };
+        let mut t2 = unsigned(3, &[&mid], vec![pay(FUND - 200_000, &l)]);
+        sign_all(&mut t2, &[ka], &[mid.out()], How::V3, ChainId::Mainnet, &format!("{l}/2"));
+        let mut b = raw_block(h, ACT, one_parent(), vec![coinbase(subsidy(h) + 200_000, &l, b""), t1, t2]);
+        seal(&mut b, ACT);
+        c.push_full(l, &format!("A block {when}: one transaction moves A's legacy coin to A's 256-bit script, the next spends that output with A's enveloped key."),
+            ACT, b, vec![p0], err, "full", Pow::Skip);
+        c.cases.last_mut().unwrap().address256 = a256;
+    }
 }
 
 fn keys() -> Keys {

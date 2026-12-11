@@ -118,7 +118,8 @@ pub struct UtxoSetAudit {
     /// at position p has a header height of at least p, and the subsidy does
     /// not grow with the height).
     pub schedule_issued_sat: u64,
-    /// Outputs paying a 20-byte (address) script, and their value, from the
+    /// Outputs paying an address script (a 20-byte key hash or a 33-byte
+    /// 256-bit key hash; not a policy script), and their value, from the
     /// scan.
     pub holder_txouts: u64,
     pub holder_total_sat: u128,
@@ -210,7 +211,11 @@ impl Storage {
             match decode::<TxOutput>(&v) {
                 Ok(out) => {
                     total += out.value as u128;
-                    if out.script_pubkey.len() == 20 {
+                    // The scripts the aggregates count as a holder
+                    // (`indexer::AddrId`): a 20-byte key hash, or a 256-bit
+                    // key hash (`core::key_hash256`; none exists below that
+                    // form's activation height).
+                    if super::indexer::AddrId::from_script(&out.script_pubkey).is_some() {
                         holder_txouts += 1;
                         holder_total += out.value as u128;
                     }

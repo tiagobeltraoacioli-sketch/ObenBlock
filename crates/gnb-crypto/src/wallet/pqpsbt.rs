@@ -291,6 +291,9 @@ impl PqPsbt {
         // supplied height, like the version and finality rules above (every
         // signer and the finalizer review through here).
         self.spend.check_key_identities_for_height(context.next_height)?;
+        // An output paying a 256-bit single-key address is valid only from
+        // that form's activation height.
+        self.spend.check_outputs_for_height(context.next_height)?;
         let verified = self
             .inputs
             .iter()

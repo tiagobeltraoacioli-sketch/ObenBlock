@@ -123,6 +123,12 @@ struct Cli {
     /// finality). TEST NETWORKS ONLY: refused without --testnet / --regtest.
     /// Mainnet activation is a consensus constant (core::POWIT_HEIGHT_MAINNET).
     #[arg(long)]                                         powit_height: Option<u64>,
+    /// Activation height of the 256-bit single-key output form
+    /// (docs/DESIGN-address-256.md), to rehearse the boundary. OBENBLOCK
+    /// REGTEST ONLY (`--chain obenblock --regtest`, where the default is 0):
+    /// refused on every other network, whose height is a consensus constant.
+    /// Every node of the regtest must be given the same value.
+    #[arg(long)]                                         address256_height: Option<u64>,
     /// PoWit witness: a forward-secure KES key from `gnb-cli witnesskeygen`.
     /// The node mines witness shares credited to it and, once it is in the
     /// witness set, signs checkpoints with the leaf of each target's epoch.
@@ -565,6 +571,32 @@ fn address_to_script_pubkey(addr: &str) -> Result<Vec<u8>, address::AddressError
     Ok(address::Address::parse_for_network_in(addr, network, address::process_family())?.hash().to_vec())
 }
 
+/// The script the built-in miner pays (`--mine --miner-address`):
+/// [`address_to_script_pubkey`] for a legacy single-key address, unchanged;
+/// also a 256-bit single-key address (`obb1r…`/`tobb1r…`), but only when the
+/// form is already an output kind for the next block (`next_height`,
+/// `core::key_hash256::OutputRules`). Before its activation height a
+/// coinbase paying it would be an invalid block, so the node refuses to
+/// start mining to it instead.
+fn miner_address_to_script_pubkey(addr: &str, next_height: u64) -> Result<Vec<u8>, String> {
+    let family = address::process_family();
+    if !address::KeyHash256Address::is_candidate(addr, family) {
+        return address_to_script_pubkey(addr).map_err(|e| e.to_string());
+    }
+    let a = address::KeyHash256Address::parse_in(addr, family).map_err(|e| e.to_string())?;
+    let network = core::node_chain_id().network();
+    if a.network() != network {
+        return Err(format!("a {:?} address; this node runs {:?}", a.network(), network));
+    }
+    if !core::key_hash256::OutputRules::for_height(next_height).key_hash256() {
+        return Err(match core::address256_activation::address256_activation_height() {
+            core::activation::NEVER => "a 256-bit address, and this network has not scheduled the 256-bit output form".to_string(),
+            h => format!("a 256-bit address, valid as an output from height {h}; the next block is at height {next_height}"),
+        });
+    }
+    Ok(a.script_pubkey())
+}
+
 #[cfg(test)]
 mod address_to_script_pubkey_tests {
     use super::*;
@@ -764,6 +796,20 @@ async fn main() {
         }
         core::set_powit_height_override(h).expect("PoWit height must be settable once at startup");
     }
+    if let Some(h) = cli.address256_height {
+        if net_params.chain_id != core::ChainId::ObenBlockRegtest {
+            eprintln!("--address256-height is for ObenBlock regtest only (--chain obenblock --regtest); \
+                       on every other network the activation height is a consensus constant");
+            std::process::exit(2);
+        }
+        core::address256_activation::set_regtest_address256_height_override(h)
+            .expect("the 256-bit address activation height must be settable once at startup");
+    }
+    info!("256-bit single-key outputs: activation height {}",
+          match core::address256_activation::address256_activation_height() {
+              core::activation::NEVER => "never (not scheduled)".to_string(),
+              h => h.to_string(),
+          });
     info!("proof of work: {} (PoWit activation height {})",
           if core::pow_scheme::node_sha256d_params().is_some() { "sha256d" } else { core::pow_algo(0).name() },
           match core::powit_height() { u64::MAX => "off".to_string(), h => h.to_string() });
@@ -2567,7 +2613,8 @@ async fn main() {
         // FIX #8 / Legacy L-3: convert miner address to a proper 20-byte
         // script_pubkey, or exit loudly — never silently mine into an
         // unspendable script built from the raw --miner-address bytes.
-        let miner_spk = address_to_script_pubkey(&miner_addr)
+        let miner_next_height = template::next_template_height(&dag.read(), &store);
+        let miner_spk = miner_address_to_script_pubkey(&miner_addr, miner_next_height)
             .unwrap_or_else(|e| {
                 eprintln!("❌ --miner-address {miner_addr:?} is not a valid GnB address: {e}. Refusing to mine into an address that cannot be parsed back — every coinbase reward would be unspendable.");
                 std::process::exit(1);

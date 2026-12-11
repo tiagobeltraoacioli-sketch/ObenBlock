@@ -134,12 +134,22 @@ fn connect_core(c: &TxVector, tx: &Transaction, chain: ChainId, act: u64, expect
     if fee < core::tokenomics::min_tx_fee_for_sat(tx.wire_size(false) + tx.inputs.len(), core::paid_to_others_sat(tx, &spent)) {
         return Connect::Decided(Err("min-fee".into()));
     }
-    if spent.iter().any(|o| core::policy::output_kind(&o.script_pubkey).is_none()) {
+    // The 256-bit single-key form is a third kind from the case's
+    // `address256_activation_height` (never, when the case has none).
+    let forms = core::key_hash256::OutputRules::at(c.height, c.address256, act);
+    if spent.iter().any(|o| core::key_hash256::output_form(&o.script_pubkey, forms).is_none()) {
         return Connect::Decided(Err("pubkey-mismatch".into()));
     }
     // Then the witness rules: witnesses, public-key hashes, signatures, and
-    // the size-based minimum fee.
-    if let Err(e) = core::sighash::verify_tx_scripts(tx, &spent, chain, c.height, act) {
+    // the size-based minimum fee. A case without the form goes through the
+    // entry point that does not know it, as before; a case that schedules
+    // it through the one that takes its height.
+    let scripts = if c.address256 == activation::NEVER {
+        core::sighash::verify_tx_scripts(tx, &spent, chain, c.height, act)
+    } else {
+        core::sighash::verify_tx_scripts_with(tx, &spent, chain, c.height, act, activation::NEVER, c.address256)
+    };
+    if let Err(e) = scripts {
         return fail(e);
     }
     match core::check_min_fee(tx, fee, &spent) {
@@ -355,6 +365,35 @@ fn vector_coverage() {
                 "version {version} post={post}");
         }
     }
+    // The 256-bit single-key output form (docs/DESIGN-address-256.md): its
+    // output refused below its height, where it is not scheduled and below
+    // the hardening activation, valid from its height; its spend by the
+    // committed key, refused for another key, for the raw encoding and
+    // across the forms; a signature that does not move between the forms.
+    let pays256 = |c: &TxVector| decode_tx(&c.bytes)
+        .is_some_and(|t| t.outputs.iter().any(|o| core::key_hash256::is_script(&o.script_pubkey)));
+    let spends256 = |c: &TxVector| c.prevouts.iter().any(|p| core::key_hash256::is_script(&p.out().script_pubkey));
+    let scheduled = |c: &TxVector| c.address256 != activation::NEVER;
+    assert!(has(&|c| pays256(c) && scheduled(c) && c.height < c.address256 && c.error.as_deref() == Some("bad-output-script")
+        && c.policy_class.as_deref() == Some("non-standard-output-form")));
+    assert!(has(&|c| pays256(c) && scheduled(c) && c.height == c.address256 && c.error.is_none()));
+    assert!(has(&|c| pays256(c) && scheduled(c) && c.height >= c.address256 && c.height < c.activation && c.error.is_some()));
+    assert!(has(&|c| pays256(c) && !scheduled(c) && c.error.as_deref() == Some("bad-output-script")
+        && c.policy_class.as_deref() == Some("bad-output-script")));
+    assert!(has(&|c| spends256(c) && scheduled(c) && c.height >= c.address256 && c.error.is_none()));
+    assert!(has(&|c| spends256(c) && scheduled(c) && c.height >= c.address256 && c.error.as_deref() == Some("pubkey-mismatch")));
+    assert!(has(&|c| spends256(c) && scheduled(c) && c.height >= c.address256 && c.error.as_deref() == Some("bad-signature")));
+    assert!(has(&|c| spends256(c) && scheduled(c) && c.height < c.address256 && c.error.as_deref() == Some("pubkey-mismatch")));
+    assert!(has(&|c| spends256(c) && !scheduled(c) && c.error.as_deref() == Some("pubkey-mismatch")));
+    assert!(has(&|c| c.network == "testnet" && pays256(c) && scheduled(c) && c.error.is_none()));
+    assert!(has(&|c| c.network == "testnet" && pays256(c) && scheduled(c) && c.error.is_some()));
+    // No case holds a valid 256-bit script without scheduling the form:
+    // where the field is absent the form is never active.
+    for c in &v.cases {
+        if !scheduled(c) && (pays256(c) || spends256(c)) {
+            assert!(c.error.is_some(), "{}: a 256-bit script is valid only where the case schedules the form", c.id);
+        }
+    }
     // Raw carry-over keys and the 0x0002 suite appear in valid spends.
     let pk_len = |c: &TxVector| decode_tx(&c.bytes)
         .and_then(|t| Transaction::parse_script_sig(&t.inputs.first()?.script_sig).map(|(_, pk)| pk.len()));
@@ -373,6 +412,15 @@ fn vector_coverage() {
     for post in [false, true] {
         assert!(b.iter().filter(|c| (c.height >= c.activation) == post && c.error.is_none()).count() >= 10);
     }
+    // Blocks carrying the 256-bit form: valid from its height, refused below
+    // it and where it is not scheduled.
+    let block_pays256 = |c: &BlockVector| Block::from_wire_bytes(&c.bytes).is_ok_and(|blk| blk.transactions.iter()
+        .any(|t| t.outputs.iter().any(|o| core::key_hash256::is_script(&o.script_pubkey))));
+    assert!(b.iter().any(|c| block_pays256(c) && c.address256 != activation::NEVER && c.height >= c.address256 && c.error.is_none()));
+    assert!(b.iter().any(|c| block_pays256(c) && c.address256 != activation::NEVER && c.height < c.address256
+        && c.error.as_deref() == Some("bad-output-script")));
+    assert!(b.iter().any(|c| block_pays256(c) && c.address256 == activation::NEVER && c.error.as_deref() == Some("bad-output-script")));
+    assert!(b.iter().filter(|c| block_pays256(c)).all(|c| c.error.is_none() == (c.height >= c.address256)));
     // A mined proof at a target most outputs miss (bits at or below the
     // genesis target 0x1f0e9036: about 1 output in 4,500 meets it).
     let hard = |c: &&BlockVector| c.pow == "full" && Block::from_wire_bytes(&c.bytes).is_ok_and(|blk| blk.header.bits <= 0x1F0E_9036);

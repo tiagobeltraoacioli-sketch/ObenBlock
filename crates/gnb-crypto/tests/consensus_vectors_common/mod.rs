@@ -119,6 +119,18 @@ fn expected_of(v: &Value) -> Option<String> {
     }
 }
 
+/// `address256_activation_height` of a case: a height below `u64::MAX`, or
+/// absent (never).
+fn address256_of(c: &Value) -> u64 {
+    let v = &c["address256_activation_height"];
+    if v.is_null() {
+        return u64::MAX;
+    }
+    let h = u64_of(v);
+    assert!(h < u64::MAX, "{}: never is written as the absent field", c["id"]);
+    h
+}
+
 pub struct TxVector {
     pub id: String,
     pub network: String,
@@ -130,6 +142,10 @@ pub struct TxVector {
     /// one): `dag_height` in the vectors when it differs, otherwise `height`
     /// (re-audit B1-T14).
     pub dag_height: u64,
+    /// The activation height of the 256-bit single-key output form in this
+    /// case (`address256_activation_height`; `u64::MAX`, never, when the
+    /// field is absent: the default of every network).
+    pub address256: u64,
     pub prevouts: Vec<Prevout>,
     pub bytes: Vec<u8>,
     /// `None`: valid.
@@ -156,6 +172,7 @@ pub fn load_tx_vectors() -> TxVectors {
         schedule: schedule_of(&c["activation_source"]),
         height: u64_of(&c["height"]),
         dag_height: if c["dag_height"].is_null() { u64_of(&c["height"]) } else { u64_of(&c["dag_height"]) },
+        address256: address256_of(c),
         prevouts: prevouts_of(&c["prevouts"]),
         bytes: bytes_of(&c["tx"]),
         error: expected_of(&c["expected"]),
@@ -183,6 +200,8 @@ pub struct BlockVector {
     /// The activation height is the (mainnet) schedule (`activation_source`).
     pub schedule: bool,
     pub height: u64,
+    /// As [`TxVector::address256`].
+    pub address256: u64,
     pub scope: String,
     pub pow: String,
     pub prevouts: Vec<Prevout>,
@@ -218,6 +237,7 @@ pub fn load_block_vectors() -> BlockVectors {
             activation: u64_of(&c["activation_height"]),
             schedule: schedule_of(&c["activation_source"]),
             height: u64_of(&c["height"]),
+            address256: address256_of(c),
             scope: c["scope"].as_str().unwrap().to_string(),
             pow: c["pow"].as_str().unwrap().to_string(),
             prevouts: prevouts_of(&c["prevouts"]),

@@ -246,6 +246,7 @@ pub struct RichListPage {
 /// NET-12: `limit` (1..=[`MAX_RICHLIST_PAGE`]) holders from rank `offset`
 /// (clamped to [`MAX_RICHLIST_OFFSET`]): one read of the tier totals plus
 /// at most `offset + limit` index entries.
+#[allow(dead_code)] // library API (tests); the RPC lists both kinds of holder ([`rich_list_bounded_all`])
 pub fn rich_list_bounded(store: &Storage, offset: usize, limit: usize, cancel: &AtomicBool) -> Result<RichListPage, StatsError> {
     if !store.aggregates_ready() {
         return Err(StatsError::NotReady);
@@ -255,6 +256,44 @@ pub fn rich_list_bounded(store: &Storage, offset: usize, limit: usize, cancel: &
     let tiers = store.tier_totals().map_err(|e| storage(cancel, e))?;
     let items = store.rich_list_page(offset, limit, cancel).map_err(|e| storage(cancel, e))?;
     Ok(RichListPage {
+        holders: tiers.iter().map(|t| t.holders).sum(),
+        total_supply: tiers.iter().fold(0u64, |a, t| a.saturating_add(t.sats)),
+        offset,
+        items,
+    })
+}
+
+/// One page of the rich list of both kinds of holder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RichListPageAll {
+    /// Number of holders (20-byte script_pubkeys and 256-bit key-hash
+    /// scripts with ≥ 1 UTXO).
+    pub holders:      u64,
+    /// Σ of their balances.
+    pub total_supply: u64,
+    /// The (clamped) offset served.
+    pub offset:       usize,
+    pub items:        Vec<(crate::storage::indexer::AddrId, HolderEntry)>,
+}
+
+/// [`rich_list_bounded`] over both kinds of holder (the 20-byte key hashes
+/// and the 256-bit key-hash scripts, one order:
+/// `Storage::rich_list_page_all`). The same page as [`rich_list_bounded`]
+/// while no 256-bit holder exists.
+pub fn rich_list_bounded_all(
+    store: &Storage,
+    offset: usize,
+    limit: usize,
+    cancel: &AtomicBool,
+) -> Result<RichListPageAll, StatsError> {
+    if !store.aggregates_ready() {
+        return Err(StatsError::NotReady);
+    }
+    let offset = offset.min(MAX_RICHLIST_OFFSET);
+    let limit = limit.clamp(1, MAX_RICHLIST_PAGE);
+    let tiers = store.tier_totals().map_err(|e| storage(cancel, e))?;
+    let items = store.rich_list_page_all(offset, limit, cancel).map_err(|e| storage(cancel, e))?;
+    Ok(RichListPageAll {
         holders: tiers.iter().map(|t| t.holders).sum(),
         total_supply: tiers.iter().fold(0u64, |a, t| a.saturating_add(t.sats)),
         offset,
@@ -390,11 +429,23 @@ pub struct AddressInfo {
     pub pool_role:         Option<String>,
 }
 
+#[allow(dead_code)] // library API; the RPC passes an `AddrId` ([`address_info_of`])
 pub fn address_info(
     storage: &Storage,
     mempool: &Mempool,
     addr_str: &str,
     addr_hash: &[u8; 20],
+) -> Result<AddressInfo, String> {
+    address_info_of(storage, mempool, addr_str, &crate::storage::indexer::AddrId::KeyHash(*addr_hash))
+}
+
+/// [`address_info`] of either kind of single-key destination (a 20-byte key
+/// hash or a 256-bit key-hash script).
+pub fn address_info_of(
+    storage: &Storage,
+    mempool: &Mempool,
+    addr_str: &str,
+    addr_id: &crate::storage::indexer::AddrId,
 ) -> Result<AddressInfo, String> {
     // B1-R2-11: this endpoint's work is O(mempool inputs + outputs), not
     // O(confirmed address UTXOs). The holder record is maintained in the
@@ -403,7 +454,7 @@ pub fn address_info(
     if !storage.aggregates_ready() {
         return Err(NOT_READY.into());
     }
-    let (balance_sats, utxo_count) = storage.holder(addr_hash).map_err(|e| e.to_string())?
+    let (balance_sats, utxo_count) = storage.holder_of(addr_id).map_err(|e| e.to_string())?
         .map(|h| (h.balance, h.utxos)).unwrap_or((0, 0));
     let utxo_count = usize::try_from(utxo_count)
         .map_err(|_| "address UTXO count exceeds platform limit".to_string())?;
@@ -412,8 +463,8 @@ pub fn address_info(
     let utxo_lookup = |txid: &[u8; 32], index: u32| -> Option<crate::core::TxOutput> {
         storage.get_utxo(txid.as_slice(), index).ok().flatten()
     };
-    let (pending_incoming, pending_outgoing) = mempool.pending_balance_for(
-        addr_hash,
+    let (pending_incoming, pending_outgoing) = mempool.pending_balance_for_script(
+        addr_id.script(),
         Some(&utxo_lookup),
     );
 

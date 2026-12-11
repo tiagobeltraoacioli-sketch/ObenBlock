@@ -119,11 +119,7 @@ struct Parts {
 fn build_parts(template: &BlockTemplate, prep: &JobPrep, params: &Sha256dParams, script_pubkey: &[u8],
                extranonce: [u8; EXTRANONCE_BYTES], now: u64) -> Result<Parts, String> {
     job_rpc::merkle_rule(template)?;
-    if script_pubkey.len() > template::EXTERNAL_COINBASE_MAX_SPK || core::policy::output_kind(script_pubkey).is_none() {
-        return Err(format!(
-            "coinbase script_pubkey ({} bytes) is not a supported output (a 20-byte key hash or a 33-byte spend policy)",
-            script_pubkey.len()));
-    }
+    template::check_external_coinbase_script(script_pubkey, template.height)?;
     sha256d::check_parents(&template.parents, core::MAX_PARENTS)
         .map_err(|e| format!("template parents are not in SHA-256d header order: {e}"))?;
     let window = job_rpc::time_window(template, now);

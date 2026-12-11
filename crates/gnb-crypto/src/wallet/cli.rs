@@ -121,8 +121,21 @@ enum Cmd {
         #[arg(long, default_value = "./gnb-wallet.json")]
         output: PathBuf,
     },
-    /// Show address of a keystore
-    Address { keystore: PathBuf },
+    /// Show address of a keystore. On a network that has scheduled the
+    /// 256-bit address form (ObenBlock, once its activation height is set)
+    /// the 256-bit address is shown first and the legacy address second; on
+    /// every other network, the legacy address alone, as before.
+    Address {
+        keystore: PathBuf,
+        /// Print only the 256-bit address (`obb1r…`, ObenBlock): the whole
+        /// SHA3-256 of the public key instead of its first 20 bytes. Valid
+        /// as a destination from the form's activation height.
+        #[arg(long, conflicts_with = "legacy")]
+        address256: bool,
+        /// Print only the legacy 20-byte address.
+        #[arg(long)]
+        legacy: bool,
+    },
     /// Show public key (hex)
     Pubkey { keystore: PathBuf },
     /// Check balance via RPC
@@ -148,6 +161,14 @@ enum Cmd {
         /// (carryover or pruned history).
         #[arg(long)]
         allow_unverified_inputs: bool,
+        /// Which of the key's addresses pays: `legacy` (the 20-byte
+        /// address), `address256` (the 256-bit address, from its activation
+        /// height) or `auto`: the 256-bit address where the form is active
+        /// and it alone can fund the payment, else the legacy address. One
+        /// transaction never mixes the two. A payment from one to the other
+        /// is a payment like any other (it pays the 1% on ObenBlock).
+        #[arg(long, default_value = "auto", value_parser = crate::wallet::send::SourceChoice::parse)]
+        from: crate::wallet::send::SourceChoice,
     },
     /// Sign a message (domain-separated digest — see `verify-message`)
     Sign { keystore: PathBuf, message: String },
@@ -269,9 +290,28 @@ pub fn main() {
             }
         }
 
-        Cmd::Address { keystore } => {
+        Cmd::Address { keystore, address256, legacy } => {
             let kp = load_kp(&keystore, stated_network(cli.testnet, cli.mainnet));
-            println!("  {}", amber(&crate::address::display_address(&kp.address)));
+            let legacy_address = crate::address::display_address(&kp.address);
+            let schedule = address256_schedule(&kp);
+            if address256 {
+                let a = address256_of(&kp).unwrap_or_else(|e| err(&e));
+                println!("  {}", amber(&a));
+                if let Err(note) = &schedule {
+                    eprintln!("  {}", red(note));
+                }
+            } else if legacy || schedule.is_err() {
+                // Every network that has not scheduled the form: exactly the
+                // output of before.
+                println!("  {}", amber(&legacy_address));
+            } else {
+                let a = address256_of(&kp).unwrap_or_else(|e| err(&e));
+                label("address", &amber(&a));
+                label("legacy", &legacy_address);
+                if let Ok(Some(note)) = &schedule {
+                    label("note", note);
+                }
+            }
         }
 
         Cmd::Pubkey { keystore } => {
@@ -306,23 +346,26 @@ pub fn main() {
             }
         }
 
-        Cmd::Send { keystore, to, amount, fee, max_fee, yes, allow_unverified_inputs } => {
+        Cmd::Send { keystore, to, amount, fee, max_fee, yes, allow_unverified_inputs, from } => {
             let (kp, pending_migration) = load_kp_for_spending(&keystore, stated_network(cli.testnet, cli.mainnet));
             let amount_sats = checked_cli_satoshis(&amount, false).unwrap_or_else(|message| err(message));
             let fee_choice  = crate::wallet::send::parse_fee_arg(&fee).unwrap_or_else(|message| err(message));
             let fee_policy  = crate::wallet::send::parse_max_fee_arg(max_fee.as_deref())
                 .unwrap_or_else(|message| err(message));
-            checked_destination(&to, &kp.address).unwrap_or_else(|message| err(&message));
-            let to_addr = crate::address::Address::parse_in(&to, crate::address::process_family()).unwrap_or_else(|_| err("invalid destination address"));
+            // A legacy single-key address or a 256-bit one (`obb1r…`).
+            let (to_network, to_script) = checked_destination_script(&to, &kp.address)
+                .unwrap_or_else(|message| err(&message));
 
             // 1-4: fetch UTXOs, select, verify claimed values against their
             // transactions (WAL-1), build and sign under the fee guard.
             print!("  {}fetching UTXOs and previous transactions...{}\r", MUTED, RESET);
             let endpoint = cli.rpc.clone();
             let rpc = move |method: &str, params: &serde_json::Value| rpc_result(&endpoint, method, params.clone());
-            let request = crate::wallet::send::SendRequest {
+            let request = crate::wallet::send::ScriptSendRequest {
                 keypair: &kp,
-                to: &to_addr,
+                source: from,
+                to_script: &to_script,
+                to_network,
                 amount: amount_sats,
                 fee: fee_choice,
                 fee_policy,
@@ -330,13 +373,18 @@ pub fn main() {
                 require_verified_inputs: yes && !allow_unverified_inputs,
                 utxo_limit: 200,
             };
-            let prepared = crate::wallet::send::prepare_send(&rpc, &request)
+            let sent_from = crate::wallet::send::prepare_send_from(&rpc, &request)
                 .unwrap_or_else(|e| err(&format!("Build failed: {e}")));
+            let from_shown = match sent_from.source {
+                crate::wallet::SourceForm::Legacy => crate::address::display_address(&kp.address),
+                crate::wallet::SourceForm::KeyHash256 => sent_from.from_address.clone(),
+            };
+            let prepared = sent_from.prepared;
 
             // 5. Show what will be signed — the ACTUAL fee — and confirm (WAL-7).
             println!("  {}transaction preview{}", BOLD, RESET);
             println!();
-            for (k, v) in prepared.summary(&crate::address::display_address(&kp.address), &to) {
+            for (k, v) in prepared.summary(&from_shown, &to) {
                 if k == "warning" { label(&k, &red(&v)) } else { label(&k, &v) }
             }
             println!();
@@ -746,6 +794,57 @@ fn checked_cli_satoshis(value: &str, allow_zero: bool) -> Result<u64, &'static s
     let satoshis = crate::wallet::parse_bloch_satoshis(value)?;
     if !allow_zero && satoshis == 0 { return Err("payment must contain at least one satoshi"); }
     Ok(satoshis)
+}
+
+/// The 256-bit address of `kp` (`Keypair::address256`), as a string.
+fn address256_of(kp: &crate::wallet::Keypair) -> Result<String, String> {
+    if crate::address::process_family() != crate::address::AddressFamily::ObenBlock {
+        return Err("256-bit addresses exist on ObenBlock only (use --chain obenblock)".into());
+    }
+    kp.address256().map(|a| a.to_string())
+}
+
+/// Whether the keypair's chain has scheduled the 256-bit address form:
+/// `Ok(None)` when it is active from genesis, `Ok(Some(note))` when it
+/// starts at a later height (the note names it), `Err(note)` when it is not
+/// scheduled (every network at this release's defaults) or the process is
+/// not on ObenBlock.
+fn address256_schedule(kp: &crate::wallet::Keypair) -> Result<Option<String>, String> {
+    use crate::core::{activation, address256_activation};
+    if crate::address::process_family() != crate::address::AddressFamily::ObenBlock {
+        return Err("256-bit addresses exist on ObenBlock only".into());
+    }
+    let chain_id = crate::core::ChainId::for_network(kp.network()?);
+    let own = address256_activation::address256_activation_height_for_signer(chain_id);
+    let hardening = activation::hardening_activation_height_for_signer(chain_id);
+    match own.max(hardening) {
+        activation::NEVER => Err("256-bit addresses are not scheduled on this network: no block can pay \
+                                  this address yet. Do not give it out as a receive address.".into()),
+        0 => Ok(None),
+        h => Ok(Some(format!("the 256-bit address is valid from block height {h}; until then give out the legacy one"))),
+    }
+}
+
+/// The destination of a `send`: a legacy single-key address or a 256-bit
+/// address (`obb1r…`/`tobb1r…`), on the wallet's network. A policy address
+/// is not a destination of this command (as before). Returns the network
+/// and the output script.
+fn checked_destination_script(destination: &str, source: &str)
+    -> Result<(crate::address::Network, Vec<u8>), String>
+{
+    let family = crate::address::process_family();
+    if !crate::address::KeyHash256Address::is_candidate(destination, family) {
+        // A legacy destination: the rule and the messages of before.
+        checked_destination(destination, source)?;
+        let a = crate::address::Address::parse_in(destination, family)
+            .map_err(|_| "invalid destination address".to_string())?;
+        return Ok((a.network(), a.hash().to_vec()));
+    }
+    let a = crate::address::KeyHash256Address::parse_in(destination, family)
+        .map_err(|_| "invalid destination address".to_string())?;
+    let source = crate::address::Address::parse_in(source, family).map_err(|_| "invalid wallet address".to_string())?;
+    if a.network() != source.network() { return Err("destination address network differs from wallet".into()); }
+    Ok((a.network(), a.script_pubkey()))
 }
 
 fn checked_destination(destination: &str, source: &str) -> Result<String, String> {

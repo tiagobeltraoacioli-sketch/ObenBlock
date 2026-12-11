@@ -1592,10 +1592,9 @@ impl Storage {
         for (tx_idx, tx) in block.transactions.iter().enumerate() {
             let txid = tx.txid();
             for (vout, out) in tx.outputs.iter().enumerate() {
-                if out.script_pubkey.len() >= 20 {
-                    let mut addr = [0u8; 20];
-                    addr.copy_from_slice(&out.script_pubkey[..20]);
-                    let key = indexer::make_key(&addr, position_key, tx_idx as u32, vout as u32);
+                // One definition of the row key (`indexer::history_row_key`):
+                // a 256-bit key-hash script has its own rows.
+                if let Some(key) = indexer::history_row_key(&out.script_pubkey, position_key, tx_idx as u32, vout as u32) {
                     history.put(&key);
                     batch.put_cf(&cf_ai, key, indexer::make_value(&txid, indexer::DIR_OUT, out.value));
                 }
@@ -1603,10 +1602,9 @@ impl Storage {
             if !tx.is_coinbase() {
                 for (vin, inp) in tx.inputs.iter().enumerate() {
                     if let Some(prev) = spent.get(&(inp.prev_txid, inp.prev_index)) {
-                        if prev.script_pubkey.len() >= 20 {
-                            let mut addr = [0u8; 20];
-                            addr.copy_from_slice(&prev.script_pubkey[..20]);
-                            let key = indexer::make_key(&addr, position_key, tx_idx as u32, 0x8000_0000 | vin as u32);
+                        if let Some(key) = indexer::history_row_key(
+                            &prev.script_pubkey, position_key, tx_idx as u32, 0x8000_0000 | vin as u32)
+                        {
                             history.put(&key);
                             batch.put_cf(&cf_ai, key, indexer::make_value(&txid, indexer::DIR_IN, prev.value));
                         }

@@ -86,8 +86,8 @@ What the vectors do NOT pin:
 
 | What | Where |
 | --- | --- |
-| Transaction vectors (197 cases) | `reference/tx_vectors.json` |
-| Block vectors (118 cases) | `reference/block_vectors.json` |
+| Transaction vectors (223 cases) | `reference/tx_vectors.json` |
+| Block vectors (122 cases) | `reference/block_vectors.json` |
 | Generator (deterministic Rust, seeded keys and signatures) | `crates/gnb-crypto/tests/gen_consensus_vectors.rs` |
 | Runner through gnb-crypto (real pow limit, explicit chain ids) | `crates/gnb-crypto/tests/consensus_vectors.rs` |
 | Runner through the node (connect path, mempool admission, testnet) | `node/tests/consensus_vectors.rs` |
@@ -187,6 +187,19 @@ itself). Further cases use activation 0 on mainnet, "never"
 node's chain id is process-wide, so the node runner evaluates the testnet
 cases in a child process of its own test binary.
 
+`address256_activation_height` (optional, decimal string) is the height from
+which the 256-bit single-key output form is active in the case
+(`core::address256_activation`; docs/DESIGN-address-256.md). Absent means
+never, which is the schedule of both vector networks, and is the state of
+every case that existed before the form: those cases carry no such field
+and their bytes did not change. When present the runners install it for
+the case (`scoped_override_address256` in the node runner, the argument of
+`verify_tx_scripts_with` / `OutputRules::at` in the gnb-crypto runner); the
+node runner asserts that without the field the process-wide height is
+never. The form also needs the hardening activation, so a case may sit
+above its `address256_activation_height` and still be below
+`activation_height`.
+
 ## `tx_vectors.json`
 
 ```text
@@ -199,6 +212,7 @@ cases in a child process of its own test binary.
     "network":            "mainnet" | "testnet",
     "activation_height":  "1000",
     "activation_source":  "explicit" | "schedule",
+    "address256_activation_height": "1050",      optional: the 256-bit output form's height (default: never)
     "height":             "999",                 header height of the evaluation block
     "dag_height":         "909",                 optional: its DAG height (default: height)
     "regime":             "pre-activation" | "post-activation",
@@ -288,20 +302,22 @@ confirmed, MoneyRange / dust / zero value, the witness framing of every
 input and then the hybrid suite, the version rule and policy, the 64-byte
 rule, duplicate inputs, presence, maturity, finality and output kinds,
 value, the minimum fee, the relay fee, signatures: `docs/MEMPOOL.md`
-section 1), so 28 of the 140 invalid cases are refused by an earlier
+section 1), so 31 of the 163 invalid cases are refused by an earlier
 admission rule, whose class differs from the consensus class:
 
-- 22 by relay policy (`NonStandard`): 18 `non-standard-witness` (a
+- 25 by relay policy (`NonStandard`): 18 `non-standard-witness` (a
   non-canonical witness where it is not the consensus rule: below the
   activation, or on a version other than 3), 3 `non-standard-suite` (a
-  0x0002 key) and 1 `non-standard-version`;
+  0x0002 key), 3 `non-standard-output-form` (a 256-bit single-key output
+  for a block below the form's height, the form being scheduled: section
+  "The 256-bit single-key output form") and 1 `non-standard-version`;
 - 2 by admission's own consensus rule "no inputs" (`Rejected`, class
   `no-inputs`: a zero fee is below the consensus minimum, so the consensus
   class of `struct/no-inputs/*` is `min-fee`);
 - 2 as `missing-input` (`MissingInputs`: the block's own coinbase) and 2 as
   `already-confirmed` (`Duplicate`: the BIP30 cases).
 
-The other 112 are refused by the admission's own copy of the violated
+The other 132 are refused by the admission's own copy of the violated
 rule, with the consensus class. That includes the 17 post-activation cases
 whose version-3 witness is not canonical: from the activation the witness
 check of admission is the consensus rule for version 3 (CRY-1,
@@ -325,7 +341,7 @@ other variant is `Ignore`:
 | Variant | Policy classes |
 | --- | --- |
 | `Rejected` (consensus-invalid for this exact transaction) | `coinbase-format`, `no-inputs` (a zero fee is below the consensus minimum), `canonical-limit`, `value-out-of-range`, `dust`, `witness-non-canonical`, `double-spend`, `inputs-below-outputs`, `min-fee`, `pubkey-mismatch`, `bad-signature` |
-| `NonStandard` (relay policy, or a rule of the next block's height) | `non-standard-no-outputs`, `non-standard-size`, `non-standard-zero-value`, `non-standard-witness`, `non-standard-suite`, `non-standard-version`, `bad-version`, `tx-64-bytes` |
+| `NonStandard` (relay policy, or a rule of the next block's height) | `non-standard-no-outputs`, `non-standard-size`, `non-standard-zero-value`, `non-standard-witness`, `non-standard-suite`, `non-standard-version`, `non-standard-output-form`, `bad-version`, `tx-64-bytes` |
 | `MissingInputs`, `Immature`, `LowFee`, `Duplicate` | `missing-input`, `immature-coinbase`, `low-relay-fee`, `already-confirmed` |
 
 `bad-version` and `tx-64-bytes` are consensus classes, but admission judges
@@ -346,6 +362,7 @@ input's coin is not in `prevouts`). The Python check recomputes them with
   "description", "generator", "constants", "keys",
   "cases": [ {
     "id", "description", "network" ("mainnet"), "activation_height", "height", "regime",
+    "address256_activation_height" (optional, as in tx_vectors.json),
     "scope":    "full" | "connect",
     "pow":      "skip" | "limit" | "full",
     "prevouts": [ ... ]                      the parent state's UTXO view, as above
@@ -412,7 +429,7 @@ from in `consensus_vectors_common::classify`):
 | `bip30` | an output at the outpoint of an unspent coin (every height on this chain; VAL-2) | `BIP30` |
 | `same-block-coinbase` | a spend of the block's own coinbase (every height on this chain; VAL-3) | `spends the coinbase of its own block` |
 | `non-final` | `locktime` above the block height | `non-final: locktime` |
-| `bad-output-script` | an output (the coinbase's included) that is neither a 20-byte key hash nor a 33-byte spend policy | `unsupported script_pubkey` |
+| `bad-output-script` | an output (the coinbase's included) that is neither a 20-byte key hash nor a 33-byte spend policy nor, from the form's activation height, a 33-byte 256-bit key hash (`04` + 32 bytes) | `unsupported script_pubkey` |
 | `witness-commitment-suffix` | from height 5,000 below the activation, the coinbase `script_sig` does not end with `|wc:` and the witness root | `coinbase does not commit to the block's witnesses` |
 | `immature-coinbase` | a coinbase spent before depth 100 | `coinbase maturity` |
 | `double-spend` | an outpoint spent twice in a transaction or a block | `double-spend` |
@@ -448,14 +465,16 @@ Policy classes (`policy.error_class` of a refused case; the
   witness where it is policy: below the activation, or a version other than
   3), `non-standard-version` (version >= 3 below the activation),
   `non-standard-suite` (a suite-0x0002 key), `non-standard-zero-value`,
-  `non-standard-no-outputs`;
+  `non-standard-no-outputs`, `non-standard-output-form` (a 256-bit
+  single-key output for a block below the form's height, on a network that
+  has scheduled the form; the transaction is valid from that height);
 - pool state: `missing-input` (an unconfirmed coin: the block's own
   coinbase), `already-confirmed` (the txid is already in the transaction
   index).
 
 ## Coverage
 
-Transactions (197: 103 pre-activation, 94 post-activation; 53 valid; 192 on mainnet, 5 on testnet):
+Transactions (223: 104 pre-activation, 119 post-activation; 60 valid; 216 on mainnet, 7 on testnet):
 
 | Area | Cases | What |
 | --- | --- | --- |
@@ -473,8 +492,9 @@ Transactions (197: 103 pre-activation, 94 post-activation; 53 valid; 192 on main
 | `witness/` | 24 | trailing bytes, signature without envelope, Falcon in the 1,280-byte zero-padded form (valid pre, non-canonical post), an extra non-zero Falcon byte, truncated Falcon, empty signature, sig_len beyond the script, empty and 7-byte script_sigs, pk_len one short; the version gate of admission's witness verdict (a trailing byte on version 1 at the activation and on version 3 over sighash v2 below it: both `non-standard-witness`) |
 | `tx64/` | 8 | 63 / 64 / 65-byte txid preimages in both regimes; the mainnet boundary |
 | `bip30/` | 2 | an output on an unspent coin's outpoint (valid pre, invalid post) |
+| `addr256/` | 26 | the 256-bit single-key output form, each case with its own `address256_activation_height` (see "The 256-bit single-key output form" below) |
 
-Blocks (118: 54 pre-activation, 64 post-activation; 37 valid):
+Blocks (122: 53 pre-activation, 69 post-activation; 37 valid):
 
 | Area | Cases | What |
 | --- | --- | --- |
@@ -498,6 +518,43 @@ proof at the genesis target, or one of the two valid blocks whose outputs
 sum above `MAX_SUPPLY_SAT` (`value/block-output-total-above-max-supply/*`,
 `value/chained-spends-output-total-above-max-supply/*`, re-audit B1-T1)
 disappears from the files or stops being valid.
+
+## The 256-bit single-key output form (`addr256/`)
+
+Design: docs/DESIGN-address-256.md; rules: docs/CONSENSUS.md, "256-bit
+single-key output". The form is `04 || SHA3-256(enveloped public key)`,
+33 bytes, an output kind from `max(address256_activation_height,
+activation_height)`. 26 transaction cases (7 valid) and
+6 block cases (2 valid) were appended after every earlier
+case. Most cases use hardening activation 1,000 and form height 1,050, so
+999, 1,049 and 1,050 are three different regimes.
+
+| Area | Cases | What |
+| --- | --- | --- |
+| `addr256/output/` | 5 | the output one block below the form's height (`bad-output-script`; mempool `non-standard-output-form`), at the height (valid), far above it (valid), where the form is not scheduled (`bad-output-script` at consensus and in the mempool), and scheduled from 0 in a block below the hardening activation (still unsupported) |
+| `addr256/malformed/` | 9 | with the form active: 32 and 34 bytes, tags `00`, `01`, `03`, `05`, `ff`, the 32 hash bytes without a tag (all `bad-output-script`, never softened to policy); tag `02` with the same bytes is the policy form (valid, whatever the schedule) |
+| `addr256/spend/` | 6 | spent by the committed key (valid); another key, the raw encoding of the same key (`pubkey-mismatch`); below the height and where not scheduled (`pubkey-mismatch`: no output kind, no witness spends it); together with a legacy input (valid) |
+| `addr256/cross/` | 4 | no ownership across the forms: the key's own legacy coin still spends (valid); a 256-bit script stretched from the key's 20-byte hash and a 20-byte script cut from the key's 256-bit script (`pubkey-mismatch`); a signature made as if the coin were the key's legacy coin (`bad-signature`: sighash v3 commits to the spent script) |
+| `addr256/testnet/` | 2 | the output below and at the form's height on the testnet chain id (the node runner's child process) |
+| blocks `addr256/coinbase-pays-the-form/`, `addr256/created-and-spent-in-one-block/` | 6 | a coinbase paying the form, and a block that creates and spends a 256-bit output, each below the height, at it and where the form is not scheduled |
+
+3 cases are refused by the mempool as `non-standard-output-form`
+(`AdmissionError::NonStandard`); where the form is not scheduled the same
+transaction is `Rejected` with the consensus class, as before the form
+existed. `vector_coverage` fails if any of these situations disappears
+from the files, or if a case holds a valid 256-bit script without
+scheduling the form.
+
+The Python judge knows the form from the specification alone
+(`key_hash256_active`, `key_hash256_witness_key_matches` in
+`reference/gnb_validity.py`); as for every other case it cannot verify
+signatures, so `addr256/cross/signature-made-for-the-legacy-coin` must pass
+every other rule there.
+
+The fee rule is not in these vectors: they are evaluated under the GnB
+chain ids, where the 1% payment fee does not apply. Its interaction with
+the form is pinned by `node/tests/obb_address256.rs` and
+`crates/gnb-crypto/tests/obb_wallet_address256.rs` in an ObenBlock process.
 
 ## Adding a case
 
@@ -601,6 +658,16 @@ version 1 at it.
 
 ## History
 
+- **256-bit single-key output form.** 26 transaction cases and
+  6 block cases appended (`addr256/`), with the optional case field
+  `address256_activation_height` and the policy class
+  `non-standard-output-form`. No earlier case changed: the files before and
+  after differ only by the appended cases and by one sentence added to each
+  file's `description`. The block totals in this document were also
+  corrected: the file held 116 block cases (53 pre-activation, 63
+  post-activation, 35 valid) before this change, not the 118 / 54 / 64 / 37
+  the document stated, and 144 invalid transaction cases (28 of them
+  refused by an earlier admission rule), not 140.
 - **Mempool-policy merge (MEM-5 verdicts).** Admission's refusals were split
   into consensus (`AdmissionError::Rejected`) and policy
   (`AdmissionError::NonStandard`) verdicts, and a non-canonical witness on a
