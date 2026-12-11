@@ -133,9 +133,9 @@ fn a_key_from_a_fixed_seed_is_pinned() {
                (PINNED_ROOT, PINNED_ID, PINNED_LEAF_PK_SHA3));
 }
 
-const PINNED_ROOT: &str = "to-pin";
-const PINNED_ID: &str = "to-pin";
-const PINNED_LEAF_PK_SHA3: &str = "to-pin";
+const PINNED_ROOT: &str = "d1adc4fdce968c9c1b9040e954247aa541fb0e0452301401a6e79d2354e7dca7";
+const PINNED_ID: &str = "cf057a08734685f24c7fc194af3371dace31b3d9";
+const PINNED_LEAF_PK_SHA3: &str = "b4375346a8326458150f73562c7043d15942cbc75325b8b5e331ea13d88393b8";
 
 // ── Duties and leaves ────────────────────────────────────────────────────────
 
@@ -779,9 +779,12 @@ fn an_invalid_depth_byte_is_no_key_under_any_gate() {
 
 #[test]
 fn key_file_round_trip_and_tamper() {
+    // The key file is the wallet's: it refuses a password under 12 characters.
+    const PW: &str = "kes-hash test password";
     let mut s = signer(1, 23);
+    assert!(KesHashKeyFile::seal(&s, "pw").err().expect("refused").contains("WeakPassword"));
     s.evolve_to(1).unwrap();
-    let file = KesHashKeyFile::seal(&s, "pw").unwrap();
+    let file = KesHashKeyFile::seal(&s, PW).unwrap();
     assert_eq!((file.version, file.chain_id, file.epoch_hint), (2, REG, 1));
     let json = serde_json::to_vec_pretty(&file).unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -791,8 +794,8 @@ fn key_file_round_trip_and_tamper() {
     let loaded = WitnessKeyFile::load(&path).unwrap();
     assert!(matches!(loaded, WitnessKeyFile::V2(_)));
     assert_eq!(loaded.public(), s.public());
-    assert!(loaded.open("wrong").is_err());
-    let WitnessSigner::V2(mut back) = loaded.open("pw").unwrap() else { panic!("version 2") };
+    assert!(loaded.open("another test password").is_err());
+    let WitnessSigner::V2(mut back) = loaded.open(PW).unwrap() else { panic!("version 2") };
     assert_eq!((back.epoch(), back.public(), back.chain_id()), (1, s.public(), REG));
     assert_eq!(&back.secret_bytes()[..], &s.secret_bytes()[..]);
     let config = [1u8; 32];
@@ -804,7 +807,7 @@ fn key_file_round_trip_and_tamper() {
     let tamper = |edit: &dyn Fn(&mut KesHashKeyFile)| {
         let mut f: KesHashKeyFile = serde_json::from_slice(&json).unwrap();
         edit(&mut f);
-        f.open("pw").err().expect("refused")
+        f.open(PW).err().expect("refused")
     };
     assert!(tamper(&|f| f.chain_id = OBB).contains("does not match the root"));
     assert!(tamper(&|f| f.pk_seed_hex = hex::encode([1u8; 32])).contains("does not match the root"));
@@ -816,15 +819,15 @@ fn key_file_round_trip_and_tamper() {
     // A version 1 file through the same loader.
     let v1 = KesSigner::generate(1, [23u8; 32], |_| {}).unwrap();
     let p1 = dir.path().join("witness-v1.json");
-    kes::KesKeyFile::seal(&v1, "pw").unwrap().save(&p1).unwrap();
+    kes::KesKeyFile::seal(&v1, PW).unwrap().save(&p1).unwrap();
     let loaded = WitnessKeyFile::load(&p1).unwrap();
     assert!(matches!(loaded, WitnessKeyFile::V1(_)));
-    let mut any = loaded.open("pw").unwrap();
+    let mut any = loaded.open(PW).unwrap();
     assert_eq!((any.public(), any.epoch()), (v1.public(), 0));
     assert_eq!(any.vote_leaf(&PP, 5), None);
     assert!(vote_ok(&any.sign_vote_v3(REG, &config, cp(0, 0), cp(5, 1)).unwrap(), &config));
     // Sealing a version 1 signer through the wrapper is the version 1 file.
-    let sealed: kes::KesKeyFile = serde_json::from_slice(&any.seal_json("pw").unwrap()).unwrap();
+    let sealed: kes::KesKeyFile = serde_json::from_slice(&any.seal_json(PW).unwrap()).unwrap();
     assert_eq!((sealed.version, sealed.public), (1, v1.public()));
 }
 

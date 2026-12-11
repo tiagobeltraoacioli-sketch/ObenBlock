@@ -326,12 +326,22 @@ fn a_version_2_exit_is_judged_by_its_own_one_time_key() {
     let e = PP.epoch_of(c.h + 1);
     let exit = k[0].exit(e);
     let rejoin = k[0].rejoin(e);
+    // The block that carries a key's exit credits that key no share (the
+    // existing rule of exits: "share credited to a witness that exited").
+    assert!(c.try_full(&[], &[], &[exit.clone()], &[]).unwrap_err().contains("share credited to a witness that exited"));
+    c.shares = vec![k[1].id(), k[2].id(), k[3].id()];
     // A rejoin's signature offered as the exit (same key, same epoch).
     let forged = WitnessExit { witness: exit.witness, epoch: e, sig: rejoin.sig.clone() };
     assert!(c.try_full(&[], &[], &[forged], &[]).unwrap_err().contains("invalid witness exit signature"));
+    // Below the gate the exit of a version 2 key is no exit.
+    {
+        let _off = gate::scoped_override(NEVER);
+        assert!(c.try_full(&[], &[], &[exit.clone()], &[]).unwrap_err().contains("invalid witness exit signature"));
+    }
     let st = c.try_full(&[], &[], &[exit], &[]).unwrap();
     assert_eq!(st.exited.get(&k[0].id()), Some(&(e + 1)));
     // A version 1 exit in the same rules.
+    c.shares = vec![k[0].id(), k[2].id(), k[3].id()];
     let st = c.try_full(&[], &[], &[k[1].exit(e)], &[]).unwrap();
     assert_eq!(st.exited.get(&k[1].id()), Some(&(e + 1)));
 }
