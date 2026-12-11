@@ -202,8 +202,9 @@ writes the canonical manifest of the tarball (name, size, SHA-256, SHA3-256,
 SHA-512, release id, source commit) to `state/dist/<release>.relsig/manifest`
 and prints the two signing commands. It signs nothing and holds no key. Sign
 the manifest with the owner's minisign key and, once per signer, with
-`relsig sign` (about 3 s per signature); put `manifest.minisig` and the
-`<signer>.slhsig` files in the same directory. Then:
+`relsig sign` (about 6 s per signature on the machine it was measured on,
+`docs/RELEASE-SIGNING.md`); put `manifest.minisig` and the `<signer>.slhsig`
+files in the same directory. Then:
 
 ```
 ./obb-launch.sh release-verify
