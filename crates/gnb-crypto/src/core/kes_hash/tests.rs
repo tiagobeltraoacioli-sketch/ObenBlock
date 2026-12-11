@@ -42,12 +42,23 @@ fn depth_byte_names_the_key_version() {
     let key = |depth| KesPublic { depth, root: [0; 32] };
     for d in 1..=16u8 {
         assert_eq!(key_version(&key(d)), Some(KeyVersion::V1 { depth: d }));
-        assert_eq!(key_version(&key(0x80 | d)), Some(KeyVersion::V2 { depth: d }));
+        // 1 s s d d d d d with scheme 1: 0xA0 | d.
+        assert_eq!(key_byte(SCHEME_TRIPLE, d), 0xA0 | d);
+        assert_eq!(key_version(&key(0xA0 | d)), Some(KeyVersion::V2 { scheme: SCHEME_TRIPLE, depth: d }));
         assert_eq!(key_epochs(&key(d)), 1 << d);
-        assert_eq!(key_epochs(&key(0x80 | d)), 1 << d);
+        assert_eq!(key_epochs(&key(0xA0 | d)), 1 << d);
+        // Every other scheme value with the same depth is no key: scheme 0,
+        // the reserved scheme 2 (Falcon-1024 and hash-based), scheme 3.
+        for other in [0x80 | d, 0xC0 | d, 0xE0 | d] {
+            assert_eq!(key_version(&key(other)), None, "{other:#04x}");
+            assert_eq!(key_epochs(&key(other)), 0);
+        }
+        assert_eq!(key_byte(SCHEME_RESERVED_LEAN, d), 0xC0 | d);
     }
-    // Everything else is no key: depth 0, depth above 16, the unused bits.
-    for depth in [0u8, 17, 31, 0x20, 0x2C, 0x40, 0x4C, 0x60, 0x7F, 0x80, 0x91, 0x9F, 0xA1, 0xC1, 0xEC, 0xFF] {
+    // Everything else is no key: depth 0, depth above 16, the scheme bits
+    // of a version 1 byte, a version 2 byte of another scheme.
+    for depth in [0u8, 17, 31, 0x20, 0x2C, 0x40, 0x4C, 0x60, 0x7F, 0x80, 0x81, 0x8C, 0x91, 0x9F, 0xA0, 0xB1, 0xBF, 0xC1,
+                  0xCC, 0xEC, 0xFF] {
         assert_eq!(key_version(&key(depth)), None, "{depth:#04x}");
         assert_eq!(key_epochs(&key(depth)), 0);
     }
@@ -56,11 +67,50 @@ fn depth_byte_names_the_key_version() {
 }
 
 #[test]
+fn the_scheme_is_in_the_key_byte_the_seed_the_root_and_the_messages() {
+    let s = signer(1, 0x51);
+    assert_eq!(s.scheme(), SCHEME_TRIPLE);
+    assert_eq!(s.public().depth, 0xA1);
+    let seed0 = [0x51u8; 32];
+    assert_eq!(*s.pk_seed(), pk_seed_of(REG, SCHEME_TRIPLE, 1, &seed0));
+    assert_ne!(pk_seed_of(REG, SCHEME_TRIPLE, 1, &seed0), pk_seed_of(REG, SCHEME_RESERVED_LEAN, 1, &seed0));
+    let xmss_root = xmss_root_of(s.pk_seed(), s.subtree_roots());
+    let leaf_root = leaf_root_of(s.leaves());
+    assert_eq!(s.public().root, key_root(REG, SCHEME_TRIPLE, 1, &leaf_root, s.pk_seed(), &xmss_root));
+    assert_ne!(s.public().root, key_root(REG, SCHEME_RESERVED_LEAN, 1, &leaf_root, s.pk_seed(), &xmss_root));
+    // (scheme, depth) are two bytes in a fixed order.
+    assert_ne!(key_root(REG, 1, 2, &leaf_root, s.pk_seed(), &xmss_root), key_root(REG, 2, 1, &leaf_root, s.pk_seed(), &xmss_root));
+    let m = digest(1);
+    let (a, b) = (component_message(SCHEME_TRIPLE, COMPONENT_MLDSA65, &m), component_message(SCHEME_TRIPLE, COMPONENT_FALCON1024, &m));
+    assert_eq!(&a[..14], b"OBB-KES-v2/sig");
+    assert_eq!((a[14], a[15], &a[16..]), (0x01, 0x01, &m[..]));
+    assert_eq!((b[14], b[15], &b[16..]), (0x01, 0x02, &m[..]));
+    assert_ne!(component_message(SCHEME_RESERVED_LEAN, COMPONENT_FALCON1024, &m), b);
+    // A key whose byte names another scheme is no key: nothing it "signed"
+    // verifies, though the bytes are those of a valid scheme 1 signature.
+    let mut s = signer(1, 0x51);
+    let config = [3u8; 32];
+    let a = vote(&mut s, &config, cp(5, 1));
+    assert!(vote_ok(&a, &config));
+    for byte in [0x81u8, 0xC1, 0xE1] {
+        let mut other = a.clone();
+        other.witness.depth = byte;
+        assert!(!vote_ok(&other, &config), "{byte:#04x}");
+        // Nor with a signature made over the message that names that key
+        // (another signer object of the same throwaway key: this test
+        // spends the one-time key of the slot once per message on purpose).
+        let msg = poci::attestation_message_v3(REG, &config, &other.witness, &other.source, &other.target);
+        other.sig = signer(1, 0x51).sign_slot_for_tests(1, &msg).unwrap();
+        assert!(!vote_ok(&other, &config), "{byte:#04x}");
+    }
+}
+
+#[test]
 fn a_version_1_key_and_a_version_2_key_never_share_an_id_by_construction() {
     // The id hashes the depth byte, which differs in bit 7.
     let root = [9u8; 32];
     let v1 = KesPublic { depth: 2, root };
-    let v2 = KesPublic { depth: VERSION_BIT | 2, root };
+    let v2 = KesPublic { depth: key_byte(SCHEME_TRIPLE, 2), root };
     assert_ne!(v1.witness_id(), v2.witness_id());
 }
 
@@ -151,7 +201,7 @@ fn an_epoch_no_key_reaches_is_no_duty_and_never_overflows() {
 fn every_duty_signs_and_verifies() {
     let mut s = signer(2, 1);
     let public = s.public();
-    assert_eq!(key_version(&public), Some(KeyVersion::V2 { depth: 2 }));
+    assert_eq!(key_version(&public), Some(KeyVersion::V2 { scheme: SCHEME_TRIPLE, depth: 2 }));
     let config = [7u8; 32];
     for epoch in 0..4u64 {
         for k in 0..4u64 {
@@ -162,7 +212,10 @@ fn every_duty_signs_and_verifies() {
             let a = vote(&mut s, &config, target);
             assert_eq!(a.witness, public);
             assert_eq!(a.sig.index as u64, epoch);
-            assert_eq!(a.sig.leaf_pk.len(), FALCON_PK_LEN);
+            assert_eq!(a.sig.leaf_pk.len(), LEAF_PK_LEN);
+            assert_eq!(&a.sig.leaf_pk[..4], &[0xB1, 0x0C, 0x01, 0x00], "the suite 0x0001 envelope of a version 1 leaf");
+            let (lattice, _, _) = decode_sig(&a.sig.sig, 2).unwrap();
+            assert!(crypto::is_canonical_signature_encoding(lattice) && lattice.len() <= MAX_LATTICE_SIG_LEN);
             assert_eq!(a.sig.path.len(), 2);
             assert!(vote_ok(&a, &config), "epoch {epoch} slot {k}");
             // The wire format is the version 1 one.
@@ -187,7 +240,7 @@ fn signing_a_message_again_reproduces_the_hash_half() {
     let (fa, seed_a, xa) = decode_sig(&a.sig.sig, 1).unwrap();
     let (fb, seed_b, xb) = decode_sig(&b.sig.sig, 1).unwrap();
     assert_eq!((seed_a, xa), (seed_b, xb), "the one-time signature is deterministic");
-    assert_ne!(fa, fb, "Falcon signing is randomized");
+    assert_ne!(fa, fb, "the lattice half is randomized (Falcon-1024)");
     assert!(vote_ok(&a, &config) && vote_ok(&b, &config));
     // A second signer of the same state (a restart) reproduces it too.
     let mut again = signer(1, 2);
@@ -267,12 +320,12 @@ fn evolving_erases_the_earlier_epochs() {
     let seed0 = [8u8; 32];
     let mut s = KesHashSigner::generate(REG, 2, seed0, |_| {}).unwrap();
     assert_eq!(&s.secret_bytes()[9..], &seed0[..]);
-    assert_eq!(s.secret_bytes()[0], VERSION_BIT | 2);
+    assert_eq!(s.secret_bytes()[0], key_byte(SCHEME_TRIPLE, 2));
     let seed1 = step(&seed0);
     let seed2 = step(&seed1);
     s.evolve_to(2).unwrap();
     // The state is depth ‖ epoch ‖ seed_2 and nothing else secret: seed_0
-    // and seed_1, from which the earlier Falcon keys and one-time secrets
+    // and seed_1, from which the earlier lattice keys and one-time secrets
     // derive, are not in it.
     let state = s.secret_bytes();
     assert_eq!(state.len(), 41);
@@ -282,12 +335,12 @@ fn evolving_erases_the_earlier_epochs() {
     // The step is one-way: the state of epoch 2 gives epoch 2's secrets,
     // which are not epoch 1's.
     assert_ne!(*xmss_sk_seed(&seed2[..]), *xmss_sk_seed(&seed1[..]));
-    assert_ne!(*falcon_keygen_seed(&seed2[..]), *falcon_keygen_seed(&seed1[..]));
+    assert_ne!(*leaf_keygen_seed(&seed2[..]), *leaf_keygen_seed(&seed1[..]));
     // A state claiming an earlier epoch with the later seed is refused: the
     // seed is checked against the trees.
     let mut rolled = s.secret_bytes().to_vec();
     rolled[1..9].copy_from_slice(&1u64.to_le_bytes());
-    let err = KesHashSigner::from_parts(&rolled, REG, *s.pk_seed(), s.falcon_leaves().to_vec(),
+    let err = KesHashSigner::from_parts(&rolled, REG, *s.pk_seed(), s.leaves().to_vec(),
                                         s.subtree_roots().to_vec(), &s.public()).err().unwrap();
     assert!(err.contains("not this key's seed"), "{err}");
 }
@@ -310,11 +363,15 @@ fn a_forged_or_altered_leaf_is_rejected() {
     let config = [1u8; 32];
     let a = vote(&mut s, &config, cp(25, 1)); // epoch 1, slot 1
     assert!(vote_ok(&a, &config));
-    let (falcon_sig, _, sig_xmss) = decode_sig(&a.sig.sig, 2).unwrap();
-    let (flen, xlen) = (falcon_sig.len(), sig_xmss.len());
+    let (lattice_sig, _, sig_xmss) = decode_sig(&a.sig.sig, 2).unwrap();
+    let (flen, xlen) = (lattice_sig.len(), sig_xmss.len());
     assert_eq!(xlen, (67 + 6) * 32);
+    // The hybrid signature: envelope(4) ‖ ML-DSA-65 (3309) ‖ Falcon-1024.
+    let falcon_at = 2 + 4 + crypto::MLDSA_SIG_LEN;
     let offsets = [
-        ("falcon length", 0), ("falcon header", 2), ("falcon nonce", 10), ("falcon body", 2 + flen - 1),
+        ("lattice length", 0), ("envelope magic", 2), ("envelope suite", 4),
+        ("ML-DSA first byte", 6), ("ML-DSA middle", 6 + 1700), ("ML-DSA last byte", falcon_at - 1),
+        ("falcon header", falcon_at), ("falcon nonce", falcon_at + 9), ("falcon body", 2 + flen - 1),
         ("PK.seed", 2 + flen), ("PK.seed end", 2 + flen + 31),
         ("first chain", 2 + flen + 32), ("a middle chain", 2 + flen + 32 + 30 * 32 + 7),
         ("a checksum chain", 2 + flen + 32 + 66 * 32), ("AUTH 0", 2 + flen + 32 + 67 * 32),
@@ -326,10 +383,12 @@ fn a_forged_or_altered_leaf_is_rejected() {
         bad.sig.sig[at] ^= 0x01;
         assert!(!vote_ok(&bad, &config), "{what}");
     }
-    // The Falcon public key and its path.
-    let mut bad = a.clone();
-    bad.sig.leaf_pk[100] ^= 1;
-    assert!(!vote_ok(&bad, &config));
+    // The hybrid public key (envelope, ML-DSA part, Falcon part) and its path.
+    for at in [0usize, 3, 100, 4 + crypto::MLDSA_PUBKEY_LEN + 100, LEAF_PK_LEN - 1] {
+        let mut bad = a.clone();
+        bad.sig.leaf_pk[at] ^= 1;
+        assert!(!vote_ok(&bad, &config), "leaf_pk byte {at}");
+    }
     for i in 0..2 {
         let mut bad = a.clone();
         bad.sig.path[i][0] ^= 1;
@@ -362,16 +421,57 @@ fn a_forged_or_altered_leaf_is_rejected() {
     }
     assert!(!vote_ok(&forged, &config));
     // A Falcon signature that is valid, but in the padded encoding the
-    // canonical rule refuses, is covered by `falcon::verify_canonical`; one
-    // that is simply absent:
-    let (_, pk_seed, sig_xmss) = decode_sig(&a.sig.sig, 2).unwrap();
+    // canonical rule refuses, is covered by `falcon::verify_canonical`; a
+    // lattice half that is simply absent:
+    let (lattice_sig, pk_seed, sig_xmss) = decode_sig(&a.sig.sig, 2).unwrap();
     let mut none = a.clone();
     none.sig.sig = encode_sig(&[], &pk_seed, sig_xmss);
     assert!(!vote_ok(&none, &config));
+    // Each of the three signatures is required: with one removed or
+    // replaced, the other two still verify and the vote does not.
+    let msg = poci::attestation_message_v3(REG, &config, &a.witness, &a.source, &a.target);
+    let duty = Duty::vote(&PP, a.target.height).unwrap();
+    let parts = |x: &Attestation| {
+        let hash = verify_hash_half(REG, &x.witness, duty.epoch, duty.slot, &msg, &x.sig);
+        let lattice = decode_sig(&x.sig.sig, 2).map(|(l, _, _)| verify_lattice_components(SCHEME_TRIPLE, &x.sig.leaf_pk, &msg, l));
+        (lattice.unwrap_or((false, false)), hash.is_some())
+    };
+    assert_eq!(parts(&a), ((true, true), true));
+    let (msig, fsig) = lattice_sig[4..].split_at(crypto::MLDSA_SIG_LEN);
+    // ML-DSA-65 broken (one bit of its signature).
+    let mut bad = a.clone();
+    bad.sig.sig[6 + 1000] ^= 0x04;
+    assert_eq!(parts(&bad), ((false, true), true));
+    assert!(!vote_ok(&bad, &config), "Falcon-1024 and the hash-based signature are not enough");
+    // Falcon-1024 broken (one bit of its nonce).
+    let mut bad = a.clone();
+    bad.sig.sig[falcon_at + 9] ^= 0x04;
+    assert_eq!(parts(&bad), ((true, false), true));
+    assert!(!vote_ok(&bad, &config), "ML-DSA-65 and the hash-based signature are not enough");
+    // The hash-based signature broken (one bit of a WOTS+ chain value).
+    let mut bad = a.clone();
+    bad.sig.sig[2 + flen + 32 + 5 * 32] ^= 0x04;
+    assert_eq!(parts(&bad), ((true, true), false));
+    assert!(!vote_ok(&bad, &config), "the two lattice signatures are not enough");
+    // The ML-DSA-65 signature alone in a suite 0x0002 envelope (a lattice
+    // half without Falcon) is not a lattice half.
+    let mut bad = a.clone();
+    bad.sig.sig = encode_sig(&crypto::wrap_envelope(crypto::SUITE_MLDSA65_ONLY, msig), &pk_seed, sig_xmss);
+    assert_eq!(parts(&bad), ((false, false), true));
+    assert!(!vote_ok(&bad, &config));
+    // The two components in the other order.
+    let swapped = [fsig, msig].concat();
+    let mut bad = a.clone();
+    bad.sig.sig = encode_sig(&crypto::wrap_envelope(crypto::SUITE_MLDSA65_FALCON1024, &swapped), &pk_seed, sig_xmss);
+    assert!(!vote_ok(&bad, &config));
+    // The raw (not enveloped) hybrid body.
+    let mut bad = a.clone();
+    bad.sig.sig = encode_sig(&lattice_sig[4..], &pk_seed, sig_xmss);
+    assert!(!vote_ok(&bad, &config));
 }
 
 /// A vote must be signed by the leaf of its target's epoch and slot: the
-/// Falcon leaf of that epoch AND the one-time key of that slot.
+/// hybrid leaf of that epoch AND the one-time key of that slot.
 #[test]
 fn the_leaf_of_another_epoch_or_slot_is_rejected() {
     let mut s = signer(2, 10);
@@ -394,7 +494,7 @@ fn the_leaf_of_another_epoch_or_slot_is_rejected() {
     let mut relabelled = e1.clone();
     relabelled.index = 2;
     assert!(!verify(REG, &public, 2, 1, &m, &relabelled) && !verify(REG, &public, 1, 1, &m, &relabelled));
-    // Mixed halves: epoch 2's Falcon leaf with epoch 1's one-time
+    // Mixed halves: epoch 2's hybrid leaf with epoch 1's one-time
     // signature, and the reverse. Each half is valid for its own epoch.
     let (f1, seed, x1) = decode_sig(&e1.sig, 2).unwrap();
     let (f2, _, x2) = decode_sig(&e2.sig, 2).unwrap();
@@ -442,7 +542,7 @@ fn a_substituted_authentication_path_is_rejected() {
                     "level {level}");
         }
     }
-    // The Falcon tree's path of another epoch.
+    // The leaf tree's path of another epoch.
     let swapped = KesSignature { path: d.path.clone(), ..a.clone() };
     assert!(!verify(REG, &public, 1, 0, &m, &swapped));
     // Sanity: the untouched signatures verify.
@@ -468,7 +568,7 @@ fn a_signature_does_not_move_between_witnesses() {
     let sb = b.sign_slot_for_tests(2, &m).unwrap();
     assert!(verify(REG, &a.public(), 0, 2, &m, &sa) && verify(REG, &b.public(), 0, 2, &m, &sb));
     assert!(!verify(REG, &b.public(), 0, 2, &m, &sa));
-    // Nor is any graft of the two: b's PK.seed, b's Falcon half, b's hash half.
+    // Nor is any graft of the two: b's PK.seed, b's lattice half, b's hash half.
     let (fa, seed_a, xa) = decode_sig(&sa.sig, 1).unwrap();
     let (fb, seed_b, xb) = decode_sig(&sb.sig, 1).unwrap();
     for (f, seed, x) in [(fa, seed_b, xa), (fb, seed_a, xa), (fa, seed_a, xb), (fb, seed_b, xa), (fa, seed_b, xb)] {
@@ -639,7 +739,7 @@ fn an_invalid_depth_byte_is_no_key_under_any_gate() {
     let mut s = signer(1, 22);
     let config = [1u8; 32];
     let a = vote(&mut s, &config, cp(5, 1));
-    for depth in [0u8, 17, 0x80, 0x91, 0xA1, 0xC1, 0xFF] {
+    for depth in [0u8, 17, 0x80, 0x81, 0x91, 0xA0, 0xB1, 0xC1, 0xE1, 0xFF] {
         let mut bad = a.clone();
         bad.witness.depth = depth;
         assert!(!vote_ok(&bad, &config), "{depth:#04x}");
@@ -686,7 +786,7 @@ fn key_file_round_trip_and_tamper() {
     assert!(tamper(&|f| f.chain_id = OBB).contains("does not match the root"));
     assert!(tamper(&|f| f.pk_seed_hex = hex::encode([1u8; 32])).contains("does not match the root"));
     assert!(tamper(&|f| f.subtree_roots_hex = f.subtree_roots_hex.chars().rev().collect()).contains("kes-hash"));
-    assert!(tamper(&|f| f.falcon_leaves_hex.truncate(64)).contains("does not match"));
+    assert!(tamper(&|f| f.leaves_hex.truncate(64)).contains("does not match"));
     assert!(tamper(&|f| f.version = 3).contains("version 3"));
     assert!(tamper(&|f| f.public.depth = 1).contains("not a version 2"));
 
@@ -705,29 +805,44 @@ fn key_file_round_trip_and_tamper() {
     assert_eq!((sealed.version, sealed.public), (1, v1.public()));
 }
 
-// ── The Falcon half does not move between signature contexts ─────────────────
+// ── The lattice signatures do not move between signature contexts ────────────
 //
-// One Falcon-1024 key pair F is placed in every context that verifies a
-// Falcon signature: a suite 0x0001 hybrid key (legacy raw signing, which is
-// also what a version 1 KES leaf verifies, and sighash-v3 bound signing), a
-// suite 0x0003 key, and the leaf of a version 2 witness key. A signature F
-// makes in one context must verify in no other.
+// One hybrid key H = (ML-DSA-65 key M ‖ Falcon-1024 key F) is placed in every
+// context of this repository that verifies a signature of M or of F:
+//
+//   * the leaf of a version 1 witness key (`kes::verify`: both components
+//     over the bare 32-byte digest, canonical encoding),
+//   * a suite 0x0001 key: legacy signing (both components over the bare
+//     message) and sighash-v3 bound signing ("GNB-TXSIG-v3" ‖ suite ‖
+//     component ‖ digest),
+//   * M alone as a suite 0x0002 key (legacy and bound),
+//   * F as the Falcon half of a suite 0x0003 key (bound),
+//   * the leaf of a version 2 witness key of scheme 1.
+//
+// A signature M or F makes in one context must verify in no other, in
+// either direction, whole or component by component.
 
 const MLDSA_PK: usize = crypto::MLDSA_PUBKEY_LEN;
 const MLDSA_SK: usize = crypto::MLDSA_SECRET_LEN;
 const MLDSA_SIG: usize = crypto::MLDSA_SIG_LEN;
 const SLH_SIG: usize = crypto::slhdsa::SIGNATURE_LEN;
 
-struct OneFalconKey {
-    falcon_pk: Vec<u8>,
-    falcon_sk: SecretBytes,
-    /// Suite 0x0001: ML-DSA-65 ‖ F.
+struct OneKey {
+    /// H in its suite 0x0001 envelope.
     hybrid_pk: Vec<u8>,
-    hybrid_sk: Vec<u8>,
+    hybrid_sk: SecretBytes,
+    /// F alone (raw).
+    falcon_sk: SecretBytes,
+    /// Suite 0x0002: M alone.
+    mldsa_pk: Vec<u8>,
+    mldsa_sk: Vec<u8>,
     /// Suite 0x0003: SLH-DSA-SHAKE-128s ‖ F.
     cons_pk: Vec<u8>,
-    cons_sk: SecretBytes,
-    /// A version 2 witness key (d = 1) whose Falcon leaf of epoch 0 is F.
+    cons_sk: Vec<u8>,
+    /// A version 1 witness key (depth 1) whose leaf of epoch 0 is H.
+    v1: KesPublic,
+    v1_other_leaf: [u8; 32],
+    /// A version 2 witness key (scheme 1, d = 1) whose leaf of epoch 0 is H.
     v2: KesPublic,
     v2_pk_seed: Node,
     v2_sk_seed: Node,
@@ -740,134 +855,227 @@ fn body(enveloped: &[u8], suite: u16) -> &[u8] {
     b
 }
 
-fn one_falcon_key() -> OneFalconKey {
-    // F is the Falcon half of a conservative key generated the usual way.
-    let (cons_pk, cons_sk) = crypto::generate_conservative_keypair_from_seed_secret(&[0x33; 32]).unwrap();
-    let falcon_pk = body(&cons_pk, 0x0003)[crypto::slhdsa::PUBLIC_KEY_LEN..].to_vec();
-    let falcon_sk = SecretBytes::from_slice(&body(&cons_sk, 0x0003)[crypto::slhdsa::SECRET_KEY_LEN..]);
-    assert_eq!((falcon_pk.len(), falcon_sk.len()), (crypto::FALCON_PUBKEY_LEN, crypto::FALCON_SECRET_LEN));
-    // The same F as the Falcon half of a hybrid key (the ML-DSA half from
-    // another hybrid key).
-    let (donor_pk, donor_sk) = crypto::generate_keypair_from_seed_secret(&[0x34; 32]).unwrap();
-    let hybrid_pk = crypto::wrap_envelope(0x0001, &[&body(&donor_pk, 0x0001)[..MLDSA_PK], &falcon_pk[..]].concat());
-    let hybrid_sk = crypto::wrap_envelope(0x0001, &[&body(&donor_sk, 0x0001)[..MLDSA_SK], &falcon_sk[..]].concat());
-    // The same F as the epoch-0 Falcon leaf of a version 2 witness key.
+fn sha3(parts: &[&[u8]]) -> [u8; 32] {
+    Sha3_256::digest(parts.concat()).into()
+}
+
+fn one_key() -> OneKey {
+    let (hybrid_pk, hybrid_sk) = crypto::generate_keypair_from_seed_secret(&[0x34; 32]).unwrap();
+    let (mpk, fpk) = body(&hybrid_pk, 0x0001).split_at(MLDSA_PK);
+    let (msk, fsk) = body(&hybrid_sk, 0x0001).split_at(MLDSA_SK);
+    assert_eq!((fpk.len(), fsk.len()), (crypto::FALCON_PUBKEY_LEN, crypto::FALCON_SECRET_LEN));
+    let falcon_sk = SecretBytes::from_slice(fsk);
+    // M alone, as a suite 0x0002 key.
+    let (mldsa_pk, mldsa_sk) = (crypto::wrap_envelope(0x0002, mpk), crypto::wrap_envelope(0x0002, msk));
+    // F as the Falcon half of a conservative key (the SLH-DSA half from a
+    // conservative key generated the usual way).
+    let (donor_pk, donor_sk) = crypto::generate_conservative_keypair_from_seed_secret(&[0x33; 32]).unwrap();
+    let cons_pk = crypto::wrap_envelope(0x0003, &[&body(&donor_pk, 0x0003)[..crypto::slhdsa::PUBLIC_KEY_LEN], fpk].concat());
+    let cons_sk = crypto::wrap_envelope(0x0003, &[&body(&donor_sk, 0x0003)[..crypto::slhdsa::SECRET_KEY_LEN], fsk].concat());
+    // H as the epoch-0 leaf of a version 1 witness key (core/kes.rs tags).
+    let v1_other_leaf = [0xDDu8; 32];
+    let v1_root = sha3(&[b"GNB-KES-v1/node", &sha3(&[b"GNB-KES-v1/pk", &hybrid_pk]), &v1_other_leaf]);
+    // H as the epoch-0 leaf of a version 2 witness key.
     let (v2_pk_seed, v2_sk_seed, v2_other_leaf) = ([0x51u8; 32], [0x52u8; 32], [0xEEu8; 32]);
     let subtrees = [epoch_subtree_root(&v2_sk_seed, 0, &v2_pk_seed), epoch_subtree_root(&v2_sk_seed, 1, &v2_pk_seed)];
-    let falcon_root = falcon_root_of(&[falcon_leaf_hash(&falcon_pk), v2_other_leaf]);
-    let root = key_root(REG, 1, &falcon_root, &v2_pk_seed, &xmss_root_of(&v2_pk_seed, &subtrees));
-    OneFalconKey {
-        falcon_pk, falcon_sk, hybrid_pk, hybrid_sk, cons_pk, cons_sk,
-        v2: KesPublic { depth: VERSION_BIT | 1, root }, v2_pk_seed, v2_sk_seed, v2_other_leaf,
+    let leaf_root = leaf_root_of(&[leaf_hash(&hybrid_pk), v2_other_leaf]);
+    let root = key_root(REG, SCHEME_TRIPLE, 1, &leaf_root, &v2_pk_seed, &xmss_root_of(&v2_pk_seed, &subtrees));
+    OneKey {
+        hybrid_pk, hybrid_sk, falcon_sk, mldsa_pk, mldsa_sk, cons_pk, cons_sk,
+        v1: KesPublic { depth: 1, root: v1_root }, v1_other_leaf,
+        v2: KesPublic { depth: key_byte(SCHEME_TRIPLE, 1), root }, v2_pk_seed, v2_sk_seed, v2_other_leaf,
     }
 }
 
-impl OneFalconKey {
+/// A hybrid signature in its suite 0x0001 envelope from two components.
+fn lattice(msig: &[u8], fsig: &[u8]) -> Vec<u8> {
+    crypto::wrap_envelope(0x0001, &[msig, fsig].concat())
+}
+
+/// The ML-DSA-65 and the Falcon-1024 component of a suite 0x0001 signature.
+fn halves_of(signature: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let (m, f) = body(signature, 0x0001).split_at(MLDSA_SIG);
+    (m.to_vec(), f.to_vec())
+}
+
+impl OneKey {
     /// A version 2 signature of `m` (epoch 0, slot 0) whose hash half is
-    /// valid and whose Falcon half is `falcon_sig`: the verdict is the
-    /// Falcon half's.
-    fn v2_sig(&self, m: &[u8; 32], falcon_sig: &[u8]) -> KesSignature {
+    /// valid and whose lattice half is `lattice_sig`: the verdict is the
+    /// lattice half's.
+    fn v2_sig(&self, m: &[u8; 32], lattice_sig: &[u8]) -> KesSignature {
         let sig_xmss = hashsig::xmss_sign(m, &self.v2_sk_seed, 0, &self.v2_pk_seed, &Adrs::new(0, 0), 1 + SLOT_BITS);
-        KesSignature { index: 0, leaf_pk: self.falcon_pk.clone(), sig: encode_sig(falcon_sig, &self.v2_pk_seed, &sig_xmss),
+        KesSignature { index: 0, leaf_pk: self.hybrid_pk.clone(), sig: encode_sig(lattice_sig, &self.v2_pk_seed, &sig_xmss),
                        path: vec![self.v2_other_leaf] }
     }
 
-    fn v2_accepts(&self, m: &[u8; 32], falcon_sig: &[u8]) -> bool {
-        verify(REG, &self.v2, 0, 0, m, &self.v2_sig(m, falcon_sig))
+    fn v2_accepts(&self, m: &[u8; 32], lattice_sig: &[u8]) -> bool {
+        verify(REG, &self.v2, 0, 0, m, &self.v2_sig(m, lattice_sig))
     }
 
+    /// The version 1 leaf check of `kes::verify` for `sig` over `m`.
+    fn v1_accepts(&self, m: &[u8; 32], sig: &[u8]) -> bool {
+        kes::verify(&self.v1, 0, m, &KesSignature { index: 0, leaf_pk: self.hybrid_pk.clone(), sig: sig.to_vec(),
+                                                    path: vec![self.v1_other_leaf] })
+    }
+
+    /// M's signature of `message` (through the suite 0x0002 legacy signer,
+    /// which signs the bytes it is given).
+    fn mldsa(&self, message: &[u8]) -> Vec<u8> {
+        body(&crypto::sign(&self.mldsa_sk, message).unwrap(), 0x0002).to_vec()
+    }
+
+    /// F's signature of `message`.
     fn falcon(&self, message: &[u8]) -> Vec<u8> {
         crypto::falcon::sign(&self.falcon_sk, message).unwrap()
     }
 }
 
-/// `signature` (enveloped, suite `suite`) with its Falcon component replaced.
-fn with_falcon_half(signature: &[u8], suite: u16, first_len: usize, falcon_sig: &[u8]) -> Vec<u8> {
-    crypto::wrap_envelope(suite, &[&body(signature, suite)[..first_len], falcon_sig].concat())
-}
-
-fn falcon_half(signature: &[u8], suite: u16, first_len: usize) -> Vec<u8> {
-    body(signature, suite)[first_len..].to_vec()
-}
-
 #[test]
-fn the_falcon_half_is_not_liftable_in_any_direction() {
-    let k = one_falcon_key();
+fn the_lattice_signatures_are_not_liftable_in_any_direction() {
+    let k = one_key();
     let m = digest(0x77);
+    let cm = |scheme: u8, component: u8| component_message(scheme, component, &m);
 
-    // Each context accepts its own signature (positive controls), and the
-    // splice helper puts a Falcon signature where the verifier reads it: a
-    // second valid signature of the right message spliced in still verifies.
-    let v2_falcon = k.falcon(&falcon_message(&m));
-    assert!(k.v2_accepts(&m, &v2_falcon));
+    // ── Each context accepts its own signature (positive controls) ───────
+    let msig2 = k.mldsa(&cm(SCHEME_TRIPLE, COMPONENT_MLDSA65));
+    let fsig2 = k.falcon(&cm(SCHEME_TRIPLE, COMPONENT_FALCON1024));
+    let l2 = lattice(&msig2, &fsig2);
+    assert!(k.v2_accepts(&m, &l2), "version 2: each component over its own component message");
+    // The signer of the module produces exactly this.
+    let own = lattice_sign(SCHEME_TRIPLE, &k.hybrid_sk, &m).unwrap();
+    assert!(k.v2_accepts(&m, &own));
 
     let legacy = crypto::sign(&k.hybrid_sk, &m).unwrap();
     assert!(crypto::verify(&k.hybrid_pk, &m, &legacy) && crypto::verify_canonical(&k.hybrid_pk, &m, &legacy));
-    assert!(crypto::verify_canonical(&k.hybrid_pk, &m, &with_falcon_half(&legacy, 0x0001, MLDSA_SIG, &k.falcon(&m))));
+    assert!(k.v1_accepts(&m, &legacy), "a version 1 leaf signature is the legacy signature of the digest");
+    let (legacy_m, legacy_f) = halves_of(&legacy);
 
     let bound1 = crypto::sign_bound(&k.hybrid_sk, &m).unwrap();
     assert!(crypto::verify_bound(&k.hybrid_pk, &m, &bound1));
-    let own = k.falcon(&crypto::bound_component_message(0x0001, crypto::COMPONENT_FALCON1024, &m));
-    assert!(crypto::verify_bound(&k.hybrid_pk, &m, &with_falcon_half(&bound1, 0x0001, MLDSA_SIG, &own)));
+    let (bound1_m, bound1_f) = halves_of(&bound1);
+
+    let legacy2 = crypto::sign(&k.mldsa_sk, &m).unwrap();
+    assert!(crypto::verify(&k.mldsa_pk, &m, &legacy2));
+    let bound2 = crypto::sign_bound(&k.mldsa_sk, &m).unwrap();
+    assert!(crypto::verify_bound(&k.mldsa_pk, &m, &bound2));
 
     let bound3 = crypto::sign_bound(&k.cons_sk, &m).unwrap();
     assert!(crypto::verify_bound_under(&k.cons_pk, &m, &bound3, SuiteRules::HARDENING2));
-    let own = k.falcon(&crypto::bound_component_message(0x0003, crypto::COMPONENT_FALCON1024, &m));
-    assert!(crypto::verify_bound_under(&k.cons_pk, &m, &with_falcon_half(&bound3, 0x0003, SLH_SIG, &own),
-                                       SuiteRules::HARDENING2));
+    let (bound3_slh, bound3_f) = body(&bound3, 0x0003).split_at(SLH_SIG);
 
-    // OUT of version 2: its Falcon half over the duty digest `m` ...
-    // ... as the Falcon component of a suite 0x0001 legacy signature of `m`
-    // (a transaction's pre-v3 sighash; the leaf check of a version 1 KES
-    // key, `kes::verify`, is `crypto::verify_canonical` of exactly this):
-    let lifted = with_falcon_half(&legacy, 0x0001, MLDSA_SIG, &v2_falcon);
-    assert!(!crypto::verify(&k.hybrid_pk, &m, &lifted));
-    assert!(!crypto::verify_canonical(&k.hybrid_pk, &m, &lifted));
-    // ... of a suite 0x0001 sighash-v3 signature of `m`:
-    let lifted = with_falcon_half(&bound1, 0x0001, MLDSA_SIG, &v2_falcon);
-    assert!(!crypto::verify_bound(&k.hybrid_pk, &m, &lifted));
-    assert!(!crypto::verify_bound_under(&k.hybrid_pk, &m, &lifted, SuiteRules::HARDENING2));
-    // ... of a suite 0x0003 signature of `m`:
-    let lifted = with_falcon_half(&bound3, 0x0003, SLH_SIG, &v2_falcon);
-    assert!(!crypto::verify_bound_under(&k.cons_pk, &m, &lifted, SuiteRules::HARDENING2));
+    // The splice helpers put a component where each verifier reads it: a
+    // second valid signature of the right message spliced in still verifies.
+    assert!(k.v2_accepts(&m, &lattice(&k.mldsa(&cm(SCHEME_TRIPLE, COMPONENT_MLDSA65)), &fsig2)));
+    assert!(k.v2_accepts(&m, &lattice(&msig2, &k.falcon(&cm(SCHEME_TRIPLE, COMPONENT_FALCON1024)))));
+    assert!(crypto::verify_canonical(&k.hybrid_pk, &m, &lattice(&k.mldsa(&m), &legacy_f)));
+    assert!(crypto::verify_canonical(&k.hybrid_pk, &m, &lattice(&legacy_m, &k.falcon(&m))));
+    assert!(crypto::verify_bound(&k.hybrid_pk, &m, &lattice(
+        &k.mldsa(&crypto::bound_component_message(0x0001, crypto::COMPONENT_MLDSA65, &m)), &bound1_f)));
+    assert!(crypto::verify_bound_under(&k.cons_pk, &m, &crypto::wrap_envelope(0x0003, &[
+        bound3_slh, &k.falcon(&crypto::bound_component_message(0x0003, crypto::COMPONENT_FALCON1024, &m))[..]].concat()),
+        SuiteRules::HARDENING2));
 
-    // INTO version 2: the Falcon component of each of those, over `m`.
-    assert!(!k.v2_accepts(&m, &falcon_half(&legacy, 0x0001, MLDSA_SIG)), "suite 0x0001 legacy / version 1 leaf");
-    assert!(!k.v2_accepts(&m, &falcon_half(&bound1, 0x0001, MLDSA_SIG)), "suite 0x0001 sighash v3");
-    assert!(!k.v2_accepts(&m, &falcon_half(&bound3, 0x0003, SLH_SIG)), "suite 0x0003");
-    // And F's plain signature of the bare digest.
-    assert!(!k.v2_accepts(&m, &k.falcon(&m)));
+    // ── OUT of version 2 ──────────────────────────────────────────────────
+    // The whole hybrid signature of a version 2 leaf, for the same digest:
+    // not a version 1 leaf signature, not a suite 0x0001 legacy signature,
+    // not a suite 0x0001 sighash-v3 signature.
+    for (what, sig) in [("hand-made", &l2), ("the module's signer", &own)] {
+        assert!(!k.v1_accepts(&m, sig), "{what}: version 1 leaf");
+        assert!(!crypto::verify(&k.hybrid_pk, &m, sig) && !crypto::verify_canonical(&k.hybrid_pk, &m, sig), "{what}");
+        assert!(!crypto::verify_bound(&k.hybrid_pk, &m, sig), "{what}: suite 0x0001 sighash v3");
+        assert!(!crypto::verify_bound_under(&k.hybrid_pk, &m, sig, SuiteRules::HARDENING2), "{what}");
+    }
+    // Component by component, the other component being valid there.
+    for (what, sig) in [("ML-DSA-65", lattice(&msig2, &legacy_f)), ("Falcon-1024", lattice(&legacy_m, &fsig2))] {
+        assert!(!k.v1_accepts(&m, &sig), "{what} into a version 1 leaf signature");
+        assert!(!crypto::verify(&k.hybrid_pk, &m, &sig) && !crypto::verify_canonical(&k.hybrid_pk, &m, &sig),
+                "{what} into a suite 0x0001 legacy signature");
+    }
+    for (what, sig) in [("ML-DSA-65", lattice(&msig2, &bound1_f)), ("Falcon-1024", lattice(&bound1_m, &fsig2))] {
+        assert!(!crypto::verify_bound(&k.hybrid_pk, &m, &sig), "{what} into a suite 0x0001 sighash-v3 signature");
+        assert!(!crypto::verify_bound_under(&k.hybrid_pk, &m, &sig, SuiteRules::HARDENING2), "{what}");
+    }
+    // The ML-DSA-65 component as a suite 0x0002 signature (legacy and bound).
+    let as_suite2 = crypto::wrap_envelope(0x0002, &msig2);
+    assert!(!crypto::verify(&k.mldsa_pk, &m, &as_suite2) && !crypto::verify_bound(&k.mldsa_pk, &m, &as_suite2));
+    // The Falcon-1024 component as the Falcon half of a suite 0x0003 signature.
+    let as_suite3 = crypto::wrap_envelope(0x0003, &[bound3_slh, &fsig2[..]].concat());
+    assert!(!crypto::verify_bound_under(&k.cons_pk, &m, &as_suite3, SuiteRules::HARDENING2));
 
-    // The halves of version 2 are not interchangeable with a component of
-    // another tag either: the component byte is part of the message.
-    let mut other_component = falcon_message(&m);
-    other_component[DS_SIG.len()] = crypto::COMPONENT_MLDSA65;
-    assert!(!k.v2_accepts(&m, &k.falcon(&other_component)));
+    // ── INTO version 2 ────────────────────────────────────────────────────
+    // Whole signatures of the same digest from the other contexts.
+    assert!(!k.v2_accepts(&m, &legacy), "a version 1 leaf signature / suite 0x0001 legacy signature");
+    assert!(!k.v2_accepts(&m, &bound1), "a suite 0x0001 sighash-v3 signature");
+    // One foreign component next to this version's own other component.
+    let foreign_mldsa = [
+        ("version 1 leaf / suite 0x0001 legacy", legacy_m.clone()),
+        ("suite 0x0001 sighash v3", bound1_m.clone()),
+        ("suite 0x0002 legacy", body(&legacy2, 0x0002).to_vec()),
+        ("suite 0x0002 sighash v3", body(&bound2, 0x0002).to_vec()),
+    ];
+    for (what, msig) in &foreign_mldsa {
+        assert!(!k.v2_accepts(&m, &lattice(msig, &fsig2)), "ML-DSA-65 from {what}");
+    }
+    let foreign_falcon = [
+        ("version 1 leaf / suite 0x0001 legacy", legacy_f.clone()),
+        ("suite 0x0001 sighash v3", bound1_f.clone()),
+        ("suite 0x0003", bound3_f.to_vec()),
+    ];
+    for (what, fsig) in &foreign_falcon {
+        assert!(!k.v2_accepts(&m, &lattice(&msig2, fsig)), "Falcon-1024 from {what}");
+    }
+
+    // ── Inside version 2 ──────────────────────────────────────────────────
+    // The component id is part of the message: a component signed under the
+    // other component's id is not accepted.
+    assert!(!k.v2_accepts(&m, &lattice(&k.mldsa(&cm(SCHEME_TRIPLE, COMPONENT_FALCON1024)), &fsig2)));
+    assert!(!k.v2_accepts(&m, &lattice(&msig2, &k.falcon(&cm(SCHEME_TRIPLE, COMPONENT_MLDSA65)))));
+    // So is the scheme: signatures made for the reserved scheme 2 (or any
+    // other value) are not signatures of scheme 1, component by component.
+    for scheme in [0u8, SCHEME_RESERVED_LEAN, 3] {
+        assert!(!k.v2_accepts(&m, &lattice(&k.mldsa(&cm(scheme, COMPONENT_MLDSA65)), &fsig2)), "scheme {scheme}");
+        assert!(!k.v2_accepts(&m, &lattice(&msig2, &k.falcon(&cm(scheme, COMPONENT_FALCON1024)))), "scheme {scheme}");
+        // And the verifier of the lattice half knows no other scheme.
+        let both = lattice(&k.mldsa(&cm(scheme, COMPONENT_MLDSA65)), &k.falcon(&cm(scheme, COMPONENT_FALCON1024)));
+        assert_eq!(verify_lattice_components(scheme, &k.hybrid_pk, &m, &both), (false, false), "scheme {scheme}");
+    }
 }
 
 /// What the tag does NOT cover, stated as a test so it cannot be forgotten:
-/// suite 0x0001's legacy signer signs whatever bytes it is given, so IF a
-/// holder of F were made to sign, as a legacy message, the very 47 bytes
-/// version 2 signs, that Falcon component would be a version 2 Falcon half
-/// (the same holds between suite 0x0001's legacy signer and suite 0x0003's
-/// bound message). No consensus context does: legacy signatures cover
-/// 32-byte digests, bound ones messages that start with "GNB-TXSIG-v3",
-/// and a version 2 leaf key exists only inside `KesHashSigner`, which signs
-/// `falcon_message` and nothing else. The hash half is unaffected.
+/// the legacy signers of suites 0x0001 and 0x0002 sign whatever bytes they
+/// are given, so IF a holder of H were made to sign, as two legacy messages,
+/// the very two 48-byte strings version 2 signs, the ML-DSA-65 component of
+/// the first and the Falcon-1024 component of the second would together be
+/// a version 2 lattice half (the same boundary exists between the legacy
+/// signer and the sighash-v3 messages). No consensus context does that:
+/// legacy signatures cover 32-byte digests, bound ones messages that start
+/// with "GNB-TXSIG-v3", and a version 2 leaf key exists only inside
+/// `KesHashSigner`, which signs `component_message` and nothing else. The
+/// hash half is unaffected: it is not a lattice signature.
 #[test]
-fn the_boundary_of_the_falcon_tag_is_the_legacy_raw_signer() {
-    let k = one_falcon_key();
+fn the_boundary_of_the_tag_is_the_legacy_raw_signer() {
+    let k = one_key();
     let m = digest(0x78);
-    let raw = crypto::sign(&k.hybrid_sk, &falcon_message(&m)).unwrap();
-    assert!(k.v2_accepts(&m, &falcon_half(&raw, 0x0001, MLDSA_SIG)));
-    // The version 2 message is neither a 32-byte digest nor a sighash-v3
-    // component message of any suite.
-    let fm = falcon_message(&m);
-    assert_ne!(fm.len(), 32);
-    for suite in [0x0001u16, 0x0002, 0x0003, 0x0004] {
-        for component in [1u8, 2, 3, 4] {
-            assert_ne!(&fm[..12], &crypto::bound_component_message(suite, component, &m)[..12]);
+    let (cm_m, cm_f) = (component_message(SCHEME_TRIPLE, COMPONENT_MLDSA65, &m),
+                        component_message(SCHEME_TRIPLE, COMPONENT_FALCON1024, &m));
+    let raw_m = halves_of(&crypto::sign(&k.hybrid_sk, &cm_m).unwrap()).0;
+    let raw_f = halves_of(&crypto::sign(&k.hybrid_sk, &cm_f).unwrap()).1;
+    assert!(k.v2_accepts(&m, &lattice(&raw_m, &raw_f)));
+    // One legacy signature is not enough: its two components cover the same
+    // bytes, version 2's cover different ones.
+    assert!(!k.v2_accepts(&m, &crypto::sign(&k.hybrid_sk, &cm_m).unwrap()));
+    assert!(!k.v2_accepts(&m, &crypto::sign(&k.hybrid_sk, &cm_f).unwrap()));
+    // A version 2 component message is neither a 32-byte digest nor a
+    // sighash-v3 component message of any suite.
+    for cm in [cm_m, cm_f] {
+        assert_eq!(cm.len(), 48);
+        for suite in [0x0001u16, 0x0002, 0x0003, 0x0004] {
+            for component in [1u8, 2, 3, 4] {
+                let other = crypto::bound_component_message(suite, component, &m);
+                assert_ne!(&cm[..12], &other[..12]);
+                assert_ne!(cm.len(), other.len());
+            }
         }
+        assert_eq!(&cm[..14], b"OBB-KES-v2/sig");
     }
-    assert_eq!(&fm[..14], b"OBB-KES-v2/sig");
 }

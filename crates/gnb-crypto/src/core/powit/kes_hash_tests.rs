@@ -1,7 +1,8 @@
-//! Witness key version 2 (Falcon-1024 AND hash-based, `core::kes_hash`) in
-//! the PoCI state machine, next to version 1 keys (ObenBlock regtest clock:
-//! 20-block epochs, slots every 5): quorum counting, half-valid votes,
-//! evidence, exits, and the activation gate.
+//! Witness key version 2 (scheme 1: ML-DSA-65 AND Falcon-1024 AND
+//! hash-based, `core::kes_hash`) in the PoCI state machine, next to version 1
+//! keys (ObenBlock regtest clock: 20-block epochs, slots every 5): quorum
+//! counting, votes with one of the three signatures invalid, evidence,
+//! exits, and the activation gate.
 
 use std::cell::RefCell;
 
@@ -129,37 +130,56 @@ impl Harness {
     }
 }
 
-/// `a` with one bit of its one-time (WOTS+) signature flipped: the Falcon
-/// half still verifies.
-fn bad_hash_half(a: &Attestation) -> Attestation {
-    let (f, _, _) = decode_sig(&a.sig.sig, DEPTH).unwrap();
-    let at = 2 + f.len() + 32 + 5 * 32;
+/// Where the ML-DSA-65 signature ends inside the hybrid signature of a
+/// version 2 vote: envelope (4) ‖ ML-DSA-65 (3309) ‖ Falcon-1024.
+const MLDSA_END: usize = 4 + crate::crypto::MLDSA_SIG_LEN;
+
+/// `a` with one bit of its one-time (WOTS+) signature flipped: the two
+/// lattice signatures still verify.
+fn bad_hash_part(a: &Attestation) -> Attestation {
+    let (l, _, _) = decode_sig(&a.sig.sig, DEPTH).unwrap();
+    let at = 2 + l.len() + 32 + 5 * 32;
     let mut bad = a.clone();
     bad.sig.sig[at] ^= 0x10;
     bad
 }
 
-/// `a` with its Falcon-1024 signature replaced by one of another message
-/// under the same key: the one-time half still verifies.
-fn bad_falcon_half(a: &Attestation, other: &Attestation) -> Attestation {
-    let (_, seed, x) = decode_sig(&a.sig.sig, DEPTH).unwrap();
-    let (f_other, _, _) = decode_sig(&other.sig.sig, DEPTH).unwrap();
+/// `a` with its ML-DSA-65 signature replaced by the one this key made over
+/// another message: Falcon-1024 and the one-time signature still verify.
+fn bad_mldsa_part(a: &Attestation, other: &Attestation) -> Attestation {
+    let (l, seed, x) = decode_sig(&a.sig.sig, DEPTH).unwrap();
+    let (l_other, _, _) = decode_sig(&other.sig.sig, DEPTH).unwrap();
+    let lattice = [&l[..4], &l_other[4..MLDSA_END], &l[MLDSA_END..]].concat();
     let mut bad = a.clone();
-    bad.sig.sig = encode_sig(f_other, &seed, x);
+    bad.sig.sig = encode_sig(&lattice, &seed, x);
     bad
 }
 
-fn halves(a: &Attestation, config_id: &[u8; 32]) -> (bool, bool) {
+/// `a` with its Falcon-1024 signature replaced by the one this key made
+/// over another message: ML-DSA-65 and the one-time signature still verify.
+fn bad_falcon_part(a: &Attestation, other: &Attestation) -> Attestation {
+    let (l, seed, x) = decode_sig(&a.sig.sig, DEPTH).unwrap();
+    let (l_other, _, _) = decode_sig(&other.sig.sig, DEPTH).unwrap();
+    let lattice = [&l[..MLDSA_END], &l_other[MLDSA_END..]].concat();
+    let mut bad = a.clone();
+    bad.sig.sig = encode_sig(&lattice, &seed, x);
+    bad
+}
+
+/// Which of the three signatures of a version 2 vote verify on their own:
+/// (ML-DSA-65, Falcon-1024, hash-based).
+fn parts(a: &Attestation, config_id: &[u8; 32]) -> (bool, bool, bool) {
     let msg = attestation_message_v3(PP.chain_id, config_id, &a.witness, &a.source, &a.target);
     let duty = Duty::vote(&PP, a.target.height).expect("a slot");
-    let hash_half = kes_hash::verify_hash_half(PP.chain_id, &a.witness, duty.epoch, duty.slot, &msg, &a.sig);
-    let falcon_half = decode_sig(&a.sig.sig, DEPTH)
-        .is_some_and(|(f, _, _)| crate::crypto::falcon::verify_canonical(&a.sig.leaf_pk, &kes_hash::falcon_message(&msg), f));
-    (falcon_half, hash_half.is_some())
+    let hash_part = kes_hash::verify_hash_half(PP.chain_id, &a.witness, duty.epoch, duty.slot, &msg, &a.sig);
+    let (mldsa, falcon) = decode_sig(&a.sig.sig, DEPTH)
+        .map(|(l, _, _)| kes_hash::verify_lattice_components(kes_hash::SCHEME_TRIPLE, &a.sig.leaf_pk, &msg, l))
+        .unwrap_or((false, false));
+    (mldsa, falcon, hash_part.is_some())
 }
 
 #[test]
-fn both_key_versions_count_towards_one_quorum_and_a_half_valid_vote_counts_nowhere() {
+fn both_key_versions_count_towards_one_quorum_and_a_vote_missing_one_signature_counts_nowhere() {
     let keys = [Key::v2(1), Key::v2(2), Key::v1(3), Key::v1(4)];
     let k: Vec<&Key> = keys.iter().collect();
     let mut c = Harness::new(&k);
@@ -180,15 +200,22 @@ fn both_key_versions_count_towards_one_quorum_and_a_half_valid_vote_counts_nowhe
     // Version 2 keys alone reach no quorum either with two of four.
     assert!(!justified(&c.try_block(&votes[0..2]).unwrap()));
 
-    // A vote whose Falcon half verifies and whose hash half does not ...
-    let no_hash = bad_hash_half(&votes[1]);
-    assert_eq!(halves(&no_hash, &id), (true, false));
-    // ... and the reverse (a Falcon signature of this key over another message).
+    // A vote whose lattice half verifies (both signatures) and whose hash
+    // half does not ...
+    let no_hash = bad_hash_part(&votes[1]);
+    assert_eq!(parts(&no_hash, &id), (true, true, false));
+    // ... and the reverse, one lattice signature at a time (a signature of
+    // this key over another message in its place): a valid hash half with
+    // a valid Falcon-1024 signature and no valid ML-DSA-65 signature,
     let elsewhere = k[1].vote(&id, c.st.justified, cp(slot + PP.checkpoint_interval));
-    let no_falcon = bad_falcon_half(&votes[1], &elsewhere);
-    assert_eq!(halves(&no_falcon, &id), (false, true));
-    assert_eq!(halves(&votes[1], &id), (true, true));
-    for bad in [&no_hash, &no_falcon] {
+    let no_mldsa = bad_mldsa_part(&votes[1], &elsewhere);
+    assert_eq!(parts(&no_mldsa, &id), (false, true, true));
+    // and a valid hash half with a valid ML-DSA-65 signature and no valid
+    // Falcon-1024 signature.
+    let no_falcon = bad_falcon_part(&votes[1], &elsewhere);
+    assert_eq!(parts(&no_falcon, &id), (true, false, true));
+    assert_eq!(parts(&votes[1], &id), (true, true, true));
+    for bad in [&no_hash, &no_mldsa, &no_falcon] {
         // Not a vote: it does not verify,
         assert!(!bad.verify_signature_v3(&PP, &id));
         // a block carrying it is invalid, so it reaches no tally,
@@ -268,11 +295,11 @@ fn reusing_a_one_time_key_is_a_double_vote_and_the_existing_evidence_bans_it() {
     let cfg = c.config();
     assert_eq!(check_evidence(&PP, &va, &vb, |i| (*i == id).then_some(&*cfg)), Ok(EvidenceKind::Double));
 
-    // Evidence needs both halves of both votes: with either half of one
-    // vote broken it proves nothing, so a forged Falcon signature alone
-    // cannot frame a version 2 key.
+    // Evidence needs all three signatures of both votes: with any one of
+    // them broken in one vote it proves nothing, so forged lattice
+    // signatures alone cannot frame a version 2 key.
     let elsewhere = copy.vote(&id, justified, cp(slot + PP.checkpoint_interval));
-    for bad in [bad_hash_half(&b), bad_falcon_half(&b, &elsewhere)] {
+    for bad in [bad_hash_part(&b), bad_mldsa_part(&b, &elsewhere), bad_falcon_part(&b, &elsewhere)] {
         let ev = PociEvidence { config_id: id, a: a.clone(), b: bad };
         let err = c.try_full(&[], &[ev], &[], &[]).unwrap_err();
         assert!(err.contains("signature"), "{err}");

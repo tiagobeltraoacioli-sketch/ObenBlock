@@ -1,5 +1,11 @@
-//! Activation of the witness key version 2 (Falcon-1024 AND a hash-based
-//! one-time signature; `docs/DESIGN-powit-kes-hash.md`, `core::kes_hash`).
+//! Activation of the witness key version 2 (scheme 1: ML-DSA-65 AND
+//! Falcon-1024 AND a hash-based one-time signature;
+//! `docs/DESIGN-powit-kes-hash.md`, `core::kes_hash`).
+//!
+//! This gate admits scheme 1 and nothing else. A later scheme (the reserved
+//! scheme 2, Falcon-1024 AND hash-based) needs its own gate next to this
+//! one and an entry in `kes_hash::key_version`; until then its key byte is
+//! no key on any network at any height.
 //!
 //! Two heights per chain, both read against a witness duty's height (a
 //! vote's target height; the opening height of an exit's or a rejoin's

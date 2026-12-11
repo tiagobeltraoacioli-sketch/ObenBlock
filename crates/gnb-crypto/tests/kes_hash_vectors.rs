@@ -3,12 +3,13 @@
 //! which is written from the text of FIPS 205 and checks itself against the
 //! NIST ACVP vectors (`reference/obb_kes_hash_test.py`).
 //!
-//! Every byte of the witness key version 2 except the Falcon-1024 key pair
-//! and signature is pinned here: WOTS+ and XMSS, the seed chain, the
-//! per-epoch one-time keys, both trees, the key commitment, the witness id,
-//! the duty -> leaf mapping, what the Falcon half signs and the signature
-//! layout. The reference has no lattice code; its vectors put fixture bytes
-//! where a Falcon public key or signature goes.
+//! Every byte of the witness key version 2 (scheme 1) except the lattice
+//! key pairs and signatures is pinned here: WOTS+ and XMSS, the seed chain,
+//! the per-epoch one-time keys, both trees, the key byte with its scheme,
+//! the key commitment, the witness id, the duty -> leaf mapping, what each
+//! lattice component signs and the signature layout. The reference has no
+//! lattice code; its vectors put fixture bytes (in the suite 0x0001
+//! envelope) where a hybrid public key or signature goes.
 
 use gnb_crypto::core::hashsig::{self, Adrs, Node};
 use gnb_crypto::core::kes::{KesPublic, KesSignature};
@@ -63,8 +64,12 @@ fn parameters_are_the_reference_s() {
                (Some(kes_hash::SLOT_EXIT as u64), Some(kes_hash::SLOT_REJOIN as u64)));
     assert_eq!(p["max_vote_slots"], kes_hash::MAX_VOTE_SLOTS);
     assert_eq!(p["version_bit"], kes_hash::VERSION_BIT);
+    assert_eq!(p["scheme_shift"], kes_hash::SCHEME_SHIFT);
+    assert_eq!(p["scheme_triple"], kes_hash::SCHEME_TRIPLE);
+    assert_eq!(p["component_mldsa65"], kes_hash::COMPONENT_MLDSA65);
     assert_eq!(p["component_falcon1024"], kes_hash::COMPONENT_FALCON1024);
-    assert_eq!(p["falcon_message_prefix"].as_str().unwrap().as_bytes(), kes_hash::DS_SIG);
+    assert_eq!(p["component_message_prefix"].as_str().unwrap().as_bytes(), kes_hash::DS_SIG);
+    assert_eq!(p["leaf_pk_len"], kes_hash::LEAF_PK_LEN);
 }
 
 #[test]
@@ -113,6 +118,8 @@ fn key_vectors() {
     let mut signatures = 0;
     for k in keys {
         let chain_id = k["chain_id"].as_u64().unwrap() as u32;
+        let scheme = k["scheme"].as_u64().unwrap() as u8;
+        assert_eq!(scheme, kes_hash::SCHEME_TRIPLE);
         let d = k["d"].as_u64().unwrap() as u8;
         let epochs = 1usize << d;
         let seed0 = node(&k["seed0"]);
@@ -123,14 +130,16 @@ fn key_vectors() {
         for e in 1..epochs {
             assert_eq!(*kes_hash::step(&seeds[e - 1]), seeds[e], "seed {e}");
         }
-        let falcon_seeds = nodes(&k["falcon_keygen_seeds"]);
+        let leaf_seeds = nodes(&k["leaf_keygen_seeds"]);
         let sk_seeds = nodes(&k["xmss_sk_seeds"]);
         for e in 0..epochs {
-            assert_eq!(*kes_hash::falcon_keygen_seed(&seeds[e]), falcon_seeds[e]);
+            assert_eq!(*kes_hash::leaf_keygen_seed(&seeds[e]), leaf_seeds[e]);
             assert_eq!(*kes_hash::xmss_sk_seed(&seeds[e]), sk_seeds[e]);
         }
-        let pk_seed = kes_hash::pk_seed_of(chain_id, d, &seed0);
+        let pk_seed = kes_hash::pk_seed_of(chain_id, scheme, d, &seed0);
         assert_eq!(pk_seed, node(&k["pk_seed"]));
+        // The scheme is part of PK.seed.
+        assert_ne!(kes_hash::pk_seed_of(chain_id, kes_hash::SCHEME_RESERVED_LEAN, d, &seed0), pk_seed);
 
         // The one-time tree.
         let subtree_roots = nodes(&k["subtree_roots"]);
@@ -140,48 +149,57 @@ fn key_vectors() {
         let xmss_root = kes_hash::xmss_root_of(&pk_seed, &subtree_roots);
         assert_eq!(xmss_root, node(&k["xmss_root"]));
 
-        // The Falcon tree, over the reference's fixture public keys.
-        let label = k["falcon_pk_fixture_label"].as_str().unwrap();
-        let falcon_pks: Vec<Vec<u8>> =
-            (0..epochs).map(|e| fixture(&label.replace("<epoch>", &e.to_string()), kes_hash::FALCON_PK_LEN)).collect();
-        let leaf_hashes = nodes(&k["falcon_leaf_hashes"]);
+        // The leaf tree, over the reference's fixture public keys: the
+        // suite 0x0001 envelope followed by fixture bytes.
+        let label = k["leaf_pk_fixture_label"].as_str().unwrap();
+        let leaf_pks: Vec<Vec<u8>> = (0..epochs)
+            .map(|e| [&[0xB1u8, 0x0C, 0x01, 0x00][..],
+                      &fixture(&label.replace("<epoch>", &e.to_string()), kes_hash::LEAF_PK_LEN - 4)].concat())
+            .collect();
+        let leaf_hashes = nodes(&k["leaf_hashes"]);
         for e in 0..epochs {
-            assert_eq!(hex::encode(Sha3_256::digest(&falcon_pks[e])), k["falcon_pks_sha3"][e].as_str().unwrap());
-            assert_eq!(kes_hash::falcon_leaf_hash(&falcon_pks[e]), leaf_hashes[e]);
+            assert_eq!(leaf_pks[e].len(), kes_hash::LEAF_PK_LEN);
+            assert_eq!(hex::encode(Sha3_256::digest(&leaf_pks[e])), k["leaf_pks_sha3"][e].as_str().unwrap());
+            assert_eq!(kes_hash::leaf_hash(&leaf_pks[e]), leaf_hashes[e]);
         }
-        let falcon_root = kes_hash::falcon_root_of(&leaf_hashes);
-        assert_eq!(falcon_root, node(&k["falcon_root"]));
+        let leaf_root = kes_hash::leaf_root_of(&leaf_hashes);
+        assert_eq!(leaf_root, node(&k["leaf_root"]));
 
         // The key and its id.
-        let root = kes_hash::key_root(chain_id, d, &falcon_root, &pk_seed, &xmss_root);
+        let root = kes_hash::key_root(chain_id, scheme, d, &leaf_root, &pk_seed, &xmss_root);
         assert_eq!(root, node(&k["root"]));
         let public = KesPublic { depth: k["depth_byte"].as_u64().unwrap() as u8, root };
-        assert_eq!(public.depth, kes_hash::VERSION_BIT | d);
-        assert_eq!(kes_hash::key_version(&public), Some(kes_hash::KeyVersion::V2 { depth: d }));
+        assert_eq!(public.depth, kes_hash::key_byte(scheme, d));
+        assert_eq!(public.depth, kes_hash::VERSION_BIT | (scheme << kes_hash::SCHEME_SHIFT) | d);
+        assert_eq!(kes_hash::key_version(&public), Some(kes_hash::KeyVersion::V2 { scheme, depth: d }));
         assert_eq!(&public.witness_id()[..], &hx(&k["witness_id"])[..]);
 
         // Signatures: the hash half, the paths, the layout, and the
-        // verification of everything but the Falcon signature.
+        // verification of everything but the lattice signatures.
         for s in k["signatures"].as_array().unwrap() {
             let (epoch, slot) = (s["epoch"].as_u64().unwrap(), s["slot"].as_u64().unwrap() as u8);
             let m = node(&s["message"]);
             assert_eq!(s["leaf"].as_u64().unwrap(), Duty { epoch, slot, height: 0 }.leaf());
-            assert_eq!(&kes_hash::falcon_message(&m)[..], &hx(&s["falcon_message"])[..]);
+            assert_eq!(&kes_hash::component_message(scheme, kes_hash::COMPONENT_MLDSA65, &m)[..],
+                       &hx(&s["mldsa65_message"])[..]);
+            assert_eq!(&kes_hash::component_message(scheme, kes_hash::COMPONENT_FALCON1024, &m)[..],
+                       &hx(&s["falcon1024_message"])[..]);
             let sig_xmss = kes_hash::xmss_sign_epoch(&m, &sk_seeds[epoch as usize], epoch, slot, &pk_seed, &subtree_roots);
             assert_eq!(sig_xmss, hx(&s["sig_xmss"]), "epoch {epoch} slot {slot}");
-            let path = kes_hash::falcon_path_of(&leaf_hashes, epoch);
-            assert_eq!(path, nodes(&s["falcon_path"]));
-            let placeholder = hx(&s["placeholder_falcon_sig"]);
+            let path = kes_hash::leaf_path_of(&leaf_hashes, epoch);
+            assert_eq!(path, nodes(&s["leaf_path"]));
+            let placeholder = hx(&s["placeholder_lattice_sig"]);
             let blob = kes_hash::encode_sig(&placeholder, &pk_seed, &sig_xmss);
             assert_eq!(blob.len() as u64, s["blob_len"].as_u64().unwrap());
             assert_eq!(hex::encode(Sha3_256::digest(&blob)), s["blob_sha3"].as_str().unwrap());
             assert_eq!(blob.len(), kes_hash::sig_len(d, placeholder.len()));
-            let sig = KesSignature { index: epoch as u32, leaf_pk: falcon_pks[epoch as usize].clone(), sig: blob, path };
+            let sig = KesSignature { index: epoch as u32, leaf_pk: leaf_pks[epoch as usize].clone(), sig: blob, path };
             assert_eq!(kes_hash::verify_hash_half(chain_id, &public, epoch, slot, &m, &sig), Some(&placeholder[..]));
             assert_eq!(kes_hash::verify_hash_half(chain_id, &public, epoch, slot ^ 1, &m, &sig), None);
             assert_eq!(kes_hash::verify_hash_half(chain_id ^ 3, &public, epoch, slot, &m, &sig), None);
-            // The placeholder is not a Falcon signature: the whole
-            // verification rejects.
+            // The placeholder is not a lattice signature: neither
+            // component verifies and the whole verification rejects.
+            assert_eq!(kes_hash::verify_lattice_components(scheme, &sig.leaf_pk, &m, &placeholder), (false, false));
             assert!(!kes_hash::verify(chain_id, &public, epoch, slot, &m, &sig));
             signatures += 1;
         }
