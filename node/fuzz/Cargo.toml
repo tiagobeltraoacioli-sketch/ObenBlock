@@ -34,6 +34,7 @@
 #   accept_dag        accept_block on small DAGs: arrival-order independence
 #   sync_decode       /gnb/sync/1 decode_request / decode_response
 #   pq_handshake_decode  upgrade::Init / Resp / Finish without the size bound
+#   pq_handshake_v3_decode  handshake_v3::parse_init / parse_resp / parse_finish (canonical, sizes)
 #   block_validate    structure, then the block transaction rules (empty view)
 #   tx_validate       validate_tx_inputs against a view paying each witness
 #   policy_witness_decode  PolicyWitness / SpendPolicy decode (canonical)
@@ -246,6 +247,13 @@ bench = false
 [[bin]]
 name = "pq_handshake_decode"
 path = "fuzz_targets/pq_handshake_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pq_handshake_v3_decode"
+path = "fuzz_targets/pq_handshake_v3_decode.rs"
 test = false
 doc = false
 bench = false
