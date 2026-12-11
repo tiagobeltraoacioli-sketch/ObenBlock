@@ -15,7 +15,7 @@
 #
 # Build:  cargo build --release --locked --manifest-path tools/relsig/Cargo.toml
 # Test:   cargo test --locked --manifest-path tools/relsig/Cargo.toml
-# Policy: cargo deny --manifest-path tools/relsig/Cargo.toml check --config deny.toml
+# Policy: cargo deny --manifest-path tools/relsig/Cargo.toml --config tools/relsig/deny.toml check
 
 [workspace]
 
@@ -52,7 +52,11 @@ sha3 = "0.10"
 
 # The Ed25519 / minisign half: verification only. `verify_strict` (canonical
 # S, no small-order key or R). BLAKE2b-512 is minisign's prehash.
-ed25519-dalek = { version = "2.2", default-features = false }
+# Major 3, as the root workspace has it, and not 2.x: 2.x is built on
+# curve25519-dalek 4.1.3, which RUSTSEC-2026-0620 lists (AVX-512 backend,
+# fixed only in 5.1.0). The lock file must resolve curve25519-dalek >= 5.1.0
+# (tests/lockfile_guard.rs; `cargo deny check advisories`).
+ed25519-dalek = { version = "3.0", default-features = false }
 blake2 = "0.10"
 base64 = "0.22"
 

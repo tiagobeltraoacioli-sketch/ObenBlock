@@ -47,13 +47,14 @@ const DIGESTS: [(&str, &str); 10] = [
     ("manifest", "1445bc3b3cd361615dca858df60fc85515a635defd146d4dece693e9e989bfcd"),
     ("manifest.minisig", "673237e55233acea2f1a557bc6e30d13d78ee4b4ba92ceb7b807642d4a223684"),
     ("minisign.pub", "bf8071ccd6a29a486e11f31ff50fc4cd35afb280557d6437fe190185c2482490"),
-    ("keyset", "TO-BE-GENERATED-keyset"),
-    ("vector-a.slhsig", "TO-BE-GENERATED-vector-a"),
-    ("vector-b.slhsig", "TO-BE-GENERATED-vector-b"),
+    ("keyset", "990c2c23cb019637cc8759e2c271083a61a6479f664d3979a52ecbd45dec3519"),
+    ("vector-a.slhsig", "20880d3e5668986e104f5692cee76b19b4dd8aabd140c1adb30c19c0c1914c3d"),
+    ("vector-b.slhsig", "a29ebee383dd7b61c7cc6a18bffa0d9f739735b580d3224473d43d2ed5902fd3"),
 ];
 
 /// The success line `relsig verify` prints for the vector.
-const ACCEPTED: &str = "TO-BE-GENERATED-accepted-line";
+const ACCEPTED: &str = "relsig: OK project=relsig-test release=v1.0.0-vector commit=0123456789abcdef0123456789abcdef01234567 created=2026-12-10T00:00:00Z artifacts=4 \
+                        minisign=ok(prehashed) slh-dsa-shake-256s=2/3[vector-b,vector-a] threshold=2 keyset=370e7e831ad009df5050b71d4b8d969c2057d3fa97129f749f3d9547e823bd0c";
 
 fn vector() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/release-v1")

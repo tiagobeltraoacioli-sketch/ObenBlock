@@ -468,14 +468,18 @@ Sizes are fixed by the formats: public key 64 bytes, secret key 128 bytes,
 signature 29,792 bytes, signature file 29,866 bytes, key file 262 bytes.
 
 Timings measured on @@MACHINE@@, release build (`cargo build --release`,
-LTO), @@DATE@@, with `tools/relsig/tests/timing.py`; median of @@RUNS@@ runs:
+LTO), @@DATE@@, with `python3 tools/relsig/tests/timing.py <binary> @@RUNS@@`
+(wall clock of the whole command, process start included; the machine was
+shared with other builds while it ran, so read them as upper bounds):
 
-| Operation | Time |
-| --- | --- |
-| `relsig keygen` (key generation + Argon2id 256 MiB) | @@KEYGEN@@ |
-| `relsig sign` (Argon2id + one signature + its self-verification) | @@SIGN@@ |
-| `relsig verify`, 1 of 1 | @@VERIFY1@@ |
-| `relsig verify`, 3 of 5 with three signatures | @@VERIFY3@@ |
+| Operation | Median | Min | Max | Runs |
+| --- | --- | --- | --- | --- |
+| `relsig keygen` (key generation, then Argon2id 256 MiB twice: to seal the key file and to read it back) | @@KEYGEN@@ |
+| `relsig sign --dir` (Argon2id 256 MiB, one signature, its self-verification; four small files) | @@SIGN@@ |
+| `relsig verify` of the fixed vector (2 of 3, two SLH-DSA signatures, minisign, four small files) | @@VERIFY@@ |
+| `relsig manifest` of one 256 MiB file (SHA-256, SHA3-256 and SHA-512 in one pass) | @@MANIFEST@@ |
+
+Hashing rate from the last row: @@RATE@@.
 
 **Signing is slow by design of the "s" (small signature) parameter set**:
 one signature builds the top layers of a hypertree, millions of SHAKE256
