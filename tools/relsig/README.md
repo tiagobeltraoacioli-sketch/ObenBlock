@@ -11,7 +11,7 @@ in [`docs/RELEASE-SIGNING.md`](../../docs/RELEASE-SIGNING.md).
 ```
 cargo build --release --locked --manifest-path tools/relsig/Cargo.toml
 cargo test  --locked --manifest-path tools/relsig/Cargo.toml
-cargo deny  --manifest-path tools/relsig/Cargo.toml check --config tools/relsig/deny.toml
+cargo deny  --manifest-path tools/relsig/Cargo.toml --config tools/relsig/deny.toml check
 ```
 
 ```

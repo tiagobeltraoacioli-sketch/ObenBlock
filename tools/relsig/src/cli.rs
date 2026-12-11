@@ -192,7 +192,7 @@ fn read_password(file: Option<&str>, prompt: &str, confirm: bool) -> Result<Zero
         let text = std::str::from_utf8(&bytes).map_err(|_| Refusal::new(Class::Io, format!("the password file {path} is not UTF-8")))?;
         let line = text.strip_suffix('\n').unwrap_or(text);
         let line = line.strip_suffix('\r').unwrap_or(line);
-        if line.contains(|c| c == '\n' || c == '\r') {
+        if line.contains(['\n', '\r']) {
             return Err(Refusal::new(Class::Io, format!("the password file {path} has more than one line")));
         }
         return Ok(Zeroizing::new(line.to_string()));
@@ -309,7 +309,7 @@ fn sign(args: &[String]) -> Result<(), Refusal> {
     // Report a malformed key file before asking for a password.
     keyfile::header_public_key(&key_file).map_err(|e| Refusal::new(Class::KeyFile, format!("{key_path}: {e}")))?;
     let password = read_password(o.get("--password-file"), "Password of the signing key: ", false)?;
-    let (secret, public) = keyfile::open(&key_file, password.as_bytes()).map_err(|e| match e {
+    let (secret, public) = keyfile::open(&key_file, password.as_bytes()).map_err(|e| match &e {
         keyfile::OpenError::Malformed(why) => Refusal::new(Class::KeyFile, format!("{key_path}: {why}")),
         keyfile::OpenError::WrongPasswordOrCorrupted => Refusal::new(Class::Password, format!("{key_path}: {e}")),
     })?;

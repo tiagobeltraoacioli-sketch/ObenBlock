@@ -1,0 +1,41 @@
+# cargo-deny: supply-chain policy of tools/relsig (its own workspace).
+# Run: cargo deny --manifest-path tools/relsig/Cargo.toml --config tools/relsig/deny.toml check
+# (`--config` is an option of cargo-deny itself: it goes before `check`.)
+# Enforced in CI (.github/workflows/relsig.yml, job `supply-chain`), with
+# cargo-audit on tools/relsig/Cargo.lock.
+#
+# The policy is the root deny.toml's: no known-vulnerable or yanked
+# dependency, permissive licenses only, no git or unknown-registry source,
+# no duplicate version outside the reviewed list below.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []
+
+[bans]
+multiple-versions = "deny"
+wildcards = "warn"
+skip = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CC0-1.0",
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -51,7 +51,7 @@ fn other_verify(pk: &[u8], msg: &[u8], sig: &[u8], ctx: &[u8]) -> bool {
 /// RustCrypto's signature (pure, with context and an explicit `opt_rand`).
 fn other_sign(sk: &[u8], msg: &[u8], ctx: &[u8], opt_rand: &[u8]) -> Vec<u8> {
     let sk = SigningKey::<Shake256s>::try_from(sk).expect("RustCrypto refuses the secret key");
-    sk.try_sign_with_context(msg, ctx, Some(opt_rand)).expect("RustCrypto signer").to_vec()
+    sk.try_sign_with_context(msg, ctx, Some(opt_rand)).expect("RustCrypto signer").to_bytes().to_vec()
 }
 
 #[test]

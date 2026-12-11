@@ -121,7 +121,7 @@ fn the_key_set_and_the_signatures_are_reproduced_from_the_seeds() {
         let other = slh_dsa::SigningKey::<slh_dsa::Shake256s>::try_from(&signer.secret[..]).expect("RustCrypto refuses the key");
         assert_eq!(other.as_ref().to_bytes().as_slice(), &signer.public[..]);
         let pk_seed = &signer.public[..slh::N];
-        let theirs = other.try_sign_with_context(&manifest, &context, Some(pk_seed)).unwrap().to_vec();
+        let theirs = other.try_sign_with_context(&manifest, &context, Some(pk_seed)).unwrap().to_bytes().to_vec();
         assert!(theirs == parsed.signature, "{file}: RustCrypto signs differently");
         let signature = slh_dsa::Signature::<slh_dsa::Shake256s>::try_from(&parsed.signature[..]).unwrap();
         assert!(other.as_ref().try_verify_with_context(&manifest, &context, &signature).is_ok());

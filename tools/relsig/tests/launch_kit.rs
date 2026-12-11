@@ -169,7 +169,11 @@ fn the_launch_kit_installs_only_a_release_that_relsig_accepts() {
     assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
     let accepted = format!("relsig: OK project={PROJECT} release={RELEASE} commit={COMMIT}");
     assert!(common::stderr(&out).contains(&accepted), "{}", common::stderr(&out));
-    assert!(common::stderr(&out).contains("minisign=ok(prehashed) slh-dsa-shake-256s=2/3[alice,bob] threshold=2"), "{}", common::stderr(&out));
+    // The signers are listed in the order of the key set (ascending key bytes).
+    let mut signed = [&alice, &bob];
+    signed.sort_by(|a, b| a.public.cmp(&b.public));
+    let labels = signed.iter().map(|x| x.label.as_str()).collect::<Vec<_>>().join(",");
+    assert!(common::stderr(&out).contains(&format!("minisign=ok(prehashed) slh-dsa-shake-256s=2/3[{labels}] threshold=2")), "{}", common::stderr(&out));
     assert_eq!(kit.remote_calls().len(), 0, "release-verify is read-only");
 
     let out = kit.run(&["deploy"]);

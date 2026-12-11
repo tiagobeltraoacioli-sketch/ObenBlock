@@ -73,6 +73,6 @@ jobs:
         with:
           tool: cargo-deny@0.20.2,cargo-audit@0.22.2
       - name: cargo deny (advisories, bans, licenses, sources; tools/relsig/deny.toml)
-        run: cargo deny --manifest-path tools/relsig/Cargo.toml check --config tools/relsig/deny.toml
+        run: cargo deny --manifest-path tools/relsig/Cargo.toml --config tools/relsig/deny.toml check
       - name: cargo audit
         run: cargo audit --file tools/relsig/Cargo.lock
