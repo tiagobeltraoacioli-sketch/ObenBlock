@@ -347,6 +347,21 @@ Three layers, each sufficient for an honest single signer:
    not hold. A restored or copied state is caught by the same mechanism as
    for version 1; a version 2 key adds no state that a backup can corrupt.
 
+**Secret memory.** The epoch seed is held in the repository's secret memory
+(`gnb_secret::SecretBytes`: locked, wiped on drop), as version 1's, and so
+is the hybrid secret key of the epoch while it signs. The two secrets that
+exist on the stack, the hybrid key generation seed and `SK.seed`, are wiped
+where they live and are never moved (a moved value is wiped at its new place
+only). They are derived in functions of their own (`epoch_commitments`,
+`sign_hash_half`, `sign_lattice_half`), and the caller overwrites the dead
+stack below it afterwards (`gnb_secret::scrub_stack`, 256 KiB), which also
+covers the hash states and the WOTS+ secret values (the `PRF` outputs of
+FIPS 205 Algorithm 6) a one-time signature passes through.
+`tests/kes_hash_secret_hygiene.rs` reads the dead stack after key
+generation, a vote, an exit and a rejoin, the epoch step and the opening of
+stored state. Its first run found one copy of `SK.seed` left by `sign_vote`
+(an explicit `drop(sk_seed)`, which moves); the structure above is the fix.
+
 **What a reused one-time key costs.** If an operator defeats all of the
 above (restores an old record AND an old high-water file onto a machine
 that sees neither chain nor pool) and signs a second, different vote for a
@@ -602,8 +617,10 @@ FIPS 205 defines the algorithms; these choices are ObenBlock's:
 ## 13. Tests
 
 In `crates/gnb-crypto`: `core/hashsig.rs` (unit), `core/kes_hash/tests.rs`,
-`core/powit/kes_hash_tests.rs`, `core/activation_kes_hash.rs` (unit) and the
-vector tests of §11. In `node`: `tests/kes_hash_signer.rs`.
+`core/powit/kes_hash_tests.rs`, `core/activation_kes_hash.rs` (unit), the
+vector tests of §11, `tests/kes_hash_cost.rs` (every size against every
+limit of §9) and `tests/kes_hash_secret_hygiene.rs`. In `node`:
+`tests/kes_hash_signer.rs` and `tests/kes_hash_node.rs`.
 
 - Known-answer tests (§11).
 - The key byte: the 32 bytes that are keys; scheme values 0, 2 and 3 are no
@@ -628,8 +645,23 @@ vector tests of §11. In `node`: `tests/kes_hash_signer.rs`.
   half and one invalid lattice signature (each of the two), rejected,
   invalidating a block and counted towards no quorum; evidence; exits; and
   every gate value.
+- Through the node (`tests/kes_hash_node.rs`): version 2 witness keys vote,
+  justify, finalize and exit through the pool, the block template, block
+  validation, the certificate and the RPC objects; a vote with one of its
+  three signatures invalid enters no pool and no certificate.
+- The signer record (`tests/kes_hash_signer.rs`): the one-time key is on
+  disk before the signature exists; every crash point; a restored record;
+  a record listing one key for two messages; another writer; exit and
+  rejoin keys; a version 1 record unchanged; a key of another chain; the
+  command line.
+- The key file: round trip, wrong password, every public field altered, a
+  version 2 file relabelled as version 1 (refused), version 1 files through
+  the same loader.
+- Secret hygiene (§6): no secret of the key in dead stack frames after any
+  operation of the signer.
 - With the gates at their defaults the existing PoWit, PoCI, liveness and
-  partition tests and every consensus vector pass unchanged.
+  partition tests and every consensus vector pass unchanged (which of them
+  were run on this branch, and which were not, is in the package report).
 
 ## 14. Not done / not proven
 
@@ -672,3 +704,16 @@ Stated as of the last commit that touched this document; the package report
 11. **Activation is not scheduled** and no activation plan (how witnesses
     generate and register version 2 keys, how weight moves, when a sunset
     could be considered) is written beyond §8.
+12. **Stack hygiene is tested in one build on one platform.**
+    `tests/kes_hash_secret_hygiene.rs` reads the dead stack of an
+    unoptimized build on x86-64 macOS. It says nothing about registers,
+    about what an optimizing build keeps where, about other platforms, or
+    about memory beyond the 256 KiB `scrub_stack` overwrites.
+13. **The version 1 key file loader is unchanged.** `kes::KesKeyFile::load`
+    does not look at the file's `version`, and `kes::KesSigner::from_parts`
+    shifts by the stored key byte without a range check: for a byte of 64
+    or more it stops by a panic (overflow checks are on in every profile),
+    not by an error. `WitnessKeyFile`, which the node and the command line
+    now use, refuses such a file with an error first. A binary older than
+    this module that is pointed at a version 2 key file ends in that panic;
+    it does not sign.
