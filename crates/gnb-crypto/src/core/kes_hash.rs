@@ -845,10 +845,11 @@ impl KesHashSigner {
         self.params()
     }
 
-    /// Tests only: sign an arbitrary digest with an arbitrary slot of the
-    /// current epoch. Production code signs duties.
-    #[doc(hidden)]
-    pub fn sign_slot_for_tests(&mut self, slot: u8, msg: &[u8; 32]) -> Result<KesSignature, String> {
+    /// Unit tests of this crate only (not compiled into any other build):
+    /// sign an arbitrary digest with an arbitrary slot of the current epoch.
+    /// Production code signs duties; no public entry point takes a slot.
+    #[cfg(test)]
+    pub(crate) fn sign_slot_for_tests(&mut self, slot: u8, msg: &[u8; 32]) -> Result<KesSignature, String> {
         self.sign_slot(slot, msg)
     }
 
