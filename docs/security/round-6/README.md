@@ -21,19 +21,19 @@ track.
 
 | Id | Severity | Finding | Status |
 | --- | --- | --- | --- |
-| D-1 | High (DoS) | Stall relief can be claimed off-tip by choosing stale parents | Open. Policy rule and consensus rule proposed: OBIP-17 |
+| D-1 | High (DoS) | Stall relief can be claimed off-tip by choosing stale parents | **Mitigated**: policy rule in `ingress::unrequested_relief_admission`. Consensus rule stays a draft (OBIP-17 §2) |
 | V-1 | Medium | Proof of work was checked after the Merkle and structure checks of a received block | **Fixed** for kHeavyHash (`node/src/ingress.rs`) |
 | V-2 | Medium | Pow limit is far below launch difficulty and `MIN_CHAIN_WORK` is 0 at launch | Open: release procedure (below) |
 | M-1 | Medium | Genesis text was tied to the ledger constants only by tests | **Fixed** (`genesis::check_ledger_commitment`, called at start-up) |
-| D-2 | Medium | ASERT height counts the longest parent path, not blocks produced | Open: OBIP-17 |
+| D-2 | Medium | ASERT height counts the longest parent path, not blocks produced | Open (design limit at 30-second blocks): OBIP-17 §1 |
 | D-3 | Medium (design) | Ledger is selected-chain only: merged blocks apply no transactions and earn nothing | Open: OBIP-16 |
-| P-1 | Medium | No ASIC can connect: Bitcoin-dialect stratum removed, kHeavyHash bridge not written | Open: OBIP-15 |
+| P-1 | Medium | No ASIC can connect: Bitcoin-dialect stratum removed, kHeavyHash bridge not written | **Bridge written** (`tools/obenblock-stratum`, OBIP-15); not yet tested on hardware |
 | P-2 | Medium | Launch hashrate parameter (1 TH/s) is an assumption | Owner parameter; see below |
-| M-2 | Low | Zero-value outputs are consensus-valid | Open |
-| M-3 | Low | Supply audit runs on demand only | Open |
-| D-4 | Low | Unmergeable tips accumulate; templates have no future-tip guard | Open |
+| M-2 | Low | Zero-value outputs are consensus-valid | **Fixed** in consensus for ObenBlock (`Transaction::validate_dust_for`) |
+| M-3 | Low | Supply audit runs on demand only | **Fixed**: periodic audit, `gnb_supply_audit_ok` metric and alert |
+| D-4 | Low | Unmergeable tips accumulate; templates have no future-tip guard | Reviewed: no change needed (below) |
 | D-5 | Low | Header height is miner-influenced within the parent rule and not monotone along time | Open (documented behaviour) |
-| V-3 | Low | `liveness_activation_height()` reads the raw chain-id cell, not `node_chain_id()` | Open |
+| V-3 | Low | `liveness_activation_height()` reads the raw chain-id cell, not `node_chain_id()` | **Fixed** |
 | V-4 | Low | DESIGN-obenblock §5.1 described the relief incorrectly | Fixed in docs |
 | M-4 | Info | Documentation and comments disagreed with the code on allocation shares and key policies | Fixed in docs and comments |
 | M-5 | Info | 20-byte key hashes (80-bit collision, 160-bit preimage classically) | Accepted; policy outputs use 32 bytes |
@@ -78,8 +78,20 @@ admission and per-peer rations in `ingress.rs`.
 
 Recommendation: (1) now, as policy: do not store or relay an unrequested
 block that claims more than a few relief steps unless it builds on or near
-the node's tip; (2) later, in consensus: OBIP-17 §2. Not changed in this
-round because the right bound needs the simulator.
+the node's tip; (2) later, in consensus: OBIP-17 §2.
+
+Status: (1) is implemented. `ingress::unrequested_relief_admission` drops
+an unrequested block (`DropReason::UnrequestedStaleRelief`) when the relief
+steps it claims over its parents exceed, by more than
+`UNREQUESTED_RELIEF_SLACK_STEPS` = 2, the steps the same timestamp earns
+over the newest timestamp among the node's valid tips. A real stall passes
+(nothing newer exists, so both counts are equal); a block that ignores
+blocks the node holds does not. A requested block (sync, orphan parent,
+`submitblock`) is not subject to it, so a node on a minority branch can
+still be brought to the heavier chain. (2) is not implemented: validity
+must be a function of `past(B)` alone, and from `past(B)` a real stall and
+a miner ignoring newer blocks are the same; a consensus bound needs the
+model OBIP-17 asks for.
 
 ### V-1 Proof of work checked late (Medium) — fixed
 
@@ -112,8 +124,11 @@ start if the text does not contain them.
 ### D-2 ASERT input (Medium)
 
 See OBIP-17 §1. With 30-second blocks and the present propagation times the
-DAG is almost a chain and the effect is small. It matters if the block
-interval is ever reduced.
+DAG is almost a chain and the effect is small (a few per cent of block
+rate at the propagation delays measured on the test network). It matters
+if the block interval is ever reduced. Not changed: the fix replaces the
+input of every difficulty, subsidy and timelock computation and is OBIP-17
+§1; it is a design limit of the present parameters, not an error in them.
 
 ### D-3 Selected-chain ledger (Medium, design)
 
@@ -129,6 +144,13 @@ implemented and tested on hardware, only `getblocktemplate` clients and the
 CPU miner can mine. The equality of the hash function with Kaspa's is
 established by 32 vectors generated from Kaspa's source files, not by a
 device.
+
+Status: the bridge is written (`tools/obenblock-stratum`). Its dialect
+follows the source of the Kaspa reference bridge (commit `523bba85` of the
+`rdugan` fork), and a CPU client mines regtest blocks through it that a
+real node accepts (`tests/e2e_regtest.rs`). No ASIC has been connected:
+OBIP-15 §8 lists what a hardware test must confirm, first of all that
+firmware accepts a job timestamp in seconds (Kaspa's is in milliseconds).
 
 ### P-2 Launch hashrate (Medium, parameter)
 
@@ -146,17 +168,31 @@ from the hashrate actually committed for launch day.
 miner can include it). Each is a permanent UTXO entry for the price of its
 bytes. Recommendation: a consensus minimum at the next hard fork.
 
+Status: fixed before genesis, so no fork is needed. On ObenBlock a
+non-coinbase transaction with an output of value 0 is invalid
+(`Transaction::validate_dust_for`, error `zero-value output`); GnB's rule
+is unchanged. Coinbase outputs are not covered: their number is bounded by
+consensus (one miner output and at most 16 witness-share outputs).
+
 ### M-3 Supply audit on demand (Low)
 
 The UTXO-sum audit runs from RPC/CLI. Recommendation: run it at each
 checkpoint interval and export the result as a metric.
+
+Status: fixed. The node audits the UTXO sum against the emission schedule
+10 minutes after start and every 6 hours, and exports
+`gnb_supply_audit_ok` (1, 0, or −1 before the first run) and
+`gnb_supply_audit_height`. A failure is logged and alerted on
+(`ObenBlockSupplyAuditFailed`); it does not stop the node.
 
 ### D-4, D-5, V-3, V-5, D-6, M-5
 
 - D-4: a tip that can no longer be merged (outside every new block's
   merge bound) stays in the tip set; template building filters it each
   time. Templates do not refuse a parent stamped in the node's future
-  beyond the consensus bound for the new block.
+  beyond the consensus bound for the new block. Reviewed again: the
+  template's time is `max(now, latest parent time)`, so the block it
+  describes is valid wherever its parent was; no change.
 - D-5: `height = max(parent heights) + 1` lets a miner pick, within the
   parent rules, between adjacent heights, hence between adjacent subsidy
   and timelock heights. Bounded by one block's difference.
@@ -164,6 +200,7 @@ checkpoint interval and export the result as a metric.
   chain id cell is unset, while `node_chain_id()` falls back to the
   process chain's mainnet. The node sets the cell before any use; library
   users that do not could compute GnB's liveness rule on ObenBlock.
+  Fixed: it now reads `node_chain_id()`.
 - V-5, D-6, M-5: as in the table.
 
 ### K-1 Floating point in the proof of work (Info)
@@ -181,13 +218,15 @@ operations on values that start as integers 0..15.
 - New genesis: regtest mined; mainnet placeholder until launch.
 - Removed: built-in Bitcoin-dialect Stratum V1/V2 servers and their
   secp256k1 dependency tree.
-- Fixes V-1 and M-1.
+- Fixes V-1, M-1, M-2, M-3, V-3; D-1 policy rule.
+- kHeavyHash stratum bridge (OBIP-15) in `tools/obenblock-stratum`.
 - Launch bits recomputed for 1 TH/s (`0x1b0961eb`).
 
 ## Not done
 
-- OBIP-15 (stratum bridge), OBIP-16, OBIP-17: specifications only.
-- D-1 policy rule.
+- OBIP-16 (merge-set ledger) and OBIP-17 §1 and §2 (consensus):
+  specifications only.
 - Mainnet genesis (mined at launch) and a mainnet-difficulty rehearsal
   vector.
-- Any test on kHeavyHash hardware or on a multi-host network.
+- Any test on kHeavyHash hardware (the bridge included) or on a
+  multi-host network.

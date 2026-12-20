@@ -36,6 +36,8 @@ import test_deploy_files  # noqa: E402  (REQUIRED, parse_unit, MAX_EXPOSURE)
 REHEARSAL = {"timestamp": 1_792_281_600, "version": 0x20000000, "nonce": 9_876_543_210_987,
              "display": "c3a1f9db8f81e92e293fae6032d359f731c1c7afebcaca1b75f47bfc32bc0d17"}
 UNITS = ["obenblock-node.service", "obenblock-explorer-api.service"]
+# The optional kHeavyHash stratum bridge for ASICs (ASIC_BRIDGE, default off).
+BRIDGE_UNIT = "obenblock-kheavy-bridge.service"
 # What the SHA-256d kit shipped for Stratum (the node's V1/V2 servers, the CPU
 # miner through V1, the external job server). kHeavyHash has none of it.
 RETIRED_FILES = ["host/obenblock-cpu-miner.service", "host/obenblock-stratum.service",
@@ -263,12 +265,14 @@ class Launchers(unittest.TestCase):
 
 
 class NoStratum(unittest.TestCase):
-    """The kit starts, checks, advertises and rolls back no Stratum endpoint."""
+    """The kit starts, checks, advertises and rolls back no Stratum endpoint
+    of the SHA-256d releases, and none at all unless ASIC_BRIDGE is on (the
+    kHeavyHash bridge: class AsicBridge)."""
 
     def test_retired_files_are_gone(self):
         for f in RETIRED_FILES:
             self.assertFalse(os.path.exists(os.path.join(KIT, f)), f)
-        self.assertEqual(sorted(f for f in os.listdir(os.path.join(KIT, "host")) if f.endswith(".service")), sorted(UNITS))
+        self.assertEqual(sorted(f for f in os.listdir(os.path.join(KIT, "host")) if f.endswith(".service")), sorted(UNITS + [BRIDGE_UNIT]))
 
     def test_no_script_passes_or_installs_stratum(self):
         for path in BASH_SCRIPTS + SH_SCRIPTS + ["host/status.py", "lib/verify_summary.py", "lib/site_launch.py"]:
@@ -277,16 +281,19 @@ class NoStratum(unittest.TestCase):
                 where = f"{path}:{i}: {line.strip()}"
                 # No listener, URL, port or key of a Stratum server anywhere.
                 self.assertNotRegex(code, r"stratum2?\+tcp://|stratum-v2-authority|:333[345]\b|\b333[345]/tcp", where)
-                self.assertNotRegex(code, r"OBB_STRATUM_(V1_PORT|V2_PORT|V2_KEY|MAX|LISTEN|EXEC|ARGS)|STRATUM_PROXY_PORT|STRATUM_V[12]_PORT", where)
+                self.assertNotRegex(code, r"OBB_STRATUM_(V1_PORT|V2_PORT|V2_KEY|EXEC|ARGS)|STRATUM_PROXY_PORT|STRATUM_V[12]_PORT", where)
                 # A --stratum flag only where it is refused or checked absent.
                 if STRATUM_FLAG.search(code):
                     self.assertRegex(code, r"die |grep -q|refuse|timeout 30|echo ", where)
-                # The SHA-256d tools are never built, installed, enabled or started.
-                self.assertNotRegex(code, r"(cargo|install|enable|start|restart)\b.*(obenblock-cpu-miner|obenblock-stratum|tools/obenblock-stratum)", where)
+                # The SHA-256d units are never installed, enabled or started,
+                # and tools/obenblock-stratum is built only as the kHeavyHash
+                # bridge (release-build.sh --with-bridge: class AsicBridge).
+                if "obenblock-kheavy-bridge" not in code and "--bin obenblock-stratum" not in code:
+                    self.assertNotRegex(code, r"(cargo|install|enable|start|restart)\b.*(obenblock-cpu-miner|obenblock-stratum|tools/obenblock-stratum)", where)
 
     def test_release_build_has_no_stratum_software(self):
         text = rd(os.path.join(KIT, "host/release-build.sh"))
-        self.assertNotIn("--manifest-path", text, "only the main workspace is built")
+        self.assertEqual(text.count("--manifest-path"), 1, "only the main workspace and, on request, the bridge are built")
         self.assertNotIn("--features", text.replace("--features gnb-crypto/wallet-cli", ""), "no stratum-v2 feature")
         self.assertIn('echo "pow=kheavyhash"', text)
         self.assertIn('echo "stratum=none', text)
@@ -299,8 +306,8 @@ class NoStratum(unittest.TestCase):
         text = rd(os.path.join(KIT, "host/rollback.sh"))
         m = re.search(r'^UNITS="([^"]*)"', text, re.M)
         self.assertNotRegex(m.group(1), r"stratum|cpu-miner")
-        restart = re.search(r"for u in ([^;]*); do\n\s+if systemctl is-enabled", text)
-        self.assertEqual(restart.group(1).split(), ["obenblock-node.service", "obenblock-explorer-api.service"])
+        restart = re.search(r"for u in (obenblock-node\.service[^;]*); do\n", text)
+        self.assertEqual(restart.group(1).split(), ["obenblock-node.service", "obenblock-explorer-api.service", BRIDGE_UNIT])
         # The units of the SHA-256d kit are still stopped and removed if found.
         self.assertIn('RETIRED_UNITS="obenblock-cpu-miner.service obenblock-stratum.service"', text)
         self.assertIn("for u in $RETIRED_UNITS $UNITS; do", text)
@@ -311,13 +318,15 @@ class NoStratum(unittest.TestCase):
             self.assertNotIn(gone, text)
         self.assertIn('"cpu_ticks": cpu_ticks(pid)', text)
         p = subprocess.run([sys.executable, os.path.join(KIT, "host/status.py"), "--no-units", "--rpc-port", "1",
-                            "--metrics-port", "1", "--sample-secs", "0", "--proc-name", "no-such-node"],
+                            "--metrics-port", "1", "--sample-secs", "0", "--proc-name", "no-such-node",
+                            "--bridge-env", "/nonexistent/kheavy-bridge.env"],
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
         st = json.loads(p.stdout.split("OBB-STATUS ", 1)[1])
         self.assertFalse([k for k in st if "stratum" in k or "miner" in k], st.keys())
         self.assertEqual(st["node_processes"], [])
         self.assertFalse(st["rpc_ok"])
+        self.assertIsNone(st["asic_bridge"], "no bridge env file: the bridge is not installed")
 
     def test_kit_conf(self):
         conf = rd(os.path.join(KIT, "kit.conf.example"))
@@ -336,6 +345,187 @@ class NoStratum(unittest.TestCase):
             self.assertIn("kHeavyHash", text, doc)
             self.assertIn("obip-0015", text, doc)
         self.assertIn("0x1b0961eb", rd(os.path.join(KIT, "LAUNCH-RUNBOOK.md")))
+
+
+@unittest.skipUnless(have("bash") and have("sha256sum"), "needs bash and sha256sum (Linux)")
+class AsicBridge(unittest.TestCase):
+    """The optional kHeavyHash stratum bridge (tools/obenblock-stratum):
+    off by default, and when on, installed with a stated firewall source."""
+
+    def release(self, root, rid, bridge=True):
+        rel = InstallStaged.make_release(self, root, rid)
+        shutil.copy(os.path.join(KIT, "host", BRIDGE_UNIT), os.path.join(rel, "units", BRIDGE_UNIT))
+        if bridge:
+            wr(os.path.join(rel, "obenblock-kheavy-bridge"), "#!/bin/sh\n")
+            os.chmod(os.path.join(rel, "obenblock-kheavy-bridge"), 0o755)
+        subprocess.run("find . -type f ! -name SHA256SUMS | sed 's|^./||' | sort | xargs sha256sum > SHA256SUMS",
+                       shell=True, cwd=rel, check=True)
+        return rel
+
+    def install(self, rel, stage, *extra):
+        return InstallStaged.install(self, rel, stage, "--witness", "off", *extra)
+
+    def test_off_by_default_everywhere(self):
+        conf = rd(os.path.join(KIT, "kit.conf.example"))
+        self.assertIn('ASIC_BRIDGE="off"', conf)
+        self.assertIn('ASIC_BRIDGE_ALLOW=""', conf)
+        self.assertRegex(conf, r"NOT TESTED ON ASIC HARDWARE")
+        self.assertIn("ASIC_BRIDGE=${ASIC_BRIDGE:-off}", rd(os.path.join(KIT, "lib/common.sh")))
+        self.assertIn("ASIC_BRIDGE=off ", rd(os.path.join(KIT, "host/install.sh")))
+        build = rd(os.path.join(KIT, "host/release-build.sh"))
+        # Built and shipped only inside the --with-bridge branches.
+        block = re.search(r"if \[ \$BRIDGE -eq 1 \]; then\n(.*?)\nfi\n", build, re.S).group(1)
+        self.assertIn("--manifest-path tools/obenblock-stratum/Cargo.toml --bin obenblock-stratum", block)
+        self.assertIn("--locked", block)
+        for line in build.splitlines():
+            if "kheavy-bridge" in line and not line.lstrip().startswith("#") and line not in block:
+                self.assertRegex(line, r"\$BRIDGE -eq 0 \]|^\s+echo \"stratum=", line)
+        launch = rd(os.path.join(KIT, "obb-launch.sh"))
+        self.assertIn('$([ "$ASIC_BRIDGE" = on ] && echo --with-bridge)', launch)
+        self.assertIn("--asic-bridge $ASIC_BRIDGE --asic-bridge-port $ASIC_BRIDGE_PORT --asic-bridge-allow '$ASIC_BRIDGE_ALLOW'", launch)
+        self.assertIn('--asic-bridge "$ASIC_BRIDGE"', launch)
+        # Started only where install.sh enabled it.
+        self.assertIn("if systemctl is-enabled --quiet obenblock-kheavy-bridge 2>/dev/null; then sudo systemctl start obenblock-kheavy-bridge", launch)
+
+    def test_kit_conf_needs_an_allow_list(self):
+        common = os.path.join(KIT, "lib/common.sh")
+        tmp = tempfile.mkdtemp()
+        try:
+            os.mkdir(os.path.join(tmp, "src"))
+
+            def load(extra):
+                wr(os.path.join(tmp, "kit.conf"), 'HOSTS="192.0.2.1"\nSRC_DIR="%s"\nSTATE_DIR="%s"\n%s\n' % (os.path.join(tmp, "src"), os.path.join(tmp, "state"), extra))
+                return subprocess.run(["bash", "-c", f'KIT_DIR="{KIT}"; KIT_CONF="{tmp}/kit.conf"; . "{common}"; kit_load_conf; '
+                                       'echo "bridge=$ASIC_BRIDGE port=$ASIC_BRIDGE_PORT allow=$ASIC_BRIDGE_ALLOW"'],
+                                      capture_output=True, text=True)
+            p = load("")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("bridge=off port=5555 allow=\n", p.stdout)
+            p = load('ASIC_BRIDGE="on"')
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("ASIC_BRIDGE_ALLOW", p.stderr)
+            p = load('ASIC_BRIDGE="on"\nASIC_BRIDGE_ALLOW="10.0.0.0/8 192.0.2.7"')
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("bridge=on port=5555 allow=10.0.0.0/8 192.0.2.7\n", p.stdout)
+            self.assertIn("not been tested on ASIC hardware", p.stderr)
+            for bad in ('ASIC_BRIDGE="yes"', 'ASIC_BRIDGE="on"\nASIC_BRIDGE_ALLOW="10.0.0.1; id"',
+                        'ASIC_BRIDGE="on"\nASIC_BRIDGE_ALLOW="any"\nASIC_BRIDGE_PORT="55x"'):
+                with self.subTest(bad=bad):
+                    self.assertNotEqual(load(bad).returncode, 0)
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_staged_install_on_then_off(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            stage = os.path.join(tmp, "stage")
+            rel = self.release(tmp, "bbb-g1-c1")
+            env = os.path.join(stage, "etc/obenblock/kheavy-bridge.env")
+            unit = os.path.join(stage, "etc/systemd/system", BRIDGE_UNIT)
+            # Default: nothing of the bridge is installed.
+            p = self.install(rel, stage)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertFalse(os.path.exists(env) or os.path.exists(unit))
+            p = self.install(rel, stage, "--asic-bridge", "on", "--asic-bridge-allow", "10.0.0.0/8 192.0.2.7")
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertIn("not tested on ASIC hardware", p.stdout)
+            self.assertEqual(rd(env).splitlines(), [
+                f"OBB_STRATUM_PAYOUT_ADDRESS={OWNER}", "OBB_STRATUM_PAYOUT_MODE=pool", "OBB_STRATUM_NETWORK=mainnet",
+                "OBB_STRATUM_LISTEN=0.0.0.0:5555", "OBB_STRATUM_METRICS=127.0.0.1:18312", "OBB_STRATUM_RPC=127.0.0.1:18210",
+                "OBB_STRATUM_RPC_API_KEY_FILE=/etc/obenblock/rpc.key"])
+            self.assertEqual(os.stat(env).st_mode & 0o777, 0o600)
+            self.assertEqual(rd(unit), rd(os.path.join(KIT, "host", BRIDGE_UNIT)))
+            # The node's env file is the same with and without the bridge.
+            self.assertNotIn("STRATUM", rd(os.path.join(stage, "etc/obenblock/obenblock.env")))
+            # Off again: the unit and its env file are removed.
+            p = self.install(rel, stage, "--asic-bridge", "off")
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertIn("removed " + BRIDGE_UNIT, p.stdout)
+            self.assertFalse(os.path.exists(env) or os.path.exists(unit))
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_refusals(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            stage = os.path.join(tmp, "stage")
+            rel = self.release(tmp, "bbb-g1-c2")
+            for bad, text in ((("--asic-bridge", "on"), "--asic-bridge-allow"),
+                              (("--asic-bridge", "on", "--asic-bridge-allow", "10.0.0.1;id"), "not an address"),
+                              (("--asic-bridge", "on", "--asic-bridge-allow", "/etc"), "not an address"),
+                              (("--asic-bridge", "on", "--asic-bridge-allow", "any", "--asic-bridge-port", "18210"), "is a port of the node"),
+                              (("--asic-bridge", "on", "--asic-bridge-allow", "any", "--asic-bridge-port", "80"), "1024..65535"),
+                              (("--asic-bridge", "maybe"), "on or off")):
+                with self.subTest(bad=bad):
+                    p = self.install(rel, stage, *bad)
+                    self.assertNotEqual(p.returncode, 0)
+                    self.assertIn(text, p.stderr)
+            # A release built without --with-bridge cannot be installed with it.
+            p = self.install(self.release(tmp, "bbb-g1-c3", bridge=False), stage, "--asic-bridge", "on", "--asic-bridge-allow", "any")
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("has no obenblock-kheavy-bridge", p.stderr)
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_unit(self):
+        svc = test_deploy_files.parse_unit(os.path.join(KIT, "host", BRIDGE_UNIT))["Service"]
+        self.assertEqual(svc["User"][-1], "obenblock-bridge")
+        self.assertEqual(svc["SupplementaryGroups"][-1], "obenblock-rpc", "it reads the node's RPC key and nothing else")
+        self.assertEqual(svc["ExecStart"][-1], "/opt/obenblock/current/obenblock-kheavy-bridge")
+        self.assertEqual(svc["EnvironmentFile"][-1], "/etc/obenblock/kheavy-bridge.env")
+        install = rd(os.path.join(KIT, "host/install.sh"))
+        self.assertIn("comment 'ObenBlock ASIC bridge'", install)
+        # Its ufw comment is not the one whose rules install.sh retires.
+        self.assertNotIn("ObenBlock stratum", "ObenBlock ASIC bridge")
+        rollback = rd(os.path.join(KIT, "host/rollback.sh"))
+        self.assertRegex(rollback, r'(?m)^UNITS="obenblock-kheavy-bridge\.service ')
+
+    def test_verify(self):
+        v = Verify()
+        bridge = {"unit": {"active": "active", "enabled": "enabled"}, "port": 5555, "payout": OWNER, "listening": True,
+                  "metrics": {"templates_total": 12.0, "blocks_rejected_total": 0.0, "workers_authorized": 3.0,
+                              "rpc_failures_total": 0.0}}
+        ufw = ["Status: active", "5555/tcp ALLOW 10.0.0.0/8 # ObenBlock ASIC bridge"]
+        run = lambda extra=(), **over: v.run_verify([("h", v.status(**over))], "--no-peer-check", *extra)  # noqa: E731
+        on = ("--asic-bridge", "on")
+        p = run(on, asic_bridge=bridge, ufw=ufw)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertNotIn("ASIC bridge", p.stdout)
+        # Expected but missing, stopped, deaf, firewalled off, or refused by the node.
+        for over, text in (({}, "the ASIC bridge is not installed"),
+                           ({"asic_bridge": dict(bridge, unit={"active": "failed", "enabled": "enabled"}), "ufw": ufw}, "obenblock-kheavy-bridge is failed"),
+                           ({"asic_bridge": dict(bridge, listening=False), "ufw": ufw}, "nothing listens on its stratum port 5555"),
+                           ({"asic_bridge": bridge, "ufw": ["Status: active"]}, "no ufw rule opens port 5555"),
+                           ({"asic_bridge": dict(bridge, metrics=dict(bridge["metrics"], templates_total=0.0)), "ufw": ufw}, "built no job from the node"),
+                           ({"asic_bridge": dict(bridge, metrics=dict(bridge["metrics"], blocks_rejected_total=2.0)), "ufw": ufw}, "the node refused 2 block(s)")):
+            with self.subTest(text=text):
+                p = run(on, **over)
+                self.assertEqual(p.returncode, 1, p.stdout)
+                self.assertIn(text, p.stdout)
+        p = run(on, asic_bridge=dict(bridge, metrics=dict(bridge["metrics"], workers_authorized=0.0)), ufw=ufw)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertIn("WARN h: ASIC bridge: no miner is connected", p.stdout)
+        # Not expected (ASIC_BRIDGE off, the default) but running: a FAIL.
+        p = run(asic_bridge=bridge, ufw=ufw)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("obenblock-kheavy-bridge is active but ASIC_BRIDGE is off", p.stdout)
+        p = run(asic_bridge=None)
+        self.assertEqual(p.returncode, 0, p.stdout)
+
+    def test_status_reads_the_bridge(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            env = os.path.join(tmp, "kheavy-bridge.env")
+            wr(env, f"OBB_STRATUM_PAYOUT_ADDRESS={OWNER}\nOBB_STRATUM_LISTEN=0.0.0.0:1\nOBB_STRATUM_METRICS=127.0.0.1:1\n")
+            p = subprocess.run([sys.executable, os.path.join(KIT, "host/status.py"), "--no-units", "--rpc-port", "1",
+                                "--metrics-port", "1", "--sample-secs", "0", "--proc-name", "no-such-node", "--bridge-env", env],
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            b = json.loads(p.stdout.split("OBB-STATUS ", 1)[1])["asic_bridge"]
+            self.assertEqual((b["port"], b["payout"], b["listening"], b["metrics"]), (1, OWNER, False, None))
+            self.assertIn("ASIC bridge: unit ", p.stdout)
+        finally:
+            shutil.rmtree(tmp)
 
 
 @unittest.skipUnless(have("bash") and have("sha256sum"), "needs bash and sha256sum (Linux)")
@@ -478,7 +668,7 @@ class InstallStaged(unittest.TestCase):
                 with self.subTest(gone=gone):
                     p = self.install(rel, stage, *gone)
                     self.assertNotEqual(p.returncode, 0)
-                    self.assertIn("no Stratum endpoint", p.stderr)
+                    self.assertIn("is gone", p.stderr)
             nog = self.make_release(tmp, "ddd-nogenesis", genesis="none")
             p = self.install(nog, stage)
             self.assertNotEqual(p.returncode, 0)
@@ -501,7 +691,7 @@ class Units(unittest.TestCase):
         return test_deploy_files.parse_unit(os.path.join(KIT, "host", name))["Service"]
 
     def test_sandbox_directives(self):
-        for name in UNITS:
+        for name in UNITS + [BRIDGE_UNIT]:
             svc = self.service(name)
             for key, want in test_deploy_files.REQUIRED.items():
                 with self.subTest(unit=name, directive=key):
@@ -511,10 +701,10 @@ class Units(unittest.TestCase):
             self.assertLessEqual(families, test_deploy_files.ALLOWED_FAMILIES)
 
     def test_separate_unprivileged_users(self):
-        users = {n: self.service(n)["User"][-1] for n in UNITS}
+        users = {n: self.service(n)["User"][-1] for n in UNITS + [BRIDGE_UNIT]}
         self.assertEqual(users["obenblock-node.service"], "obenblock")
-        self.assertEqual(len(set(users.values())), len(UNITS), users)
-        for n in UNITS:
+        self.assertEqual(len(set(users.values())), len(UNITS) + 1, users)
+        for n in UNITS + [BRIDGE_UNIT]:
             self.assertEqual(self.service(n)["Group"][-1], users[n])
         self.assertNotIn("gnb", users.values())
 
@@ -545,7 +735,7 @@ class Units(unittest.TestCase):
 
     @unittest.skipUnless(have("systemd-analyze"), "systemd-analyze not installed")
     def test_systemd_analyze(self):
-        paths = [os.path.join(KIT, "host", u) for u in UNITS]
+        paths = [os.path.join(KIT, "host", u) for u in UNITS + [BRIDGE_UNIT]]
         p = subprocess.run(["systemd-analyze", "verify", "--man=no", *paths], capture_output=True, text=True, timeout=60)
         problems = [l for l in (p.stdout + p.stderr).splitlines()
                     if l.strip() and "is not executable: No such file or directory" not in l

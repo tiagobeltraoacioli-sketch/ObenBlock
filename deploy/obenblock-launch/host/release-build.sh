@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build an ObenBlock release bundle on the build host.
 #
-#   release-build.sh <src-dir> <out-dir> <source-label> [--allow-placeholder]
+#   release-build.sh <src-dir> <out-dir> <source-label> [--allow-placeholder] [--with-bridge]
 #
 # Builds the node, CLI, wallet and genesis tool (release profile) and
 # assembles
@@ -9,16 +9,25 @@
 #                                       scripts, explorer API, carryover
 #                                       snapshot, RELEASE, SHA256SUMS
 #   <out-dir>/obenblock-release-<id>.tar.gz (+ .sha256)
-# The CPU miner is the node's own --mine. No Stratum software is built: the
-# node has no Stratum server, and tools/obenblock-stratum (a Bitcoin-dialect
-# SHA-256d job server and CPU miner) cannot mine kHeavyHash; the
-# Kaspa-dialect bridge is a draft (docs/obip/obip-0015.md). A mainnet
+# The CPU miner is the node's own --mine. The node has no Stratum server.
+# --with-bridge also builds the kHeavyHash stratum bridge for ASICs
+# (tools/obenblock-stratum, the draft docs/obip/obip-0015.md; NOT tested on
+# ASIC hardware) and ships it as obenblock-kheavy-bridge; without the option
+# no Stratum software is built or shipped. A mainnet
 # release needs the mined genesis in the source; --allow-placeholder builds
 # one without it (marked genesis=none; install.sh refuses it on mainnet).
 set -euo pipefail
 die() { echo "release-build.sh: $*" >&2; exit 2; }
-[ $# -ge 3 ] || die "usage: release-build.sh <src-dir> <out-dir> <source-label> [--allow-placeholder]"
-SRC=$(cd "$1" && pwd); OUT=$2; LABEL=$3; ALLOW=${4:-}
+[ $# -ge 3 ] || die "usage: release-build.sh <src-dir> <out-dir> <source-label> [--allow-placeholder] [--with-bridge]"
+SRC=$(cd "$1" && pwd); OUT=$2; LABEL=$3; ALLOW="" BRIDGE=0
+shift 3
+for opt in "$@"; do
+  case $opt in
+    --allow-placeholder) ALLOW=$opt ;;
+    --with-bridge) BRIDGE=1 ;;
+    *) die "unknown option $opt" ;;
+  esac
+done
 KIT=$(cd "$(dirname "$0")/.." && pwd)
 case $LABEL in ''|*[!A-Za-z0-9._-]*) die "source label must be [A-Za-z0-9._-]" ;; esac
 export PATH=$HOME/.cargo/bin:$PATH CARGO_TERM_COLOR=never
@@ -50,6 +59,13 @@ if "$STAGE/gnb" --help 2>&1 | grep -q -- '--stratum'; then
   die "the node built from $SRC still has --stratum flags: not the kHeavyHash source"
 fi
 
+if [ $BRIDGE -eq 1 ]; then
+  # Its own cargo workspace (target directory tools/obenblock-stratum/target).
+  echo "== build the kHeavyHash stratum bridge (tools/obenblock-stratum)"
+  cargo build -q --release --locked --manifest-path tools/obenblock-stratum/Cargo.toml --bin obenblock-stratum
+  install -m 755 tools/obenblock-stratum/target/release/obenblock-stratum "$STAGE/obenblock-kheavy-bridge"
+fi
+
 BASE_ID="$LABEL-$( [ "$GENESIS_DISPLAY" = none ] && echo nogenesis || echo "g${GENESIS_DISPLAY:56:8}")"
 # Assembled under a temporary name; the id gets a digest of the contents
 # (every file but RELEASE), so a rebuild with other binaries, units or
@@ -61,6 +77,7 @@ install -m 755 "$STAGE/gnb" "$REL/obenblock"
 install -m 755 "$STAGE/gnb-cli" "$REL/obenblock-cli"
 install -m 755 "$STAGE/gnb-wallet" "$REL/obenblock-wallet"
 install -m 755 "$STAGE/gnb-mine-genesis" "$REL/obenblock-mine-genesis"
+[ $BRIDGE -eq 0 ] || install -m 755 "$STAGE/obenblock-kheavy-bridge" "$REL/obenblock-kheavy-bridge"
 install -m 755 "$KIT/host/obenblock-launch" "$REL/"
 install -m 644 "$KIT"/host/*.service "$REL/units/"
 install -m 755 "$KIT/host/install.sh" "$KIT/host/rollback.sh" "$KIT/host/explorer-tls.sh" "$KIT/host/status.py" "$REL/host/"
@@ -90,7 +107,11 @@ REL=$FINAL
   echo "genesis_timestamp=$GENESIS_TS"
   echo "pow=kheavyhash"
   echo "mining=the node's --mine (CPU); getblocktemplate + submitblock on the RPC (solo, pools)"
-  echo "stratum=none (kHeavyHash bridge not shipped: docs/obip/obip-0015.md)"
+  if [ $BRIDGE -eq 1 ]; then
+    echo "stratum=obenblock-kheavy-bridge (kHeavyHash, Kaspa stratum dialect; docs/obip/obip-0015.md draft; not tested on ASIC hardware; started only with install.sh --asic-bridge on)"
+  else
+    echo "stratum=none (kHeavyHash bridge not shipped: docs/obip/obip-0015.md)"
+  fi
   echo "node_version=$version"
   echo "rustc=$(rustc --version)"
   echo "built=$(date -u +%Y-%m-%dT%H:%M:%SZ) on $(hostname)"

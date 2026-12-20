@@ -62,9 +62,11 @@ repository (`docs/OBENBLOCK-GENESIS.md`, `reference/obb_genesis.py
 - **The first block can take hours.** The launch difficulty is set for
   1 TH/s of kHeavyHash. Below that, stall relief lowers the target over
   time. Median times are in docs/MINING-ASIC.md §8.
-- **No stratum server and no pool.** kHeavyHash ASICs speak Kaspa's
-  stratum dialect. A bridge for it is specified as a draft (OBIP-15) and
-  is not implemented. Bitcoin Stratum V1/V2 firmware does not work.
+- **No stratum endpoint tested on hardware, and no pool.** kHeavyHash
+  ASICs speak Kaspa's stratum dialect. A bridge for it
+  (`tools/obenblock-stratum`, OBIP-15, a draft) is in the tree and mines
+  blocks with software clients on regtest; no ASIC has been connected to
+  it. Bitcoin Stratum V1/V2 firmware does not work.
 - **Witness shares are mined by nodes that run a witness key.** Nothing
   hands witness-share jobs to ASICs in this release.
 - **Bloch anchors are advisory.** They raise alerts on a contradiction and

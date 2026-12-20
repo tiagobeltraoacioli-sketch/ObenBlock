@@ -22,8 +22,21 @@ kit_load_conf() {
   WITNESS_SHARE_THREADS=${WITNESS_SHARE_THREADS:-1}
   # A kit.conf of the SHA-256d kit: its Stratum settings start nothing now.
   if [ "${STRATUM_PROXY:-off}" = on ]; then
-    kit_die "STRATUM_PROXY=on in kit.conf: the kit has no Stratum endpoint any more (kHeavyHash; docs/obip/obip-0015.md). Remove the STRATUM_* lines"
+    kit_die "STRATUM_PROXY=on in kit.conf: the SHA-256d Stratum proxy is gone (kHeavyHash). Remove the STRATUM_* lines; the ASIC bridge is ASIC_BRIDGE (kit.conf.example)"
   fi
+  # The kHeavyHash stratum bridge for ASICs: off unless kit.conf says on.
+  ASIC_BRIDGE=${ASIC_BRIDGE:-off}
+  ASIC_BRIDGE_PORT=${ASIC_BRIDGE_PORT:-5555}
+  ASIC_BRIDGE_ALLOW=${ASIC_BRIDGE_ALLOW:-}
+  case $ASIC_BRIDGE in
+    off) ;;
+    on)
+      case $ASIC_BRIDGE_PORT in ''|*[!0-9]*) kit_die "ASIC_BRIDGE_PORT must be a port number" ;; esac
+      [ -n "$ASIC_BRIDGE_ALLOW" ] || kit_die "ASIC_BRIDGE=on needs ASIC_BRIDGE_ALLOW in kit.conf: the addresses or CIDRs of the miners (the stratum port is plaintext and unauthenticated), or the word any"
+      case $ASIC_BRIDGE_ALLOW in *[!0-9A-Fa-f.:/\ any]*) kit_die "ASIC_BRIDGE_ALLOW has characters outside addresses and CIDRs" ;; esac
+      kit_log "note: ASIC_BRIDGE=on: the kHeavyHash stratum bridge is built, installed and started on every host (port $ASIC_BRIDGE_PORT). It has not been tested on ASIC hardware (docs/obip/obip-0015.md)" ;;
+    *) kit_die "ASIC_BRIDGE must be on or off in kit.conf" ;;
+  esac
   EXPLORER_TLS=${EXPLORER_TLS:-letsencrypt}
   EXPLORER_PORT=${EXPLORER_PORT:-2087}
   DNS_SEED=${DNS_SEED:-none}
@@ -34,7 +47,7 @@ kit_load_conf() {
   # Never ship the kit's state (secrets, tarballs, logs) or kit.conf with a
   # source copy: excluded from every rsync of SRC_DIR (build host and the
   # rehearsal copy). A STATE_DIR elsewhere inside SRC_DIR is refused.
-  KIT_SRC_EXCLUDES=(--exclude /target --exclude /.git --exclude /deploy/obenblock-launch/state
+  KIT_SRC_EXCLUDES=(--exclude /target --exclude /tools/obenblock-stratum/target --exclude /.git --exclude /deploy/obenblock-launch/state
                     --exclude /deploy/obenblock-launch/kit.conf)
   local sd src_abs
   mkdir -p "$STATE_DIR"

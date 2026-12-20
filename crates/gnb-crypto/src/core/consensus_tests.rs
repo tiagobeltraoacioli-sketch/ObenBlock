@@ -398,6 +398,11 @@ fn dust_threshold_is_exact_and_skips_the_coinbase() {
         ..genesis_block()
     };
     assert_eq!(block(&[DUST_THRESHOLD, 0, 1_000_000]).validate_dust(), Ok(()), "zero-value outputs are allowed");
+    // ObenBlock refuses them from genesis; the coinbase is not covered.
+    let b = block(&[DUST_THRESHOLD, 0, 1_000_000]);
+    assert!(b.transactions[1..].iter().any(|t| t.validate_dust_for(chain::Chain::ObenBlock) == Err("zero-value output")));
+    assert!(block(&[DUST_THRESHOLD, 1_000_000]).transactions[1..].iter()
+        .all(|t| t.validate_dust_for(chain::Chain::ObenBlock).is_ok()));
     assert_eq!(block(&[DUST_THRESHOLD - 1]).validate_dust(), Err("output below dust threshold"));
     assert_eq!(block(&[1]).validate_dust(), Err("output below dust threshold"));
 }

@@ -51,10 +51,17 @@ On every host:
 | payout | `OWNER_ADDRESS` = `obb1q52273b58c1032291d562f582c413bbf05efabcdd0df82055`, the owner's GnB miner key `gnb1q52273…df82055` in ObenBlock notation (same key hash; only the prefix differs) |
 
 There is no separate miner unit. The SHA-256d kit ran `obenblock-cpu-miner`
-through the node's Stratum V1 server; that miner, the server and the
-external job server (`tools/obenblock-stratum`) are Bitcoin-dialect SHA-256d
-software and cannot mine kHeavyHash. `deploy` stops and removes their units,
-env files and ufw rules on a host that still has them.
+through the node's Stratum V1 server and an external job server
+(`obenblock-stratum.service`); those were Bitcoin-dialect SHA-256d software
+and cannot mine kHeavyHash. `deploy` stops and removes their units, env
+files and ufw rules on a host that still has them.
+
+Optional, off by default: the kHeavyHash stratum bridge for ASICs
+(`ASIC_BRIDGE="on"`, `ASIC_BRIDGE_ALLOW="<the miners' addresses or CIDRs>"`
+in `kit.conf`; `README.md` here, `docs/obip/obip-0015.md`). It has not been
+tested on ASIC hardware. Decide before `build`: a release built with the
+option off has no bridge binary, and `deploy` refuses to install the bridge
+from it. Test one device against one host before you rely on it.
 
 The kit never stops, starts, edits or removes GnB's `gnb-node`, its data
 (`/opt/gnb`, `/var/lib/gnb`) or any `bloch-*` unit. `preflight` and
@@ -186,7 +193,9 @@ On 136, from the committed tree:
 - `obenblock` (the node, built as `gnb`; the build refuses a node that
   still takes `--stratum`), `obenblock-cli`, `obenblock-wallet`,
   `obenblock-mine-genesis`;
-- no Stratum software (`tools/obenblock-stratum` is not built);
+- no Stratum software, unless `ASIC_BRIDGE="on"`: then also
+  `obenblock-kheavy-bridge` (the kHeavyHash bridge of
+  `tools/obenblock-stratum`);
 - the launcher, units, host scripts, explorer API, carry-over snapshot,
   `RELEASE` and `SHA256SUMS`, as
   `obenblock-release-<commit>-g<last 8 hex of the genesis id>-c<content digest>`.
@@ -308,6 +317,9 @@ FAIL means one of these:
   says off;
 - a unit of the SHA-256d kit still active (`obenblock-cpu-miner`,
   `obenblock-stratum`);
+- the ASIC bridge: running while `ASIC_BRIDGE` is off; or, while it is on,
+  not installed, not active, not listening, without a ufw rule, without a
+  job from the node, or with a block the node refused;
 - the witness missing or halted; and, from block 3,600 + 2 checkpoint
   intervals on: PoCI not active, the host's witness not in the PoCI
   configuration in force,
@@ -407,17 +419,19 @@ What can mine ObenBlock at launch:
   solution with `submitblock`. The RPC is on 127.0.0.1 with the API key
   `/etc/obenblock/rpc.key` on the kit's hosts; it is not a public mining
   endpoint.
-- **Pool and ASIC mining need a kHeavyHash (Kaspa-dialect) stratum bridge,
-  which is not shipped yet.** It is specified as a draft in
-  `docs/obip/obip-0015.md`. Kaspa-class ASICs compute kHeavyHash, so the
-  hardware fits at the hash level; what is missing is the software between
-  their stratum dialect and the node.
+- **ASIC mining needs a kHeavyHash (Kaspa-dialect) stratum bridge.** One is
+  in the tree (`tools/obenblock-stratum`, the draft
+  `docs/obip/obip-0015.md`) and the kit installs it with `ASIC_BRIDGE="on"`
+  (off by default). Kaspa-class ASICs compute kHeavyHash, so the hardware
+  fits at the hash level; the bridge mines blocks with software clients on
+  regtest, but **no ASIC has been connected to it**. It is solo: every
+  block pays `OWNER_ADDRESS`. There is no pool that pays out.
 - Bitcoin SHA-256d ASICs, Bitcoin Stratum V1/V2 firmware, NiceHash SHA-256
   and MiningRigRentals SHA-256 rigs cannot mine this chain. Do not publish
   a Stratum URL: nothing on the hosts listens for one.
-- `tools/obenblock-stratum` is the SHA-256d job server and CPU miner of the
-  abandoned chain. It is kept in the repository only as the starting point
-  of the bridge and is not part of a release.
+- `tools/obenblock-stratum` is the kHeavyHash stratum bridge (Kaspa stratum
+  dialect) and a CPU client of it. It is part of a release only with
+  `ASIC_BRIDGE="on"`, and it has not been tested on ASIC hardware.
 - A found block shows in `./obb-launch.sh logs <host>` and as a moving tip
   in `verify`.
 

@@ -1,0 +1,56 @@
+# The kHeavyHash stratum bridge for ASICs (tools/obenblock-stratum, the draft
+# docs/obip/obip-0015.md), next to the node. Optional: install.sh installs
+# and enables this unit only with --asic-bridge on (kit.conf ASIC_BRIDGE).
+# NOT TESTED ON ASIC HARDWARE.
+#   /opt/obenblock/current/obenblock-kheavy-bridge   the bridge (in a release
+#                                                    built with --with-bridge)
+#   /etc/obenblock/kheavy-bridge.env                 OBB_STRATUM_* settings
+#   /etc/obenblock/rpc.key                           the node's RPC API key
+#                                                    (group obenblock-rpc)
+# The stratum port is plaintext and unauthenticated: ufw opens it only to the
+# sources of ASIC_BRIDGE_ALLOW. Every block pays the owner address.
+[Unit]
+Description=ObenBlock kHeavyHash stratum bridge (Kaspa stratum dialect)
+After=network-online.target obenblock-node.service
+Wants=network-online.target
+
+[Service]
+User=obenblock-bridge
+Group=obenblock-bridge
+SupplementaryGroups=obenblock-rpc
+EnvironmentFile=/etc/obenblock/kheavy-bridge.env
+ExecStart=/opt/obenblock/current/obenblock-kheavy-bridge
+Restart=always
+RestartSec=5
+# One socket per miner connection.
+LimitNOFILE=65536
+MemoryMax=1G
+UMask=0077
+
+# ── Sandboxing (as obenblock-node.service; deploy/test_deploy_files.py) ─────
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

@@ -2719,6 +2719,41 @@ async fn main() {
         }
     });
 
+    // Audit round 6, M-3: the UTXO-set supply audit (`gettxoutsetinfo`) on a
+    // timer, not only on demand: ten minutes after start, then every six
+    // hours (one epoch). One pass over a RocksDB snapshot on a blocking
+    // thread; the result is a metric (`gnb_supply_audit_ok`) and, when the
+    // set exceeds the issuance or is inconsistent, an error in the log. It
+    // never stops the node: an operator decides.
+    let store_for_audit = store.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(tokio::time::Duration::from_secs(600)).await;
+        let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(6 * 3_600));
+        loop {
+            interval.tick().await;
+            let st = store_for_audit.clone();
+            let run = tokio::task::spawn_blocking(move || {
+                st.utxo_set_audit(storage::utxo_audit::GenesisLedger::NETWORK, &std::sync::atomic::AtomicBool::new(false))
+            }).await;
+            match run {
+                Ok(Ok(a)) => {
+                    crate::metrics::set_supply_audit(a.ok(), a.height);
+                    if a.ok() {
+                        info!("supply audit: ok at height {} ({} outputs, {} sat of at most {})",
+                              a.height, a.txouts, a.total_sat, a.max_supply_sat());
+                    } else {
+                        error!("SUPPLY AUDIT FAILED at height {}: total {} sat, maximum {} sat, supply_ok={}, \
+                                chain_ok={}, aggregates_ok={:?}, undecodable rows {} (gettxoutsetinfo has the detail)",
+                               a.height, a.total_sat, a.max_supply_sat(), a.supply_ok(), a.chain_ok(),
+                               a.aggregates_ok(), a.undecodable);
+                    }
+                }
+                Ok(Err(e)) => warn!("supply audit: could not run: {e}"),
+                Err(e) => warn!("supply audit: task failed: {e}"),
+            }
+        }
+    });
+
     // Periodic sync of gauges from NodeState to Prometheus.
     // Runs every 5s. Cheap — just atomic reads + atomic gauge sets.
     let state_for_metrics = node_state.clone();

@@ -30,8 +30,11 @@ WARN: GnB processes running, explorer not active, a halted PoWit signer, a
 tip that did not move between the samples, node warnings, finalized heights
 apart, a witness whose last included vote is more than an epoch behind, no
 share work yet in the bootstrap epochs.
-There is no Stratum check: the node has no Stratum server (kHeavyHash; the
-Kaspa-dialect bridge of docs/obip/obip-0015.md is not shipped).
+The node has no Stratum server (kHeavyHash). The optional ASIC bridge
+(obenblock-kheavy-bridge, docs/obip/obip-0015.md) is checked with
+--asic-bridge on: FAIL when it is not installed, not active, not listening,
+has no ufw rule, built no job from the node or had a block refused; WARN
+when no miner is connected. Without the option, FAIL when it runs.
 Python 3.9 or later, standard library only.
 """
 import argparse
@@ -84,6 +87,40 @@ def check_witness(label, st, a, fails, warns):
             warns.append(f"{name}: no share work in the witness set yet at height {tip} (bootstrap: C_4 is built from it)")
 
 
+def check_bridge(label, st, a, fails, warns):
+    """The optional kHeavyHash stratum bridge for ASICs (obenblock-kheavy-bridge)."""
+    b = st.get("asic_bridge")
+    if a.asic_bridge != "on":
+        if b and (b.get("unit") or {}).get("active") == "active":
+            fails.append(f"{label}: obenblock-kheavy-bridge is active but ASIC_BRIDGE is off in kit.conf (run deploy again: install.sh removes it)")
+        return
+    if not b:
+        fails.append(f"{label}: the ASIC bridge is not installed (no kheavy-bridge.env): build and deploy with ASIC_BRIDGE=on")
+        return
+    name = f"{label}: ASIC bridge"
+    unit = b.get("unit") or {}
+    if not a.no_units:
+        if unit.get("active") != "active":
+            fails.append(f"{name}: obenblock-kheavy-bridge is {unit.get('active')}")
+        elif unit.get("enabled") != "enabled":
+            warns.append(f"{name}: obenblock-kheavy-bridge is {unit.get('enabled')} (not enabled at boot)")
+    if not b.get("listening"):
+        fails.append(f"{name}: nothing listens on its stratum port {b.get('port')}")
+    ufw = st.get("ufw")
+    if not a.no_units and ufw is not None and not any("ObenBlock ASIC bridge" in r for r in ufw):
+        fails.append(f"{name}: no ufw rule opens port {b.get('port')} (ASIC_BRIDGE_ALLOW): no miner can reach it")
+    m = b.get("metrics")
+    if m is None:
+        warns.append(f"{name}: its metrics endpoint does not answer")
+        return
+    if not m.get("templates_total"):
+        fails.append(f"{name}: it has built no job from the node (rpc failures {m.get('rpc_failures_total')}): check the RPC key and journalctl -u obenblock-kheavy-bridge")
+    if m.get("blocks_rejected_total"):
+        fails.append(f"{name}: the node refused {int(m['blocks_rejected_total'])} block(s) it submitted (journalctl -u obenblock-kheavy-bridge)")
+    if not m.get("workers_authorized"):
+        warns.append(f"{name}: no miner is connected")
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--network", default="mainnet", choices=sorted(CHAIN_IDS))
@@ -91,6 +128,8 @@ def main(argv):
     ap.add_argument("--miner-threads", "--threads", dest="threads", default="auto")
     ap.add_argument("--node-mine", default="on", choices=("on", "off"))
     ap.add_argument("--witness", default="on", choices=("on", "off"))
+    ap.add_argument("--asic-bridge", default="off", choices=("on", "off"),
+                    help="on: every host must run the kHeavyHash stratum bridge (kit.conf ASIC_BRIDGE)")
     ap.add_argument("--no-peer-check", action="store_true",
                     help="skip the check that each peer list has the other hosts (labels that are not IPs)")
     ap.add_argument("--no-units", action="store_true")
@@ -212,6 +251,7 @@ def main(argv):
         if st.get("tip_later") is not None and st.get("tip_later") == tip_h:
             warns.append(f"{label}: the tip did not move in {st.get('sample_secs')} s (normal while CPUs mine at the launch difficulty)")
         check_witness(label, st, a, fails, warns)
+        check_bridge(label, st, a, fails, warns)
         rows.append((label, len(procs), m_threads, net.get("peers"), tip_h, fin.get("pin_height"),
                      st.get("hashrate"), (g or "")[:16]))
 

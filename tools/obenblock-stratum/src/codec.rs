@@ -1,19 +1,21 @@
-//! Stratum V1 line protocol: bounded framing and request parsing.
+//! The stratum line protocol: bounded framing, request parsing and the
+//! three message shapes the bridge writes.
 //!
 //! * **Framing** ([`LineReader`] / [`write_line`]): newline-delimited JSON
 //!   over any tokio stream half. `MAX_LINE_BYTES` is enforced DURING
 //!   accumulation, so a peer that never sends `\n` cannot grow a buffer
 //!   without bound, and [`LineReader::next_line`] is cancel-safe (a partial
 //!   line survives losing a `select!` arm).
-//! * **Parsing** ([`parse_request`], [`parse_submit`]): pure mapping of one
-//!   untrusted line to typed values. Nothing here unwraps network input.
+//! * **Parsing** ([`parse_request`]): pure mapping of one untrusted line to
+//!   typed values. Nothing here unwraps network input. The dialect's fields
+//!   (job ids, nonces) are parsed in [`crate::dialect`].
+//! * **Writing**: the objects have the fields, and the field order, of the
+//!   reference bridge's Go structs (`gostratum/jsonrpc_event.go`):
 //!
 //! ```text
-//!   subscribe result : [[["mining.set_difficulty",sid],["mining.notify",sid]], en1_hex, en2_size]
-//!   notify           : [job_id, prevhash, coinb1, coinb2, merkle[], version, bits, ntime, clean_jobs]
-//!   set_difficulty   : [difficulty]
-//!   submit           : [worker_name, job_id, extranonce2, ntime, nonce, version_bits?]
-//!   error payload    : [code, "message", null]
+//!   response      : {"id":…,"result":…,"error":null}
+//!   error         : {"id":…,"result":null,"error":[code,"message",null]}
+//!   notification  : {"id":…,"jsonrpc":"2.0","method":…,"params":[…]}
 //! ```
 
 use serde_json::Value;
@@ -106,66 +108,23 @@ pub fn parse_request(line: &str) -> Result<Option<Request>, PoolError> {
     Ok(Some(Request { id: v.get("id").cloned().unwrap_or(Value::Null), method: method.to_string(), params }))
 }
 
-/// A parsed `mining.submit`:
-/// `[worker_name, job_id, extranonce2, ntime, nonce, version_bits?]`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Submit {
-    pub worker_name: String,
-    pub job_id: String,
-    pub extranonce2: Vec<u8>,
-    pub ntime: u32,
-    pub nonce: u32,
-    /// BIP 310 rolled version bits (6th param), when the miner rolls.
-    pub version_bits: Option<u32>,
-}
-
-/// Parse the params of a `mining.submit`. Every field is hex; ntime, nonce
-/// and version bits are big-endian hex u32 (stratum convention). Any
-/// malformed field is an error (the share is rejected, not guessed at).
-pub fn parse_submit(params: &[Value]) -> Result<Submit, String> {
-    if params.len() < 5 {
-        return Err("submit needs [worker, job_id, extranonce2, ntime, nonce]".into());
-    }
-    let s = |i: usize, name: &str| params[i].as_str().map(str::to_string).ok_or_else(|| format!("submit: {name} must be a string"));
-    let extranonce2 = hex_to_bytes(&s(2, "extranonce2")?).ok_or("submit: extranonce2 is not hex")?;
-    let ntime = parse_hex_u32(&s(3, "ntime")?).ok_or("submit: ntime is not a hex u32")?;
-    let nonce = parse_hex_u32(&s(4, "nonce")?).ok_or("submit: nonce is not a hex u32")?;
-    let version_bits = match params.get(5) {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_str().and_then(parse_hex_u32).ok_or("submit: version bits are not a hex u32")?),
-    };
-    Ok(Submit { worker_name: s(0, "worker")?, job_id: s(1, "job_id")?, extranonce2, ntime, nonce, version_bits })
-}
-
-/// Decode an even-length hex string; `None` on any malformed input.
-pub fn hex_to_bytes(s: &str) -> Option<Vec<u8>> {
-    hex::decode(s.trim()).ok()
-}
-
-/// Parse a big-endian hex `u32` (optional `0x`, at most 8 digits).
-pub fn parse_hex_u32(s: &str) -> Option<u32> {
-    let t = s.trim();
-    let t = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t);
-    if t.is_empty() || t.len() > 8 || !t.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    u32::from_str_radix(t, 16).ok()
-}
-
 /// `{"id":…,"result":…,"error":null}`.
 pub fn result_line(id: &Value, result: Value) -> String {
-    serde_json::json!({"id": id, "result": result, "error": Value::Null}).to_string()
+    format!(r#"{{"id":{id},"result":{result},"error":null}}"#)
 }
 
 /// `{"id":…,"result":null,"error":[code,"message",null]}`; `message` is JSON
 /// escaped (it may echo client input).
 pub fn error_line(id: &Value, code: i64, message: &str) -> String {
-    serde_json::json!({"id": id, "result": Value::Null, "error": [code, message, Value::Null]}).to_string()
+    format!(r#"{{"id":{id},"result":null,"error":[{code},{},null]}}"#, Value::String(message.to_string()))
 }
 
-/// A server notification `{"id":null,"method":…,"params":…}`.
-pub fn notification_line(method: &str, params: Value) -> String {
-    serde_json::json!({"id": Value::Null, "method": method, "params": params}).to_string()
+/// A server message `{"id":…,"jsonrpc":"2.0","method":…,"params":…}`. The
+/// reference sends `null` as the id of `mining.set_difficulty` and
+/// `mining.set_extranonce`, and the job id (a number) as the id of
+/// `mining.notify`.
+pub fn notification_line(id: &Value, method: &str, params: Value) -> String {
+    format!(r#"{{"id":{id},"jsonrpc":"2.0","method":{},"params":{params}}}"#, Value::String(method.to_string()))
 }
 
 #[cfg(test)]
@@ -222,44 +181,15 @@ mod tests {
     }
 
     #[test]
-    fn parses_submit_with_and_without_version_bits() {
-        let p = vec![json!("obb1qxyz.rig1"), json!("1a-2"), json!("deadbeef"), json!("5f5e1000"), json!("00c0ffee")];
-        let s = parse_submit(&p).unwrap();
-        assert_eq!(s.job_id, "1a-2");
-        assert_eq!(s.extranonce2, vec![0xde, 0xad, 0xbe, 0xef]);
-        assert_eq!(s.ntime, 0x5f5e_1000);
-        assert_eq!(s.nonce, 0x00c0_ffee);
-        assert_eq!(s.version_bits, None);
-        let mut p6 = p.clone();
-        p6.push(json!("00004000"));
-        assert_eq!(parse_submit(&p6).unwrap().version_bits, Some(0x4000));
-    }
-
-    #[test]
-    fn malformed_submit_fields_are_errors() {
-        let base = || vec![json!("w"), json!("j"), json!("00000000"), json!("5f5e1000"), json!("00000000")];
-        assert!(parse_submit(&base()[..4]).is_err());
-        let mut p = base();
-        p[1] = json!(5);
-        assert!(parse_submit(&p).is_err());
-        let mut p = base();
-        p[2] = json!("xyz");
-        assert!(parse_submit(&p).is_err());
-        let mut p = base();
-        p[4] = json!("100000000");
-        assert!(parse_submit(&p).is_err());
-        let mut p = base();
-        p.push(json!("not-hex"));
-        assert!(parse_submit(&p).is_err());
-    }
-
-    #[test]
-    fn hex_u32_parsing_fails_closed() {
-        assert_eq!(parse_hex_u32("60000000"), Some(0x6000_0000));
-        assert_eq!(parse_hex_u32("0x01"), Some(1));
-        assert!(parse_hex_u32("100000000").is_none());
-        assert!(parse_hex_u32("+1").is_none());
-        assert!(parse_hex_u32("").is_none());
+    fn lines_have_the_reference_field_order() {
+        assert_eq!(result_line(&json!(3), json!(true)), r#"{"id":3,"result":true,"error":null}"#);
+        assert_eq!(result_line(&json!("a"), json!([true, "EthereumStratum/1.0.0"])),
+                   r#"{"id":"a","result":[true,"EthereumStratum/1.0.0"],"error":null}"#);
+        assert_eq!(error_line(&json!(4), 21, "Job not found"), r#"{"id":4,"result":null,"error":[21,"Job not found",null]}"#);
+        assert_eq!(notification_line(&Value::Null, "mining.set_difficulty", json!([4096])),
+                   r#"{"id":null,"jsonrpc":"2.0","method":"mining.set_difficulty","params":[4096]}"#);
+        assert_eq!(notification_line(&json!(7), "mining.notify", json!(["7", [1, 2, 3, 4], 5])),
+                   r#"{"id":7,"jsonrpc":"2.0","method":"mining.notify","params":["7",[1,2,3,4],5]}"#);
     }
 
     #[test]

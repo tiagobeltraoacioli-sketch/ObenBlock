@@ -1,6 +1,8 @@
 # ObenBlock and stratum
 
-Status: the node has **no stratum server**. This page replaces the
+Status: the node has **no built-in stratum server**. kHeavyHash ASICs are
+served by a separate bridge, `tools/obenblock-stratum` (§4), which has not
+been tested on hardware. This page replaces the
 description of the built-in Bitcoin-dialect Stratum V1 and V2 servers,
 which were removed with the change of proof of work to kHeavyHash
 ([OBIP-14](obip/obip-0014.md)).
@@ -16,9 +18,9 @@ which were removed with the change of proof of work to kHeavyHash
 - The `stratum` object of `getblocktemplate` header jobs
   (`mining.notify` parameters) and `previousblockhash`.
 
-`tools/obenblock-stratum` (a Stratum V1 solo-pool proxy and
-`obenblock-cpu-miner`) was written for the SHA-256d chain. It is still in
-the tree and does not work with kHeavyHash.
+`tools/obenblock-stratum` was a Bitcoin-dialect Stratum V1 proxy for the
+SHA-256d chain. It was rewritten as the kHeavyHash bridge of §4; nothing
+in the tree serves Bitcoin Stratum any more.
 
 ## 2. Why
 
@@ -48,17 +50,51 @@ devices are used with):
 There is no coinbase, merkle branch, version or `ntime` in a job: the
 server fixes all of them, and each change is a new job. The mapping onto
 ObenBlock's `getblocktemplate` header jobs and `submitblock` is in
-docs/OBENBLOCK-MINING.md §4.
+docs/OBENBLOCK-MINING.md §4. The messages field by field, and which
+firmware family gets which form, are in [OBIP-15](obip/obip-0015.md) §3.
 
-## 4. Status of a bridge
+## 4. The bridge
 
-A Kaspa-dialect stratum bridge for ObenBlock is specified as a draft in
-[OBIP-15](obip/obip-0015.md). It is **not implemented**. No real ASIC has
-been tested against ObenBlock; compatibility is established only at the
-hash-function level (the node's kHeavyHash is bit-exact against Kaspa's
-code, `crates/gnb-smh/tests/vectors/kheavyhash_kaspa.json`).
+`tools/obenblock-stratum` is a Kaspa-dialect stratum bridge for ObenBlock,
+specified in the draft [OBIP-15](obip/obip-0015.md). It is a process next
+to the node, not part of it: it reads header jobs with `getblocktemplate`,
+serves them to miners, validates shares with the node's own kHeavyHash and
+submits blocks with `submitblock`.
 
-Until a bridge exists:
+```text
+cargo build --release --manifest-path tools/obenblock-stratum/Cargo.toml
+OBB_STRATUM_PAYOUT_ADDRESS=<obb1 address> \
+OBB_STRATUM_RPC_API_KEY_FILE=/etc/obenblock/rpc.key \
+tools/obenblock-stratum/target/release/obenblock-stratum
+```
+
+Miners connect to `stratum+tcp://HOST:5555` with an `obb1…` address as the
+worker name. Configuration, limits and the systemd units are in
+`tools/obenblock-stratum/README.md`. The same tool has
+`obenblock-cpu-miner`, a CPU client of the dialect.
+
+What is and is not established:
+
+- **Not tested on ASIC hardware.** No IceRiver, Bitmain or other device
+  has been connected to it.
+- The dialect was written from the source of the reference bridge
+  (`kaspa-stratum-bridge` with the IceRiver and Bitmain handling), and its
+  job encodings and difficulty conversion reproduce that bridge's own test
+  vectors.
+- Blocks mined through the bridge by software clients (the CPU miner in
+  each firmware family's form, and a second client written from the wire
+  format alone) are accepted by a regtest node
+  (`tools/obenblock-stratum/tests/e2e_regtest.rs`).
+- The hash function is bit-exact against Kaspa's code
+  (`crates/gnb-smh/tests/vectors/kheavyhash_kaspa.json`).
+- One known difference from Kaspa that firmware could notice: the job
+  timestamp is in seconds, not milliseconds. OBIP-15 §8 lists this and the
+  other points a hardware test must settle.
+
+The stratum port is plaintext and unauthenticated. Firewall it to your
+miners.
+
+Without the bridge:
 
 - pools and solo miners use `getblocktemplate` header jobs and
   `submitblock` with their own software (docs/OBENBLOCK-MINING.md §3);

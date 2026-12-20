@@ -1,6 +1,6 @@
 //! Process wiring: configuration from the environment, the template source,
 //! the metrics endpoint and the accept loop (per-IP and global connection
-//! caps, a unique extranonce1 per connection, one task per connection).
+//! caps, a unique nonce prefix per connection, one task per connection).
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -16,7 +16,7 @@ use crate::pplns::PplnsLedger;
 use crate::rpc::RpcClient;
 use crate::session::{self, Shared};
 use crate::template::TemplateSource;
-use crate::types::{Metrics, Network, Payout, PoolError, StratumConfig, WorkerId};
+use crate::types::{Metrics, Network, PayoutMode, Payout, PoolError, StratumConfig, WorkerId, MAX_NONCE_PREFIX_LEN};
 
 pub struct StratumServer {
     cfg: Arc<StratumConfig>,
@@ -63,11 +63,12 @@ impl Drop for WorkerGuard {
 impl StratumServer {
     pub fn new(cfg: StratumConfig) -> Self {
         let ledger = Arc::new(PplnsLedger::new(&cfg));
+        let registry = Arc::new(ExtranonceRegistry::new(cfg.nonce_prefix_len));
         Self {
             cfg: Arc::new(cfg),
             metrics: Arc::new(Metrics::new()),
             ledger,
-            registry: Arc::new(ExtranonceRegistry::new()),
+            registry,
             per_ip: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -88,8 +89,17 @@ impl StratumServer {
         -> Result<(), PoolError>
     {
         let local = listener.local_addr().map(|a| a.to_string()).unwrap_or_default();
-        log::info!("obenblock-stratum listening on {local}, node {}, paying {} ({:?})", self.cfg.rpc_addr,
-                   self.cfg.payout.address, self.cfg.network);
+        log::info!("obenblock-stratum (kHeavyHash, Kaspa stratum dialect) listening on {local}, node {}, {:?}",
+                   self.cfg.rpc_addr, self.cfg.network);
+        match self.cfg.payout_mode {
+            PayoutMode::Pool => log::info!("every block pays {}", self.cfg.payout.address),
+            PayoutMode::Miner => log::info!("a block pays the address its miner authorized with (at most {} distinct \
+                                             addresses at a time); {} otherwise", self.cfg.max_payout_scripts,
+                                            self.cfg.payout.address),
+        }
+        log::info!("nonce prefix {} bytes, share difficulty {} (floor {}, {} s per share, powers of two: {})",
+                   self.registry.len(), self.cfg.vardiff_initial, self.cfg.vardiff_min, self.cfg.vardiff_target_secs,
+                   self.cfg.pow2_clamp);
         if self.cfg.pplns_window_shares > 0 {
             log::info!("PPLNS accounting on (window {} shares); accounting only, no payouts",
                        self.cfg.pplns_window_shares);
@@ -107,13 +117,13 @@ impl StratumServer {
         }
 
         let rpc = RpcClient::new(self.cfg.rpc_addr.clone(), self.cfg.rpc_api_key.clone());
-        let (source, jobs) = TemplateSource::new(rpc.clone(), self.cfg.payout.script_pubkey.clone(),
-                                                 self.cfg.poll_interval, self.cfg.refresh_interval, self.metrics.clone());
-        let wake = source.wake.clone();
+        let (source, jobs, demand) = TemplateSource::new(rpc.clone(), self.cfg.payout.script_pubkey.clone(),
+            self.cfg.max_payout_scripts, self.cfg.poll_interval, self.cfg.refresh_interval, self.metrics.clone());
+        let block_found = source.block_found.clone();
         let source_task = tokio::spawn(source.run());
 
         let shared = Shared { cfg: self.cfg.clone(), metrics: self.metrics.clone(), ledger: self.ledger.clone(), rpc,
-                              jobs, wake };
+                              jobs, demand, block_found };
         tokio::pin!(shutdown);
         let mut next_id: u64 = 1;
         loop {
@@ -147,20 +157,20 @@ impl StratumServer {
                         PerIpGuard { per_ip: self.per_ip.clone(), addr: peer.ip() }
                     };
                     let Some(lease) = self.registry.lease() else {
-                        log::error!("extranonce space exhausted; refusing {peer}");
+                        log::error!("every nonce prefix is in use; refusing {peer}");
                         continue;
                     };
                     let id = WorkerId(next_id);
                     next_id = next_id.wrapping_add(1);
-                    log::info!("{id} connected from {peer} (extranonce1 {})", hex::encode(lease.bytes()));
+                    log::info!("{id} connected from {peer} (nonce prefix {:?})", lease.hex());
                     let shared = shared.clone();
                     let metrics = self.metrics.clone();
                     tokio::spawn(async move {
                         let _g = WorkerGuard::new(metrics);
                         let _ip = ip_guard;
-                        let en1 = lease.bytes();
+                        let prefix = lease.hex();
                         let _lease = lease;
-                        match session::serve(stream, id, en1, shared).await {
+                        match session::serve(stream, id, prefix, shared).await {
                             Ok(()) => log::info!("{id} closed"),
                             Err(e) => log::info!("{id} closed: {e}"),
                         }
@@ -237,6 +247,28 @@ pub fn config_from_getter<F: Fn(&str) -> Option<String>>(get: F) -> Result<Strat
     let script = crate::addr::script_for(address.trim(), cfg.network)
         .map_err(|e| PoolError::Config(format!("OBB_STRATUM_PAYOUT_ADDRESS: {e}")))?;
     cfg.payout = Payout { address: address.trim().to_string(), script_pubkey: script };
+    if let Some(v) = set("OBB_STRATUM_PAYOUT_MODE") {
+        cfg.payout_mode = match v.trim().to_ascii_lowercase().as_str() {
+            "pool" => PayoutMode::Pool,
+            "miner" => PayoutMode::Miner,
+            other => return Err(PoolError::Config(format!("OBB_STRATUM_PAYOUT_MODE: pool or miner, got {other:?}"))),
+        };
+    }
+    if let Some(v) = set("OBB_STRATUM_MAX_PAYOUT_ADDRESSES") {
+        cfg.max_payout_scripts = parse_field::<usize>("OBB_STRATUM_MAX_PAYOUT_ADDRESSES", &v)?;
+        if !(1..=256).contains(&cfg.max_payout_scripts) {
+            return Err(PoolError::Config("OBB_STRATUM_MAX_PAYOUT_ADDRESSES must be 1 to 256".into()));
+        }
+    }
+    if let Some(v) = set("OBB_STRATUM_EXTRANONCE_BYTES") {
+        cfg.nonce_prefix_len = parse_field::<usize>("OBB_STRATUM_EXTRANONCE_BYTES", &v)?;
+        if cfg.nonce_prefix_len > MAX_NONCE_PREFIX_LEN {
+            return Err(PoolError::Config(format!("OBB_STRATUM_EXTRANONCE_BYTES must be 0 to {MAX_NONCE_PREFIX_LEN}")));
+        }
+    }
+    if let Some(v) = set("OBB_STRATUM_POW2_CLAMP") {
+        cfg.pow2_clamp = parse_bool("OBB_STRATUM_POW2_CLAMP", &v)?;
+    }
     if let Some(v) = set("OBB_STRATUM_ANY_USER") {
         cfg.any_user = parse_bool("OBB_STRATUM_ANY_USER", &v)?;
     }
@@ -292,6 +324,16 @@ pub fn config_from_getter<F: Fn(&str) -> Option<String>>(get: F) -> Result<Strat
     if let Some(x) = f("OBB_STRATUM_SHARE_SECS")? {
         cfg.vardiff_target_secs = x;
     }
+    if let Some(v) = set("OBB_STRATUM_SHARES_PER_MIN") {
+        if set("OBB_STRATUM_SHARE_SECS").is_some() {
+            return Err(PoolError::Config("set OBB_STRATUM_SHARES_PER_MIN or OBB_STRATUM_SHARE_SECS, not both".into()));
+        }
+        let n = parse_field::<f64>("OBB_STRATUM_SHARES_PER_MIN", &v)?;
+        if !(n.is_finite() && n > 0.0) {
+            return Err(PoolError::Config("OBB_STRATUM_SHARES_PER_MIN must be a positive number".into()));
+        }
+        cfg.vardiff_target_secs = 60.0 / n;
+    }
     if cfg.vardiff_min > cfg.vardiff_max {
         return Err(PoolError::Config("OBB_STRATUM_DIFFICULTY_MIN above OBB_STRATUM_DIFFICULTY_MAX".into()));
     }
@@ -306,6 +348,16 @@ pub fn config_from_getter<F: Fn(&str) -> Option<String>>(get: F) -> Result<Strat
     }
     if let Some(v) = set("OBB_STRATUM_MAX_PER_IP") {
         cfg.max_connections_per_ip = parse_field::<usize>("OBB_STRATUM_MAX_PER_IP", &v)?.max(1);
+    }
+    // With no prefix every connection gets the same one (none); with one,
+    // each live connection needs its own.
+    if cfg.nonce_prefix_len > 0 {
+        let prefixes = 1usize << (8 * cfg.nonce_prefix_len);
+        if cfg.max_workers > prefixes {
+            return Err(PoolError::Config(format!(
+                "OBB_STRATUM_MAX_WORKERS ({}) exceeds the {prefixes} nonce prefixes of OBB_STRATUM_EXTRANONCE_BYTES={}",
+                cfg.max_workers, cfg.nonce_prefix_len)));
+        }
     }
     Ok(cfg)
 }
@@ -346,7 +398,11 @@ mod tests {
         let c = cfg_of(&[("OBB_STRATUM_PAYOUT_ADDRESS", MAIN)]).unwrap();
         assert_eq!(c.payout.script_pubkey, vec![0u8; 20]);
         assert_eq!(c.rpc_addr, "127.0.0.1:18210");
-        assert_eq!(c.listen_addr, "0.0.0.0:3333");
+        assert_eq!(c.listen_addr, "0.0.0.0:5555");
+        assert_eq!(c.payout_mode, PayoutMode::Pool);
+        assert_eq!((c.nonce_prefix_len, c.pow2_clamp), (2, true));
+        // The reference bridge's vardiff defaults.
+        assert_eq!((c.vardiff_initial, c.vardiff_min, c.vardiff_target_secs), (4096.0, 0.125, 3.0));
         assert_eq!(c.pplns_window_shares, 0, "PPLNS off by default");
         assert!(!c.any_user);
     }
@@ -367,7 +423,13 @@ mod tests {
             ("OBB_STRATUM_PPLNS_WINDOW", "50000"),
             ("OBB_STRATUM_MAX_PER_IP", "8"),
             ("OBB_STRATUM_METRICS", ""),
+            ("OBB_STRATUM_PAYOUT_MODE", "miner"),
+            ("OBB_STRATUM_MAX_PAYOUT_ADDRESSES", "4"),
+            ("OBB_STRATUM_EXTRANONCE_BYTES", "3"),
+            ("OBB_STRATUM_POW2_CLAMP", "off"),
         ]).unwrap();
+        assert_eq!(c.payout_mode, PayoutMode::Miner);
+        assert_eq!((c.max_payout_scripts, c.nonce_prefix_len, c.pow2_clamp), (4, 3, false));
         assert_eq!(c.listen_addr, "0.0.0.0:4444");
         assert_eq!(c.rpc_addr, "127.0.0.1:18210");
         assert_eq!(c.rpc_api_key.as_deref(), Some("k"));
@@ -387,9 +449,27 @@ mod tests {
             ("OBB_STRATUM_ANY_USER", "maybe"),
             ("OBB_STRATUM_NETWORK", "testnet"),
             ("OBB_STRATUM_IDLE_SECS", "1"),
+            ("OBB_STRATUM_PAYOUT_MODE", "pps"),
+            ("OBB_STRATUM_EXTRANONCE_BYTES", "4"),
+            ("OBB_STRATUM_MAX_PAYOUT_ADDRESSES", "0"),
+            ("OBB_STRATUM_SHARES_PER_MIN", "0"),
         ] {
             assert!(cfg_of(&[("OBB_STRATUM_PAYOUT_ADDRESS", MAIN), bad]).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn share_rate_and_prefix_space_are_checked() {
+        let c = cfg_of(&[("OBB_STRATUM_PAYOUT_ADDRESS", MAIN), ("OBB_STRATUM_SHARES_PER_MIN", "20")]).unwrap();
+        assert_eq!(c.vardiff_target_secs, 3.0);
+        assert!(cfg_of(&[("OBB_STRATUM_PAYOUT_ADDRESS", MAIN), ("OBB_STRATUM_SHARES_PER_MIN", "20"),
+                         ("OBB_STRATUM_SHARE_SECS", "3")]).is_err(), "one or the other");
+        assert!(cfg_of(&[("OBB_STRATUM_PAYOUT_ADDRESS", MAIN), ("OBB_STRATUM_EXTRANONCE_BYTES", "1")]).is_err(),
+                "4096 connections do not fit 256 one-byte prefixes");
+        let c = cfg_of(&[("OBB_STRATUM_PAYOUT_ADDRESS", MAIN), ("OBB_STRATUM_EXTRANONCE_BYTES", "1"),
+                         ("OBB_STRATUM_MAX_WORKERS", "256")]).unwrap();
+        assert_eq!((c.nonce_prefix_len, c.max_workers), (1, 256));
+        assert!(cfg_of(&[("OBB_STRATUM_PAYOUT_ADDRESS", MAIN), ("OBB_STRATUM_EXTRANONCE_BYTES", "0")]).is_ok());
     }
 
     #[test]

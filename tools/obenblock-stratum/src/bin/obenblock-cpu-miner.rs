@@ -1,32 +1,41 @@
-//! obenblock-cpu-miner: a multi-threaded SHA-256d CPU miner for ObenBlock
-//! that mines through any Stratum V1 server exactly as stock ASIC firmware
-//! does (ported from the Bloch proxy's rehearsal miner).
+//! obenblock-cpu-miner: a multi-threaded kHeavyHash CPU miner that speaks
+//! the Kaspa stratum dialect (docs/obip/obip-0015.md), the way kHeavyHash
+//! ASIC firmware does. It is the test miner of `obenblock-stratum` and a
+//! development tool: a CPU does hundreds of kH/s per core, mainnet starts
+//! at 1 TH/s.
 //!
 //! ```text
-//! obenblock-cpu-miner -o stratum+tcp://HOST:3333 -u <obb1 address>[.<worker>] [-p x] [-t THREADS] [--kernel K]
-//! obenblock-cpu-miner --bench SECS [-t THREADS] [--kernel K]
+//! obenblock-cpu-miner -o stratum+tcp://HOST:5555 -u <obb1 address>[.<worker>] [-p x] [-t THREADS]
+//!                     [--agent NAME] [--full-nonce] [--share-pause-ms MS] [--once]
+//! obenblock-cpu-miner --bench SECS [-t THREADS]
 //! ```
 //!
-//! * All logical CPUs by default (`-t` to choose); each thread owns its own
-//!   extranonce2 lane (thread i takes extranonce2 = i, i + T, i + 2T, ...), so
-//!   threads never repeat work, and the server's unique extranonce1 keeps
-//!   machines apart.
-//! * Per extranonce2: the coinbase `coinb1 ‖ extranonce1 ‖ extranonce2 ‖
-//!   coinb2`, its txid folded up the merkle branch with SHA-256d (Bitcoin's
-//!   tree, ObenBlock's header root), the 80-byte header, its midstate and
-//!   the first three rounds of the second block once
-//!   (`obenblock_stratum::hasher`); per nonce the rest, N nonces at a time
-//!   in SIMD lanes (AVX-512, AVX2 or SSE2, chosen at run time), the outer
-//!   hash stopped as soon as the id's top word is known.
-//! * At start every kernel the CPU supports is measured and the fastest is
-//!   used (`--kernel sha2|lanes4|avx2|avx512` forces one; `sha2` is the `sha2`
-//!   crate per nonce, which uses SHA-NI where the CPU has it).
-//! * Submits every hash that meets the easier of the share target and the
-//!   block target, so a solo CPU miner never drops a block below its share
-//!   difficulty; suggests a difficulty of about one share per 10 s
-//!   (`mining.suggest_difficulty`); reconnects forever.
-//! * `--bench SECS` measures every kernel on one thread, then the chosen
-//!   one on `-t` threads at once, prints MH/s and exits.
+//! * `mining.subscribe [agent]`, `mining.authorize [user, password]`. The
+//!   agent string selects the firmware family the server treats the miner
+//!   as: `--agent IceRiverMiner-test` asks for the single-string job form,
+//!   `--agent GodMiner-test` for Bitmain's subscribe answer. The miner
+//!   itself understands every form, whatever its agent: both
+//!   `mining.notify` forms ([`obenblock_stratum::dialect::NotifiedJob`]),
+//!   the extranonce in the subscribe answer or in `mining.set_extranonce` /
+//!   `set_extranonce`, and `mining.set_difficulty`.
+//! * A job is `(pre_pow_hash, timestamp)`. The kHeavyHash matrix is computed
+//!   once per job; each thread searches its own residue class of the nonce
+//!   bits under the server's prefix (thread i of T takes i, i + T, …).
+//! * A nonce whose hash is below the share target (`2^224 / difficulty`) is
+//!   submitted as `mining.submit [user, job_id, nonce]`: the miner's part of
+//!   the nonce (`16 - 2 × prefix bytes` hex digits), or the whole 16-digit
+//!   nonce with `--full-nonce` (what some ASIC firmware sends). The miner
+//!   never sees the block target: the server keeps the share difficulty at
+//!   or below the network's.
+//! * It suggests a starting difficulty of about one share per 3 s
+//!   (`mining.suggest_difficulty`, an extension `obenblock-stratum`
+//!   honours within its difficulty floor) and reconnects forever
+//!   (`--once`: exits when the connection ends).
+//! * `--share-pause-ms MS`: after a share, every thread pauses that long.
+//!   On a chain where about every hash is a block (regtest) this paces the
+//!   chain. Without the flag a pause of 100 ms applies when the difficulty
+//!   is under 2^-20 (fewer than 4096 hashes per share).
+//! * `--bench SECS` measures kHeavyHash on `-t` threads and exits.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
@@ -35,36 +44,39 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use obenblock_stratum::hasher::{target_top_word, Kernel, Prepared};
-use obenblock_stratum::job::NotifiedJob;
-use obenblock_stratum::validator::{bits_to_target, difficulty_to_target, header80, meets_target, Target};
+use obenblock_stratum::dialect::NotifiedJob;
+use obenblock_stratum::validator::{difficulty_to_target, meets_share_target, PowState, Target};
 use serde_json::{json, Value};
 
 /// Seconds per share the miner aims its suggested difficulty at.
-const SHARE_SECS: f64 = 10.0;
-/// Nonces per kernel call; also how often a lane looks for a new job.
-const CHUNK: u32 = 1 << 16;
+const SHARE_SECS: f64 = 3.0;
+/// Nonces between two looks at the shared work.
+const CHUNK: u64 = 1 << 10;
+/// Below this difficulty a share costs so few hashes that an unpaced miner
+/// would flood the server.
+const FLOOD_DIFFICULTY: f64 = 1.0 / 1_048_576.0;
 
-#[derive(Clone)]
 struct Work {
-    job: Arc<NotifiedJob>,
-    en1: Vec<u8>,
-    en2_size: usize,
-    /// The easier of the share target and the block target.
+    job: NotifiedJob,
+    state: PowState,
     target: Target,
-    block_target: Target,
-    generation: u64,
+    /// The server's nonce prefix, in the high bits, and the number of bits
+    /// left to the miner.
+    prefix: u64,
+    miner_bits: u32,
+    /// Hex digits of the miner's part.
+    miner_digits: usize,
+    difficulty: f64,
 }
 
 struct Shared {
-    work: Mutex<Option<Work>>,
-    generation: AtomicU64,
+    work: Mutex<Option<Arc<Work>>>,
     hashes: AtomicU64,
     accepted: AtomicU64,
     rejected: AtomicU64,
+    submit_id: AtomicU64,
     stop: AtomicBool,
-    /// `--block-pause-ms`: no lane hashes before this instant (set after a
-    /// block).
+    /// No thread hashes before this instant (set after a share).
     resume_at: Mutex<Option<Instant>>,
 }
 
@@ -72,17 +84,17 @@ struct Args {
     url: String,
     user: String,
     pass: String,
+    agent: String,
     threads: usize,
     once: bool,
-    kernel: Option<Kernel>,
+    full_nonce: bool,
     bench: Option<f64>,
-    /// After each block, every lane pauses this long (0: never).
-    block_pause: Duration,
+    share_pause: Option<Duration>,
 }
 
 fn usage() -> ! {
     eprintln!("usage: obenblock-cpu-miner -o stratum+tcp://HOST:PORT -u <obb1 address>[.<worker>] [-p x] [-t THREADS] \
-               [--kernel sha2|lanes4|avx2|avx512] [--block-pause-ms MS]\n       obenblock-cpu-miner --bench SECS [-t THREADS] [--kernel K]");
+               [--agent NAME] [--full-nonce] [--share-pause-ms MS] [--once]\n       obenblock-cpu-miner --bench SECS [-t THREADS]");
     std::process::exit(2);
 }
 
@@ -92,11 +104,12 @@ fn parse_args() -> Args {
         url: String::new(),
         user: String::new(),
         pass: "x".into(),
+        agent: format!("obenblock-cpu-miner/{}", env!("CARGO_PKG_VERSION")),
         threads: thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
         once: false,
-        kernel: None,
+        full_nonce: false,
         bench: None,
-        block_pause: Duration::ZERO,
+        share_pause: None,
     };
     let mut i = 1;
     while i < a.len() {
@@ -106,25 +119,14 @@ fn parse_args() -> Args {
             "-u" | "--user" => { args.user = val(); i += 2; }
             "-p" | "--pass" => { args.pass = val(); i += 2; }
             "-t" | "--threads" => { args.threads = val().parse().unwrap_or_else(|_| usage()); i += 2; }
-            "--kernel" => {
-                let k = Kernel::parse(&val()).unwrap_or_else(|| usage());
-                if !k.available() {
-                    eprintln!("kernel {} is not supported by this CPU", k.name());
-                    std::process::exit(2);
-                }
-                args.kernel = Some(k);
-                i += 2;
-            }
+            "--agent" => { args.agent = val(); i += 2; }
             "--bench" => { args.bench = Some(val().parse().unwrap_or_else(|_| usage())); i += 2; }
-            // Exit instead of reconnecting when the connection ends (tests).
-            // Pace a solo miner on a chain where about every hash is a block
-            // (ObenBlock regtest, the launch rehearsal): at most one block per
-            // pause, so the network runs at a block rate like mainnet's
-            // relative to propagation, not thousands of blocks a minute.
-            "--block-pause-ms" => {
-                args.block_pause = Duration::from_millis(val().parse().unwrap_or_else(|_| usage()));
+            "--share-pause-ms" => {
+                args.share_pause = Some(Duration::from_millis(val().parse().unwrap_or_else(|_| usage())));
                 i += 2;
             }
+            "--full-nonce" => { args.full_nonce = true; i += 1; }
+            // Exit instead of reconnecting when the connection ends (tests).
             "--once" => { args.once = true; i += 1; }
             "-h" | "--help" => usage(),
             other => { eprintln!("unknown argument {other}"); usage() }
@@ -136,95 +138,84 @@ fn parse_args() -> Args {
     args
 }
 
-/// Pick the kernel: the forced one, or the fastest measured.
-fn choose_kernel(forced: Option<Kernel>, secs: f64, verbose: bool) -> Kernel {
-    if let Some(k) = forced {
-        return k;
+/// kHeavyHash rate of one thread, hashes per second.
+fn measure(secs: f64) -> f64 {
+    let state = PowState::new(&[0x5a; 32], 1_800_000_000).expect("a matrix");
+    let t0 = Instant::now();
+    let (mut n, mut acc) = (0u64, 0u8);
+    while t0.elapsed().as_secs_f64() < secs {
+        for _ in 0..256 {
+            acc ^= state.pow_hash(n)[0];
+            n += 1;
+        }
     }
-    let (best, rates) = Kernel::fastest(secs);
-    if verbose {
-        let list: Vec<String> = rates.iter().map(|(k, r)| format!("{} {:.2}", k.name(), r / 1e6)).collect();
-        eprintln!("[miner] kernels (MH/s, one thread): {}; using {}", list.join(", "), best.name());
-    }
-    best
+    std::hint::black_box(acc);
+    n as f64 / t0.elapsed().as_secs_f64()
 }
 
-/// `--bench`: every kernel on one thread, then the chosen one on all threads.
 fn bench(args: &Args, secs: f64) {
-    for k in Kernel::available_all() {
-        let mut runs: Vec<f64> = (0..3).map(|_| k.measure(secs / 3.0)).collect();
-        runs.sort_by(|a, b| a.total_cmp(b));
-        println!("kernel {:<7} 1 thread: {:.3} MH/s (median of 3)", k.name(), runs[1] / 1e6);
-    }
-    let k = choose_kernel(args.kernel, 0.3, false);
-    let t0 = Instant::now();
     let rates: Vec<f64> = (0..args.threads)
-        .map(|_| thread::spawn(move || k.measure(secs)))
+        .map(|_| thread::spawn(move || measure(secs)))
         .collect::<Vec<_>>()
         .into_iter()
         .map(|h| h.join().unwrap())
         .collect();
     let total: f64 = rates.iter().sum();
-    println!("kernel {:<7} {} threads: {:.2} MH/s total, {:.3} MH/s per thread ({:.1} s)", k.name(), args.threads,
-             total / 1e6, total / 1e6 / args.threads as f64, t0.elapsed().as_secs_f64());
+    println!("kHeavyHash {} threads: {:.1} kH/s total, {:.1} kH/s per thread ({secs:.1} s)", args.threads, total / 1e3,
+             total / 1e3 / args.threads as f64);
 }
 
-fn mine_lane(lane: u32, stride: u32, kernel: Kernel, shared: Arc<Shared>, submit: mpsc::Sender<String>, user: String,
-             block_pause: Duration) {
-    // Never reset, not even on a new job: a re-sent identical job must not
-    // repeat work. Wraps after 2^32 / threads lanes per thread.
-    let mut en2_counter: u64 = lane as u64;
-    // After a block on a job, the lane waits for the next job: more blocks
-    // on the same parents would only be siblings (and on regtest, where
-    // about every other hash is a block, a flood).
-    let mut done_gen = u64::MAX;
-    let mut candidates: Vec<u32> = Vec::with_capacity(1024);
+fn mine_lane(lane: u64, stride: u64, shared: Arc<Shared>, submit: mpsc::Sender<String>, user: String, full_nonce: bool,
+             share_pause: Option<Duration>) {
+    // The position in the lane survives a re-sent identical job: the same
+    // (pre_pow_hash, timestamp) must not be searched twice.
+    let mut at: (Option<([u8; 32], u64)>, u64) = (None, 0);
     while !shared.stop.load(Ordering::Relaxed) {
         let paused = shared.resume_at.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| Instant::now() < t);
-        if paused {
-            thread::sleep(Duration::from_millis(20));
-            continue;
-        }
         let work = shared.work.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let Some(w) = work.filter(|w| w.generation != done_gen) else {
-            thread::sleep(Duration::from_millis(20));
+        let Some(w) = work.filter(|_| !paused) else {
+            thread::sleep(Duration::from_millis(10));
             continue;
         };
-        let en2: Vec<u8> = (0..w.en2_size).map(|k| (en2_counter >> (8 * (w.en2_size - 1 - k))) as u8).collect();
-        en2_counter = en2_counter.wrapping_add(stride as u64);
-        let job = &w.job;
-        let root = job.merkle_root_for(&w.en1, &en2);
-        let p = Prepared::new(&header80(job.version, &job.parents_commitment, &root, job.time, job.bits, 0));
-        let top = target_top_word(&w.target.0);
-        let en2_hex = hex::encode(&en2);
-        let mut start: u64 = 0;
-        'lane: while start < 1u64 << 32 {
-            candidates.clear();
-            kernel.scan(&p, start as u32, CHUNK, top, &mut candidates);
-            for &nonce in &candidates {
-                let id = p.id(nonce);
-                if !meets_target(&id, &w.target) {
-                    continue;
-                }
-                let line = json!({"id": 100 + (nonce as u64 % 1_000_000), "method": "mining.submit",
-                    "params": [user, job.job_id, en2_hex, format!("{:08x}", job.time), format!("{nonce:08x}")]});
-                let _ = submit.send(line.to_string());
-                if meets_target(&id, &w.block_target) {
-                    done_gen = w.generation;
-                    if !block_pause.is_zero() {
-                        *shared.resume_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + block_pause);
-                    }
-                    shared.hashes.fetch_add(CHUNK as u64, Ordering::Relaxed);
-                    break 'lane;
-                }
+        let key = (w.job.pre_pow_hash, w.job.timestamp);
+        if at.0 != Some(key) {
+            at = (Some(key), 0);
+        }
+        let mask = if w.miner_bits >= 64 { u64::MAX } else { (1u64 << w.miner_bits) - 1 };
+        for _ in 0..CHUNK {
+            let part = at.1.wrapping_mul(stride).wrapping_add(lane) & mask;
+            at.1 = at.1.wrapping_add(1);
+            let nonce = w.prefix | part;
+            if !meets_share_target(&w.state.pow_hash(nonce), &w.target) {
+                continue;
             }
-            shared.hashes.fetch_add(CHUNK as u64, Ordering::Relaxed);
-            if shared.generation.load(Ordering::Relaxed) != w.generation || shared.stop.load(Ordering::Relaxed) {
+            let nonce_hex = if full_nonce { format!("{nonce:016x}") } else { format!("{part:0width$x}", width = w.miner_digits) };
+            let id = shared.submit_id.fetch_add(1, Ordering::Relaxed);
+            let line = json!({"id": id, "method": "mining.submit", "params": [user, w.job.job_id, nonce_hex]});
+            let _ = submit.send(line.to_string());
+            let pause = share_pause.unwrap_or(if w.difficulty < FLOOD_DIFFICULTY { Duration::from_millis(100) } else { Duration::ZERO });
+            if !pause.is_zero() {
+                *shared.resume_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + pause);
                 break;
             }
-            start += CHUNK as u64;
         }
+        shared.hashes.fetch_add(CHUNK, Ordering::Relaxed);
     }
+}
+
+/// The nonce prefix a server announced: `(prefix in the high bits, bits left
+/// to the miner, hex digits of the miner's part)`.
+fn prefix_of(extranonce_hex: &str) -> Result<(u64, u32, usize), String> {
+    let bytes = extranonce_hex.len() / 2;
+    if !extranonce_hex.len().is_multiple_of(2) || bytes > 7 || !extranonce_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("unusable extranonce {extranonce_hex:?}"));
+    }
+    if bytes == 0 {
+        return Ok((0, 64, 16));
+    }
+    let v = u64::from_str_radix(extranonce_hex, 16).map_err(|e| e.to_string())?;
+    let miner_bits = 64 - 8 * bytes as u32;
+    Ok((v << miner_bits, miner_bits, 16 - 2 * bytes))
 }
 
 /// One connection, until it ends.
@@ -239,16 +230,25 @@ fn session(args: &Args, shared: &Arc<Shared>, writer: &Arc<Mutex<Option<TcpStrea
     let mut send = |v: Value| -> Result<(), String> {
         wr.write_all(format!("{v}\n").as_bytes()).map_err(|e| e.to_string())
     };
-    send(json!({"id": 2, "method": "mining.subscribe", "params": [format!("obenblock-cpu-miner/{}", env!("CARGO_PKG_VERSION"))]}))?;
-    send(json!({"id": 3, "method": "mining.suggest_difficulty", "params": [suggested]}))?;
-    send(json!({"id": 4, "method": "mining.authorize", "params": [args.user, args.pass]}))?;
-    eprintln!("[miner] connected to {addr}");
+    send(json!({"id": 1, "method": "mining.subscribe", "params": [args.agent, "EthereumStratum/1.0.0"]}))?;
+    send(json!({"id": 2, "method": "mining.suggest_difficulty", "params": [suggested]}))?;
+    send(json!({"id": 3, "method": "mining.authorize", "params": [args.user, args.pass]}))?;
+    eprintln!("[miner] connected to {addr} as {:?}", args.agent);
 
     let mut rd = BufReader::new(stream);
-    let mut en1: Vec<u8> = Vec::new();
-    let mut en2_size = 4usize;
-    let mut share_diff = suggested;
+    let mut extranonce = String::new();
+    let mut share_diff: Option<f64> = None;
+    let mut last_job: Option<NotifiedJob> = None;
     let mut line = String::new();
+    // (Re)publish the current job under the current extranonce and difficulty.
+    let publish = |job: &NotifiedJob, extranonce: &str, diff: f64| -> Result<(), String> {
+        let (prefix, miner_bits, miner_digits) = prefix_of(extranonce)?;
+        let state = PowState::new(&job.pre_pow_hash, job.timestamp).ok_or("a zero pre_pow_hash")?;
+        *shared.work.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Work {
+            job: job.clone(), state, target: difficulty_to_target(diff), prefix, miner_bits, miner_digits, difficulty: diff,
+        }));
+        Ok(())
+    };
     loop {
         line.clear();
         match rd.read_line(&mut line) {
@@ -257,35 +257,48 @@ fn session(args: &Args, shared: &Arc<Shared>, writer: &Arc<Mutex<Option<TcpStrea
             Err(e) => return Err(e.to_string()),
         }
         let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { continue };
-        let id = v.get("id").and_then(Value::as_u64);
         match v.get("method").and_then(Value::as_str) {
             Some("mining.set_difficulty") => {
-                if let Some(d) = v["params"][0].as_f64() {
-                    share_diff = d;
+                if let Some(d) = v["params"][0].as_f64().filter(|d| d.is_finite() && *d > 0.0) {
+                    share_diff = Some(d);
+                    // Applies to the job in hand too (the reference bridge judges it so).
+                    if let Some(job) = &last_job {
+                        publish(job, &extranonce, d)?;
+                    }
+                }
+            }
+            Some("mining.set_extranonce") | Some("set_extranonce") => {
+                if let Some(e) = v["params"][0].as_str() {
+                    extranonce = e.to_string();
+                    eprintln!("[miner] nonce prefix {extranonce:?}");
+                    if let (Some(job), Some(d)) = (&last_job, share_diff) {
+                        publish(job, &extranonce, d)?;
+                    }
                 }
             }
             Some("mining.notify") => match NotifiedJob::parse(&v["params"]) {
                 Ok(job) => {
-                    let block_target = bits_to_target(job.bits);
-                    let share_target = difficulty_to_target(share_diff);
-                    let target = if block_target > share_target { block_target } else { share_target };
-                    let generation = shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
-                    eprintln!("[miner] job {} bits {:08x} difficulty {share_diff}", job.job_id, job.bits);
-                    *shared.work.lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some(Work { job: Arc::new(job), en1: en1.clone(), en2_size, target, block_target, generation });
+                    let Some(d) = share_diff else {
+                        eprintln!("[miner] job {} before any difficulty: waiting", job.job_id);
+                        last_job = Some(job);
+                        continue;
+                    };
+                    eprintln!("[miner] job {} time {} difficulty {d}", job.job_id, job.timestamp);
+                    publish(&job, &extranonce, d)?;
+                    last_job = Some(job);
                 }
                 Err(e) => eprintln!("[miner] unusable job: {e}"),
             },
             Some(_) => {}
-            None => match id {
-                Some(2) => {
-                    en1 = v["result"][1].as_str().and_then(|s| hex::decode(s).ok()).unwrap_or_default();
-                    en2_size = v["result"][2].as_u64().unwrap_or(4) as usize;
-                    if en2_size == 0 || en2_size > 8 {
-                        return Err(format!("unsupported extranonce2 size {en2_size}"));
+            None => match v.get("id").and_then(Value::as_u64) {
+                Some(1) => {
+                    // Bitmain form: [null, extranonce, miner bytes].
+                    if let (Some(Value::Null), Some(e)) = (v["result"].get(0), v["result"].get(1).and_then(Value::as_str)) {
+                        extranonce = e.to_string();
+                        eprintln!("[miner] nonce prefix {extranonce:?} (from the subscribe answer)");
                     }
                 }
-                Some(4) => {
+                Some(3) => {
                     if v["result"] != json!(true) {
                         return Err(format!("authorization refused: {}", v["error"]));
                     }
@@ -310,18 +323,15 @@ fn main() {
         bench(&args, secs);
         return;
     }
-    let kernel = choose_kernel(args.kernel, 0.2, true);
-    let per_thread = kernel.measure(0.3);
-    let rate = per_thread * args.threads as f64;
-    let suggested = (rate * SHARE_SECS / 4_294_967_296.0).max(1e-9);
-    eprintln!("[miner] {} threads ({}), about {:.1} MH/s, suggesting difficulty {suggested:.6}", args.threads,
-              kernel.name(), rate / 1e6);
+    let rate = measure(0.3) * args.threads as f64;
+    let suggested = (rate * SHARE_SECS / 4_294_967_296.0).max(1e-12);
+    eprintln!("[miner] {} threads, about {:.1} kH/s, suggesting difficulty {suggested:.3e}", args.threads, rate / 1e3);
     let shared = Arc::new(Shared {
         work: Mutex::new(None),
-        generation: AtomicU64::new(0),
         hashes: AtomicU64::new(0),
         accepted: AtomicU64::new(0),
         rejected: AtomicU64::new(0),
+        submit_id: AtomicU64::new(100),
         stop: AtomicBool::new(false),
         resume_at: Mutex::new(None),
     });
@@ -339,9 +349,8 @@ fn main() {
     }
     for lane in 0..args.threads {
         let (shared, subtx, user) = (shared.clone(), subtx.clone(), args.user.clone());
-        let stride = args.threads as u32;
-        let pause = args.block_pause;
-        thread::spawn(move || mine_lane(lane as u32, stride, kernel, shared, subtx, user, pause));
+        let (stride, full, pause) = (args.threads as u64, args.full_nonce, args.share_pause);
+        thread::spawn(move || mine_lane(lane as u64, stride, shared, subtx, user, full, pause));
     }
     {
         let shared = shared.clone();
@@ -351,7 +360,7 @@ fn main() {
                 thread::sleep(Duration::from_secs(30));
                 let h = shared.hashes.load(Ordering::Relaxed);
                 let dt = last.0.elapsed().as_secs_f64();
-                eprintln!("[miner] {:.1} MH/s, shares accepted {} rejected {}", (h - last.1) as f64 / dt / 1e6,
+                eprintln!("[miner] {:.1} kH/s, shares accepted {} rejected {}", (h - last.1) as f64 / dt / 1e3,
                           shared.accepted.load(Ordering::Relaxed), shared.rejected.load(Ordering::Relaxed));
                 last = (Instant::now(), h);
             }
@@ -360,7 +369,6 @@ fn main() {
     loop {
         let r = session(&args, &shared, &writer, suggested);
         *shared.work.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        shared.generation.fetch_add(1, Ordering::SeqCst);
         *writer.lock().unwrap_or_else(|e| e.into_inner()) = None;
         match r {
             Ok(()) => {}

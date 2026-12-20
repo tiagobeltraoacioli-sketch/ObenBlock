@@ -17,9 +17,11 @@ abandoned, and the node's Bitcoin-dialect Stratum servers were removed
   node's kHeavyHash reproduces 32 vectors generated from rusty-kaspa's own
   code (`crates/gnb-smh/tests/vectors/kheavyhash_kaspa.json`);
 - **no real ASIC has been tested** against ObenBlock;
-- **there is no stratum server**. kHeavyHash ASICs speak Kaspa's stratum
-  dialect, and a bridge for it is a draft ([OBIP-15](obip/obip-0015.md)),
-  not code. Until it exists an ASIC cannot be connected to a node (§4).
+- **the stratum bridge has never served a real device**. kHeavyHash ASICs
+  speak Kaspa's stratum dialect; `tools/obenblock-stratum` implements it
+  for ObenBlock ([OBIP-15](obip/obip-0015.md), a draft) and is tested only
+  against the reference Kaspa bridge's source and vectors and against
+  software clients (§4).
 
 Sources: docs/DESIGN-obenblock.md §4 and §5.1, docs/OBENBLOCK-MINING.md,
 `crates/gnb-smh/src/obb_pow.rs`, `crates/gnb-smh/src/kheavyhash.rs`,
@@ -29,7 +31,7 @@ Sources: docs/DESIGN-obenblock.md §4 and §5.1, docs/OBENBLOCK-MINING.md,
 
 | Hardware | Mines ObenBlock? |
 | --- | --- |
-| ASICs built for Kaspa's kHeavyHash | They compute the same function. Not tested; needs the stratum bridge of §4 |
+| ASICs built for Kaspa's kHeavyHash | They compute the same function. Not tested; they connect through the stratum bridge of §4 |
 | Bitcoin SHA-256d ASICs (and SHA-256 rentals such as MiningRigRentals) | No. They compute SHA-256d of an 80-byte header |
 | CPUs | The node's built-in miner, for regtest and development (§3) |
 
@@ -92,7 +94,7 @@ tested.
 
 ## 4. What is missing
 
-- **A Kaspa-dialect stratum bridge.** Kaspa ASIC firmware expects:
+- **A stratum bridge tested on hardware.** Kaspa ASIC firmware expects:
 
   | Message | Content |
   | --- | --- |
@@ -101,12 +103,24 @@ tested.
   | extranonce | a nonce prefix fixed by the pool; the device rolls the rest of the nonce |
   | `mining.submit(worker, job_id, nonce)` | a solution |
 
-  A bridge that serves this from header jobs is specified as a draft in
-  [OBIP-15](obip/obip-0015.md). It is not implemented. There are no
-  `--stratum*` flags, no Stratum ports and no public mining endpoint.
+  `tools/obenblock-stratum` serves this from header jobs
+  ([OBIP-15](obip/obip-0015.md), a draft; docs/STRATUM.md §4 says how to
+  run it). It answers each firmware family in the form the reference Kaspa
+  bridge uses for it (IceRiver, Bitmain, others), rounds difficulties to
+  powers of two as that bridge does for those units, and listens on port
+  5555. The node itself has no `--stratum*` flags, and there is no public
+  mining endpoint.
+
+  **It has not been tested on any ASIC.** What is verified: its job
+  encodings and difficulty conversion against the reference bridge's own
+  test vectors, and blocks mined through it by software clients and
+  accepted by a regtest node. What a device might do differently is listed
+  in OBIP-15 §8. The first is the job timestamp: ObenBlock's is in seconds,
+  Kaspa's in milliseconds, and whether any firmware cares is unknown.
 - **A hardware test.** No ASIC has been connected.
-- **Pool software.** `tools/obenblock-stratum` is the SHA-256d Stratum V1
-  proxy of the abandoned chain; it does not work with kHeavyHash.
+- **Pool software.** The bridge is solo: every block pays one configured
+  address (or the finder's own address, for a few addresses). It keeps
+  PPLNS accounts but pays nobody. There is no pool that pays out.
 - **Witness-share jobs for ASICs** (§9).
 
 ## 5. Network difficulty at launch
@@ -210,8 +224,9 @@ How to read it:
 1. Check the genesis hash from several sources (docs/LAUNCH.md §4). The
    mainnet genesis is set at launch; the id `000000002f515b31…` is the
    abandoned SHA-256d chain's.
-2. Wait for the stratum bridge (OBIP-15) and for a report of a device
-   tested against it, or test one device yourself against your own node
+2. The stratum bridge (`tools/obenblock-stratum`, OBIP-15) has not been
+   tested on hardware. Wait for a report of a device tested against it, or
+   test one device yourself against your own node, on regtest first,
    before you point more hashrate at it.
 3. A block your software submits is accepted only if `submitblock` answers
    `{"accepted": true, "hash": …}`; any other answer carries an `error`.

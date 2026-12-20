@@ -1,22 +1,22 @@
-//! Shared types of the ObenBlock stratum server: identity, configuration,
+//! Shared types of the ObenBlock stratum bridge: identity, configuration,
 //! errors, share outcomes and the process-wide counters.
 //!
 //! ```text
-//!   ASIC / obenblock-cpu-miner ── TCP :3333 ──▶ [session]  one per connection
+//!   kHeavyHash ASIC / obenblock-cpu-miner ── TCP :5555 ──▶ [session]  one per connection
 //!                                                   │  jobs (watch channel)
 //!                                                   ▼
 //!                                              [template] ── JSON-RPC ──▶ ObenBlock node
 //!                                                   getdaginfo (tip poll)
 //!                                                   getblocktemplate {header_job}
-//!                                                   submitblock [block, {version,time,nonce}]
+//!                                                   submitblock [block, {version,time,nonce,extranonce}]
 //! ```
 //!
-//! Unlike the Bloch proxy it is ported from, there is no node-side stratum:
-//! the server builds every job itself from the node's header job
-//! (docs/OBENBLOCK-MINING.md §3.2), assigns each connection a unique
-//! `extranonce1`, validates every share with the node's own SHA-256d
-//! functions (`gnb-smh`) and submits a full block when a share meets the
-//! block target.
+//! The bridge speaks the Kaspa stratum dialect (docs/obip/obip-0015.md): a
+//! job is `(pre_pow_hash, time)`, a share is a 64-bit nonce. It builds every
+//! job from the node's header job (docs/OBENBLOCK-MINING.md §3.2), gives each
+//! connection a distinct nonce prefix (the dialect's extranonce), validates
+//! every share with the node's own kHeavyHash (`gnb-smh`) and submits the
+//! job's block with the winning nonce when a share meets the block target.
 
 use std::fmt;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -41,11 +41,25 @@ pub type Line = String;
 /// and closes the session.
 pub const MAX_LINE_BYTES: usize = 8 * 1024;
 
-/// Bytes of `extranonce1` the server assigns to a connection.
-pub const EXTRANONCE1_LEN: usize = 4;
-/// Bytes of `extranonce2` a miner rolls. `EXTRANONCE1_LEN + EXTRANONCE2_LEN`
-/// is the node's header-job extranonce length (8, `extranonce_bytes`).
-pub const EXTRANONCE2_LEN: usize = 4;
+/// Bytes of the coinbase extranonce of a node header job
+/// (`kheavyhash.extranonce_bytes`). The bridge picks one random value per
+/// process; connections are separated by nonce prefix, not by coinbase.
+pub const COINBASE_EXTRANONCE_LEN: usize = 8;
+/// Largest nonce prefix (the dialect's extranonce), in bytes: the reference
+/// bridge's limit.
+pub const MAX_NONCE_PREFIX_LEN: usize = 3;
+
+/// Whose address a block's coinbase pays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PayoutMode {
+    /// Every block pays the configured address; the stratum username is a
+    /// label (and must still be an address unless `any_user`).
+    Pool,
+    /// A block pays the address its finder authorized with (what Kaspa's
+    /// bridge does). One header job per distinct address, at most
+    /// `max_payout_scripts`.
+    Miner,
+}
 
 /// Network the server mines on; selects the address prefixes it accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,7 +84,7 @@ pub struct Payout {
 /// Runtime configuration, loaded by [`crate::server::config_from_env`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StratumConfig {
-    /// Where miners connect. Default `0.0.0.0:3333`.
+    /// Where miners connect. Default `0.0.0.0:5555`.
     pub listen_addr: String,
     /// Prometheus text (and `/pplns`) endpoint. Default `127.0.0.1:9333`.
     pub metrics_addr: String,
@@ -80,11 +94,24 @@ pub struct StratumConfig {
     /// (sent as `X-API-Key`).
     pub rpc_api_key: Option<String>,
     pub network: Network,
-    /// The address every coinbase pays (solo pool).
+    /// The address coinbases pay: every one under [`PayoutMode::Pool`]; under
+    /// [`PayoutMode::Miner`] the ones of connections whose username is not
+    /// an address (only possible with `any_user`).
     pub payout: Payout,
+    pub payout_mode: PayoutMode,
+    /// Most distinct payout scripts served at once under
+    /// [`PayoutMode::Miner`] (each costs one `getblocktemplate` per job
+    /// refresh). The configured address counts as one.
+    pub max_payout_scripts: usize,
+    /// Bytes of the per-connection nonce prefix (0 to 3; 0: none, miners
+    /// share the whole nonce space).
+    pub nonce_prefix_len: usize,
+    /// Announce only powers of two as share difficulty (the reference
+    /// bridge's `pow2_clamp`, needed by IceRiver and Bitmain firmware).
+    pub pow2_clamp: bool,
     /// Accept any username in `mining.authorize`. Off: the username must be
     /// an ObenBlock address of this network, optionally followed by
-    /// `.<worker>` (the payout never depends on it: solo pool).
+    /// `.<worker>`.
     pub any_user: bool,
     /// How long a new connection may take to subscribe.
     pub handshake_timeout: Duration,
@@ -112,20 +139,26 @@ pub struct StratumConfig {
 impl Default for StratumConfig {
     fn default() -> Self {
         Self {
-            listen_addr: "0.0.0.0:3333".to_string(),
+            listen_addr: "0.0.0.0:5555".to_string(),
             metrics_addr: "127.0.0.1:9333".to_string(),
             rpc_addr: "127.0.0.1:18210".to_string(),
             rpc_api_key: None,
             network: Network::Mainnet,
             payout: Payout { address: String::new(), script_pubkey: Vec::new() },
+            payout_mode: PayoutMode::Pool,
+            max_payout_scripts: 16,
+            nonce_prefix_len: 2,
+            pow2_clamp: true,
             any_user: false,
             handshake_timeout: Duration::from_secs(15),
             idle_timeout: Duration::from_secs(600),
             poll_interval: Duration::from_millis(500),
-            refresh_interval: Duration::from_secs(30),
-            vardiff_target_secs: 10.0,
-            vardiff_initial: 65_536.0,
-            vardiff_min: 1.0,
+            refresh_interval: Duration::from_secs(10),
+            // The reference bridge's defaults: 20 shares per minute, start at
+            // 4096, never below 0.125. Difficulty 1 is 2^32 hashes.
+            vardiff_target_secs: 3.0,
+            vardiff_initial: 4096.0,
+            vardiff_min: 0.125,
             vardiff_max: 4_294_967_296.0 * 1024.0,
             vardiff_retarget_shares: 8,
             vardiff_grace_secs: 120,
@@ -178,11 +211,11 @@ pub enum ShareOutcome {
     Accepted,
     /// Met the block target too; the block went to the node.
     Block,
-    /// Unknown job, or a job of a replaced tip (error 21).
+    /// Unknown job, or a job of replaced parents (error 21).
     Stale,
     /// Submitted before (error 22).
     Duplicate,
-    /// Below the share target (error 23).
+    /// Not below the share target (error 23).
     LowDifficulty,
     /// Any other rejection.
     Rejected { code: i64, message: String },
@@ -194,14 +227,22 @@ impl ShareOutcome {
     }
 }
 
-/// Stratum error codes (Bitcoin pool convention).
+/// Stratum error codes. 20 to 23 are the reference bridge's
+/// (`gostratum/stratum_context.go`); 24 is the usual pool convention.
 pub mod error_codes {
     pub const OTHER: i64 = 20;
     pub const JOB_NOT_FOUND_OR_STALE: i64 = 21;
     pub const DUPLICATE_SHARE: i64 = 22;
     pub const LOW_DIFFICULTY: i64 = 23;
     pub const UNAUTHORIZED: i64 = 24;
-    pub const NOT_SUBSCRIBED: i64 = 25;
+}
+
+/// The reference bridge's error texts, sent verbatim.
+pub mod error_texts {
+    pub const OTHER: &str = "Unknown problem";
+    pub const JOB_NOT_FOUND: &str = "Job not found";
+    pub const DUPLICATE_SHARE: &str = "Duplicate share submitted";
+    pub const LOW_DIFFICULTY: &str = "Invalid difficulty";
 }
 
 /// Stratum method names.
@@ -209,12 +250,11 @@ pub mod methods {
     pub const SUBSCRIBE: &str = "mining.subscribe";
     pub const AUTHORIZE: &str = "mining.authorize";
     pub const SUBMIT: &str = "mining.submit";
-    pub const CONFIGURE: &str = "mining.configure";
     pub const EXTRANONCE_SUBSCRIBE: &str = "mining.extranonce.subscribe";
     pub const SUGGEST_DIFFICULTY: &str = "mining.suggest_difficulty";
-    pub const SUGGEST_TARGET: &str = "mining.suggest_target";
     pub const NOTIFY: &str = "mining.notify";
     pub const SET_DIFFICULTY: &str = "mining.set_difficulty";
+    pub const SET_EXTRANONCE: &str = "mining.set_extranonce";
 }
 
 /// Process-wide counters, shared as `Arc<Metrics>` and rendered by

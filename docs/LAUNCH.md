@@ -37,10 +37,12 @@ What does **not** launch:
 
 - a Bloch sidechain or bridge;
 - automatic use of Bloch anchors. Anchors are advisory only (§6);
-- a stratum server or a pool. The node's Bitcoin-dialect Stratum servers
-  were removed; a Kaspa-dialect bridge for kHeavyHash ASICs is a draft
-  (OBIP-15) and not implemented. Mining goes through `getblocktemplate`
-  header jobs and `submitblock` (docs/MINING-ASIC.md, docs/STRATUM.md).
+- a stratum endpoint tested on ASIC hardware, or a pool. The node's
+  Bitcoin-dialect Stratum servers were removed; a Kaspa-dialect bridge for
+  kHeavyHash ASICs exists (`tools/obenblock-stratum`, OBIP-15, a draft) but
+  no device has been connected to it. Mining goes through
+  `getblocktemplate` header jobs and `submitblock`, directly or through
+  that bridge (docs/MINING-ASIC.md, docs/STRATUM.md).
 
 ## 2. Network identity
 

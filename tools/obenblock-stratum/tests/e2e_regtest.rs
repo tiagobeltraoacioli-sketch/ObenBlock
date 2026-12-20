@@ -1,23 +1,25 @@
 //! End to end on ObenBlock regtest: a real node (`gnb --chain obenblock
-//! --regtest`, fresh data directory), this stratum server, and two kinds of
-//! miners connected to it: `obenblock-cpu-miner`, then a stock-firmware-style
-//! device written here from the Stratum V1 protocol alone (Bitcoin's
-//! coinbase / Merkle / header math with the `sha2` crate, no code of this
-//! crate; version rolling and a rolled `ntime`). Both find blocks through
-//! stratum, the server submits them with their extranonce, and the node
-//! accepts them: its tip height grows, every submitted block is accepted,
-//! and the coinbase outputs pay the configured address.
+//! --regtest`, fresh data directory), this bridge, and two kinds of miners
+//! connected to it: `obenblock-cpu-miner` (the default job form: four
+//! words and a timestamp), then a device written here from the wire
+//! protocol alone (an `IceRiverMiner` agent: the single-string job, the
+//! extranonce from `mining.set_extranonce`, the target from
+//! `mining.set_difficulty`; kHeavyHash from the consensus crate, no code of
+//! this crate). Both find blocks through stratum, the bridge submits them
+//! with their solution object, and the node accepts them: its block count
+//! grows by every one of them and the coinbase outputs pay the configured
+//! address.
 //!
 //! Needs the node binary, built from the repository root (not part of this
 //! workspace):
 //!
 //! ```text
-//! cargo build --release -p gnb --bin gnb
-//! cargo test --release --manifest-path tools/obenblock-stratum/Cargo.toml -- --ignored
+//! cargo build -p gnb --bin gnb
+//! cargo test --manifest-path tools/obenblock-stratum/Cargo.toml -- --ignored
 //! ```
 //!
-//! `OBB_NODE_BIN` overrides the binary path (default
-//! `<repo>/target/release/gnb`).
+//! `OBB_NODE_BIN` names the binary; without it the test takes
+//! `<repo>/target/release/gnb`, else `<repo>/target/debug/gnb`.
 
 use std::net::TcpListener as StdListener;
 use std::path::{Path, PathBuf};
@@ -29,7 +31,6 @@ use obenblock_stratum::rpc::RpcClient;
 use obenblock_stratum::server::StratumServer;
 use obenblock_stratum::types::{Network, Payout, StratumConfig};
 use serde_json::{json, Value};
-use sha2::Sha256;
 use sha3::{Digest, Sha3_256};
 
 const API_KEY: &str = "3f9c2a7e5b1d48c6a0e7f2b9d4c18e56";
@@ -72,12 +73,15 @@ async fn tip_height(rpc: &RpcClient) -> Option<u64> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs the node binary: cargo build --release -p gnb --bin gnb (see the module docs)"]
+#[ignore = "needs the node binary: cargo build -p gnb --bin gnb (see the module docs)"]
 async fn cpu_miner_mines_regtest_blocks_through_stratum() {
     let _ = env_logger::builder().is_test(true).filter_level(log::LevelFilter::Info).try_init();
     let root = repo_root();
-    let node_bin = std::env::var("OBB_NODE_BIN").map(PathBuf::from).unwrap_or_else(|_| root.join("target/release/gnb"));
-    assert!(node_bin.exists(), "node binary {} missing: cargo build --release -p gnb --bin gnb", node_bin.display());
+    let node_bin = std::env::var("OBB_NODE_BIN").map(PathBuf::from).unwrap_or_else(|_| {
+        let release = root.join("target/release/gnb");
+        if release.exists() { release } else { root.join("target/debug/gnb") }
+    });
+    assert!(node_bin.exists(), "node binary {} missing: cargo build -p gnb --bin gnb", node_bin.display());
 
     let tmp = tempfile::tempdir().unwrap();
     let snapshot = tmp.path().join("bloch-g3-carryover.tsv");
@@ -128,8 +132,11 @@ async fn cpu_miner_mines_regtest_blocks_through_stratum() {
         payout: Payout { address: address.clone(), script_pubkey: hash.to_vec() },
         poll_interval: Duration::from_millis(200),
         refresh_interval: Duration::from_secs(10),
-        vardiff_initial: 1e-6,
-        vardiff_min: 1e-12,
+        // The regtest pow limit is difficulty 2^-31: the floor goes there, so
+        // the network difficulty caps the share difficulty and about every
+        // share is a block.
+        vardiff_initial: 2f64.powi(-31),
+        vardiff_min: 2f64.powi(-31),
         ..StratumConfig::default()
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -140,7 +147,7 @@ async fn cpu_miner_mines_regtest_blocks_through_stratum() {
     let server_task = tokio::spawn(server.run_on(listener, async { let _ = stop_rx.await; }));
 
     let miner = Command::new(env!("CARGO_BIN_EXE_obenblock-cpu-miner"))
-        .args(["-o", &format!("stratum+tcp://{stratum_addr}"), "-u", &format!("{address}.e2e"), "-t", "4", "--once"])
+        .args(["-o", &format!("stratum+tcp://{stratum_addr}"), "-u", &format!("{address}.e2e"), "-t", "2", "--once", "--share-pause-ms", "300"])
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
@@ -166,16 +173,16 @@ async fn cpu_miner_mines_regtest_blocks_through_stratum() {
     assert!(s.shares_accepted >= want);
     drop(_miner);
 
-    // A stock Stratum V1 device: three more blocks, each accepted.
+    // A device of the single-string job form: three more blocks, accepted.
     let before = metrics.blocks_accepted.load(Ordering::Relaxed);
-    let user = format!("{address}.stock");
+    let user = format!("{address}.device");
     let addr = stratum_addr.to_string();
-    let stock = tokio::task::spawn_blocking(move || stock_device(&addr, &user, 3, Duration::from_secs(120)));
-    let submitted = stock.await.unwrap().unwrap_or_else(|e| panic!("stock device: {e}\n{}", node_log(tmp.path())));
+    let device = tokio::task::spawn_blocking(move || wire_device(&addr, &user, 3, Duration::from_secs(120)));
+    let submitted = device.await.unwrap().unwrap_or_else(|e| panic!("device: {e}\n{}", node_log(tmp.path())));
     assert_eq!(submitted, 3);
     let t4 = Instant::now();
     while metrics.blocks_accepted.load(Ordering::Relaxed) < before + 3 {
-        assert!(t4.elapsed() < Duration::from_secs(30), "stock device blocks not accepted (rejected {}):\n{}",
+        assert!(t4.elapsed() < Duration::from_secs(30), "device blocks not accepted (rejected {}):\n{}",
                 metrics.blocks_rejected.load(Ordering::Relaxed), node_log(tmp.path()));
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -183,9 +190,9 @@ async fn cpu_miner_mines_regtest_blocks_through_stratum() {
     let want = want + 3;
 
     // The node holds every one of them. (Blocks found on the same parents
-    // by different CPU-miner threads are DAG siblings at one height, so the
-    // block count, not the tip height, grows by `want`; the stock device's
-    // blocks each build on the previous one.)
+    // by the CPU miner are DAG siblings at one height, so the block count,
+    // not the tip height, grows by `want`; the device's blocks each build
+    // on the previous one.)
     let t2 = Instant::now();
     loop {
         let n = block_count(&rpc).await.unwrap_or(0);
@@ -214,39 +221,27 @@ async fn cpu_miner_mines_regtest_blocks_through_stratum() {
     let _ = server_task.await;
 }
 
-fn sha256d(b: &[u8]) -> [u8; 32] {
-    Sha256::digest(Sha256::digest(b)).into()
-}
-
-/// A compact `nbits` as a 32-byte big-endian target (exponent >= 3).
-fn compact_target(bits: u32) -> [u8; 32] {
-    let (e, m) = ((bits >> 24) as usize, bits & 0x007f_ffff);
-    let mut t = [0u8; 32];
-    t[32 - e..32 - e + 3].copy_from_slice(&m.to_be_bytes()[1..]);
-    t
-}
-
-/// A stock Stratum V1 device, as Bitcoin ASIC firmware behaves: it
-/// negotiates BIP 310 version rolling, takes `extranonce1` /
-/// `extranonce2_size` from `mining.subscribe`, and for every
-/// `mining.notify` builds `coinb1 ‖ extranonce1 ‖ extranonce2 ‖ coinb2`,
-/// folds its SHA-256d txid up `merkle_branch`, swaps the `prevhash` words
-/// back, rolls version bits and `ntime` (+1) and scans nonces. It submits
-/// the first header that meets `nbits` (a block) per job, until `blocks`
-/// such submissions were accepted. Returns how many were.
-fn stock_device(addr: &str, user: &str, blocks: usize, limit: Duration) -> Result<usize, String> {
+/// A device that knows the wire protocol only, as an IceRiver unit speaks
+/// it: `mining.subscribe` with its agent string, `mining.authorize`, the
+/// nonce prefix from `mining.set_extranonce`, the share target from
+/// `mining.set_difficulty` (difficulty 1 = 2^224), and for every
+/// `mining.notify` 80 hex digits: the 32 bytes of the pre-pow hash, then
+/// the timestamp as a little-endian u64. It scans the nonces under its
+/// prefix, submits the first one whose kHeavyHash is under the share target
+/// (its own part only, without the prefix), and waits for the next job.
+/// Returns how many submissions were accepted.
+fn wire_device(addr: &str, user: &str, blocks: usize, limit: Duration) -> Result<usize, String> {
     use std::io::{BufRead, BufReader, Write};
     let deadline = Instant::now() + limit;
     let stream = std::net::TcpStream::connect(addr).map_err(|e| e.to_string())?;
     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let mut wr = stream.try_clone().unwrap();
     let mut send = |v: Value| wr.write_all(format!("{v}\n").as_bytes()).map_err(|e| e.to_string());
-    send(json!({"id": 1, "method": "mining.configure", "params": [["version-rolling"], {"version-rolling.mask": "ffffffff"}]}))?;
-    send(json!({"id": 2, "method": "mining.subscribe", "params": ["cgminer/4.12.1"]}))?;
-    send(json!({"id": 3, "method": "mining.authorize", "params": [user, "x"]}))?;
+    send(json!({"id": 1, "method": "mining.subscribe", "params": ["IceRiverMiner-v1.1", "EthereumStratum/1.0.0"]}))?;
+    send(json!({"id": 2, "method": "mining.authorize", "params": [user, "x"]}))?;
     let mut rd = BufReader::new(stream);
-    let (mut mask, mut en1, mut en2_size) = (0u32, Vec::new(), 0usize);
-    let (mut counter, mut pending, mut accepted) = (0u32, 0usize, 0usize);
+    let (mut extranonce, mut difficulty) = (String::new(), None::<f64>);
+    let (mut counter, mut pending, mut accepted) = (0u64, 0usize, 0usize);
     let (mut latest, mut mined): (Option<Value>, Value) = (None, Value::Null);
     let mut line = String::new();
     while accepted < blocks {
@@ -262,14 +257,8 @@ fn stock_device(addr: &str, user: &str, blocks: usize, limit: Duration) -> Resul
         }
         let v: Value = serde_json::from_str(line.trim()).map_err(|e| e.to_string())?;
         match (v["id"].as_u64(), v["method"].as_str()) {
-            (Some(1), None) => {
-                mask = u32::from_str_radix(v["result"]["version-rolling.mask"].as_str().unwrap_or("0"), 16).unwrap();
-            }
-            (Some(2), None) => {
-                en1 = hex::decode(v["result"][1].as_str().ok_or("subscribe result")?).unwrap();
-                en2_size = v["result"][2].as_u64().ok_or("extranonce2_size")? as usize;
-            }
-            (Some(3), None) if v["result"] != json!(true) => return Err(format!("authorize: {v}")),
+            (Some(1), None) if v["result"] != json!([true, "EthereumStratum/1.0.0"]) => return Err(format!("subscribe: {v}")),
+            (Some(2), None) if v["result"] != json!(true) => return Err(format!("authorize: {v}")),
             (Some(id), None) if id >= 100 => {
                 if v["result"] == json!(true) {
                     accepted += 1;
@@ -278,49 +267,34 @@ fn stock_device(addr: &str, user: &str, blocks: usize, limit: Duration) -> Resul
                 }
                 pending -= 1;
             }
+            (_, Some("mining.set_extranonce")) => extranonce = v["params"][0].as_str().ok_or("extranonce")?.to_string(),
+            (_, Some("mining.set_difficulty")) => difficulty = Some(v["params"][0].as_f64().ok_or("difficulty")?),
             (_, Some("mining.notify")) => latest = Some(v["params"].clone()),
             _ => {}
         }
         // One block share in flight; then the newest job not mined yet.
-        if pending == 0 && accepted < blocks && !en1.is_empty() {
-            if let Some(p) = latest.as_ref().filter(|p| p[0] != mined) {
-                mined = p[0].clone();
-                let hx = |i: usize| hex::decode(p[i].as_str().unwrap()).unwrap();
-                let be = |i: usize| u32::from_str_radix(p[i].as_str().unwrap(), 16).unwrap();
-                counter += 1;
-                let en2: Vec<u8> = counter.to_be_bytes()[4 - en2_size.min(4)..].to_vec();
-                let mut cb = hx(2);
-                cb.extend_from_slice(&en1);
-                cb.extend_from_slice(&en2);
-                cb.extend(hx(3));
-                let mut root = sha256d(&cb);
-                for b in p[4].as_array().unwrap() {
-                    let mut pair = root.to_vec();
-                    pair.extend(hex::decode(b.as_str().unwrap()).unwrap());
-                    root = sha256d(&pair);
+        if pending == 0 && accepted < blocks {
+            if let (Some(p), Some(diff)) = (latest.as_ref().filter(|p| p[1] != mined), difficulty) {
+                mined = p[1].clone();
+                let raw = hex::decode(p[1].as_str().ok_or("a single-string job")?).map_err(|e| e.to_string())?;
+                if raw.len() != 40 {
+                    return Err(format!("job of {} bytes", raw.len()));
                 }
-                let prev = hx(1);
-                let rolled = (counter << 13) & mask;
-                let (version, nbits, ntime) = (be(5) & !mask | rolled, be(6), be(7) + 1);
-                let target = compact_target(nbits);
-                let mut header = Vec::with_capacity(80);
-                header.extend_from_slice(&version.to_le_bytes());
-                for w in prev.chunks(4) {
-                    header.extend(w.iter().rev());
-                }
-                header.extend_from_slice(&root);
-                header.extend_from_slice(&ntime.to_le_bytes());
-                header.extend_from_slice(&nbits.to_le_bytes());
-                header.extend_from_slice(&[0; 4]);
-                let nonce = (0u32..).find(|n| {
-                    header[76..80].copy_from_slice(&n.to_le_bytes());
-                    let mut id = sha256d(&header);
-                    id.reverse();
-                    id <= target
+                let pre: [u8; 32] = raw[..32].try_into().unwrap();
+                let time = u64::from_le_bytes(raw[32..].try_into().unwrap());
+                let state = gnb_smh::kheavyhash::State::new(&pre, time).ok_or("kHeavyHash state")?;
+                let free_bits = 64 - 4 * extranonce.len() as u32;
+                let prefix = if extranonce.is_empty() { 0 } else { u64::from_str_radix(&extranonce, 16).unwrap() << free_bits };
+                // The pow hash is a little-endian number; as a float it is
+                // compared with 2^224 / difficulty.
+                let limit = 2f64.powi(224) / diff;
+                let part = (0u64..).find(|n| {
+                    let h = state.pow_hash(prefix | n);
+                    h.iter().rev().fold(0f64, |acc, b| acc * 256.0 + f64::from(*b)) < limit
                 }).unwrap();
+                counter += 1;
                 pending += 1;
-                send(json!({"id": 100 + counter, "method": "mining.submit", "params": [user, p[0], hex::encode(&en2),
-                    format!("{ntime:08x}"), format!("{nonce:08x}"), format!("{rolled:08x}")]}))?;
+                send(json!({"id": 100 + counter, "method": "mining.submit", "params": [user, p[0], format!("{part:x}")]}))?;
             }
         }
     }

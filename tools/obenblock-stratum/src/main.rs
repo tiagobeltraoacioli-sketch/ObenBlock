@@ -9,7 +9,8 @@ use obenblock_stratum::server::{self, StratumServer};
 async fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     if std::env::args().any(|a| a == "--help" || a == "-h") {
-        println!("obenblock-stratum {}: Stratum V1 job server for ObenBlock (solo pool).", env!("CARGO_PKG_VERSION"));
+        println!("obenblock-stratum {}: kHeavyHash stratum bridge for ObenBlock (Kaspa stratum dialect, solo pool).",
+                 env!("CARGO_PKG_VERSION"));
         println!("Configured with OBB_STRATUM_* environment variables; see tools/obenblock-stratum/README.md.");
         return ExitCode::SUCCESS;
     }

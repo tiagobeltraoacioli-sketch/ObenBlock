@@ -31,8 +31,10 @@
 #  9. site values: lib/site_launch.py on a copy of site/ (and the fill when
 #     node is installed);
 # 10. stop: every process is terminated and the script checks none is left.
-# No Stratum endpoint is part of the rehearsal: the node has none (kHeavyHash)
-# and tools/obenblock-stratum is a SHA-256d tool that is not built.
+# No Stratum endpoint is part of the rehearsal: the node has none
+# (kHeavyHash), and the optional ASIC bridge (tools/obenblock-stratum,
+# release-build.sh --with-bridge) is not built here; its own regtest test is
+# tools/obenblock-stratum/tests/e2e_regtest.rs.
 set -euo pipefail
 SRC=$(pwd)
 KIT=$SRC/deploy/obenblock-launch

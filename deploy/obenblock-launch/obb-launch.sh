@@ -46,10 +46,12 @@
 #
 # Configuration: kit.conf next to this script (kit.conf.example). The steps
 # and what to check after each are in LAUNCH-RUNBOOK.md. Nothing here touches
-# GnB's gnb-node or any bloch-* unit. No Stratum endpoint is started, checked
-# or published: the proof of work is kHeavyHash and the Kaspa-dialect bridge
-# (docs/obip/obip-0015.md) is not shipped; mining is the node's --mine and
-# getblocktemplate / submitblock on the RPC.
+# GnB's gnb-node or any bloch-* unit. Mining is the node's --mine and
+# getblocktemplate / submitblock on the RPC. No Stratum endpoint is built,
+# started, checked or published unless kit.conf says ASIC_BRIDGE="on": then
+# the kHeavyHash stratum bridge for ASICs (tools/obenblock-stratum, the draft
+# docs/obip/obip-0015.md; not tested on ASIC hardware) is built with the
+# release, installed, started and verified on every host.
 set -euo pipefail
 KIT_DIR=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=lib/common.sh
@@ -212,7 +214,7 @@ step_build() {
   kit_sync_src
   push_kit "$BUILD_HOST"
   local log="$STATE_DIR/logs/build-$label.log"
-  kit_run "$BUILD_HOST" "$(kit_cargo_env); bash ~/$BUILD_DIR/kit/host/release-build.sh ~/$BUILD_DIR/src ~/$BUILD_DIR/dist $label $allow" 2>&1 | tee "$log"
+  kit_run "$BUILD_HOST" "$(kit_cargo_env); bash ~/$BUILD_DIR/kit/host/release-build.sh ~/$BUILD_DIR/src ~/$BUILD_DIR/dist $label $allow $([ "$ASIC_BRIDGE" = on ] && echo --with-bridge)" 2>&1 | tee "$log"
   local tarball
   tarball=$(sed -n 's/^RELEASE_TARBALL=//p' "$log" | tail -1)
   [ -n "$tarball" ] || kit_die "the build printed no tarball (see $log)"
@@ -243,7 +245,7 @@ step_deploy() {
     kit_run "$h" "rm -rf /tmp/obenblock-kit && mkdir -m 700 /tmp/obenblock-kit"
     kit_put "$h" "$tarball" "/tmp/obenblock-kit/"
     kit_put "$h" "$key" "/tmp/obenblock-kit/explorer-api.key"
-    kit_run "$h" "cd /tmp/obenblock-kit && tar -xzf $name.tar.gz && sudo bash $name/host/install.sh --release /tmp/obenblock-kit/$name --owner $OWNER_ADDRESS --peers '$(kit_peers_for "$h")' --node-mine $NODE_MINE --miner-threads $MINER_THREADS --witness $WITNESS --share-threads $WITNESS_SHARE_THREADS --explorer $EXPLORER_TLS --explorer-port $EXPLORER_PORT --explorer-key /tmp/obenblock-kit/explorer-api.key --explorer-auth ${EXPLORER_AUTH:-hmac+static} --dns-seed $DNS_SEED; rc=\$?; rm -f /tmp/obenblock-kit/explorer-api.key; exit \$rc" | tr -d '\r'
+    kit_run "$h" "cd /tmp/obenblock-kit && tar -xzf $name.tar.gz && sudo bash $name/host/install.sh --release /tmp/obenblock-kit/$name --owner $OWNER_ADDRESS --peers '$(kit_peers_for "$h")' --node-mine $NODE_MINE --miner-threads $MINER_THREADS --witness $WITNESS --share-threads $WITNESS_SHARE_THREADS --explorer $EXPLORER_TLS --explorer-port $EXPLORER_PORT --explorer-key /tmp/obenblock-kit/explorer-api.key --explorer-auth ${EXPLORER_AUTH:-hmac+static} --dns-seed $DNS_SEED --asic-bridge $ASIC_BRIDGE --asic-bridge-port $ASIC_BRIDGE_PORT --asic-bridge-allow '$ASIC_BRIDGE_ALLOW'; rc=\$?; rm -f /tmp/obenblock-kit/explorer-api.key; exit \$rc" | tr -d '\r'
     # An upgrade or a new env file takes effect only on a restart: the units
     # that run are restarted on the new release, node first (one host at a
     # time, so the other two keep the network up). Before the launch nothing
@@ -254,6 +256,8 @@ if systemctl is-active --quiet obenblock-node; then
   for i in $(seq 1 60); do curl -s -m 2 -H content-type:application/json -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getblockcount\",\"params\":[]}" http://127.0.0.1:18210/ >/dev/null && break; sleep 2; done
   u=obenblock-explorer-api
   if systemctl is-active --quiet $u || systemctl is-failed --quiet $u; then sudo systemctl restart $u; fi
+  u=obenblock-kheavy-bridge
+  if systemctl is-enabled --quiet $u 2>/dev/null; then sudo systemctl restart $u; echo "ASIC bridge $(systemctl is-active $u)"; fi
   echo "restarted on $(readlink /opt/obenblock/current): node $(systemctl is-active obenblock-node), explorer API $(systemctl is-active obenblock-explorer-api)"
 else
   echo "obenblock-node not running: nothing restarted (start step)"
@@ -302,6 +306,7 @@ for i in $(seq 1 60); do curl -s -m 2 -H content-type:application/json -d "{\"js
 echo "obenblock-node $(systemctl is-active obenblock-node)"
 sudo grep -q "^OBB_NODE_MINE=on$" /etc/obenblock/obenblock.env && echo "miner: the node mines (--mine, $(sudo sed -n "s/^OBB_MINE_THREADS=//p" /etc/obenblock/obenblock.env) threads)" || echo "miner: OFF on this host (OBB_NODE_MINE)"
 if systemctl is-enabled --quiet obenblock-explorer-api 2>/dev/null; then sudo systemctl start obenblock-explorer-api; echo "explorer-api $(systemctl is-active obenblock-explorer-api)"; fi
+if systemctl is-enabled --quiet obenblock-kheavy-bridge 2>/dev/null; then sudo systemctl start obenblock-kheavy-bridge; echo "ASIC bridge (obenblock-kheavy-bridge) $(systemctl is-active obenblock-kheavy-bridge)"; fi
 echo "obenblock processes: $(pgrep -c -x obenblock)"' | tr -d '\r' | tee "$out"
     if [ $first -eq 1 ]; then first=0; sleep 5; fi
   done
@@ -320,7 +325,7 @@ step_verify() {
     files+=("$h=$out")
   done
   python3 -I "$KIT_DIR/lib/verify_summary.py" --network mainnet ${genesis_raw:+--genesis "$genesis_raw"} \
-    --miner-threads "$MINER_THREADS" --node-mine "$NODE_MINE" --witness "$WITNESS" "${files[@]}" \
+    --miner-threads "$MINER_THREADS" --node-mine "$NODE_MINE" --witness "$WITNESS" --asic-bridge "$ASIC_BRIDGE" "${files[@]}" \
     > "$STATE_DIR/logs/verify-last.txt" || rc=$?
   cat "$STATE_DIR/logs/verify-last.txt"
   return $rc

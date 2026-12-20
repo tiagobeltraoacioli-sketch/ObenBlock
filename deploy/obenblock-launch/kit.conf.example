@@ -43,17 +43,34 @@ BUILD_JOBS="28"
 SRC_DIR=""
 
 # Mining. The proof of work is kHeavyHash (Kaspa's function). The node has
-# no Stratum server and the kit installs none: Bitcoin-dialect Stratum cannot
-# carry kHeavyHash work, and the Kaspa-dialect bridge is a draft
-# (docs/obip/obip-0015.md), not shipped. What mines at launch:
+# no Stratum server: Bitcoin-dialect Stratum cannot carry kHeavyHash work.
+# What mines at launch:
 #   - each host's node with its own CPU miner (--mine), below;
 #   - anyone with getblocktemplate header jobs + submitblock on a node's RPC
-#     (docs/OBENBLOCK-MINING.md): solo miners, and pools once a bridge exists.
+#     (docs/OBENBLOCK-MINING.md): solo miners and pools;
+#   - kHeavyHash ASICs through the stratum bridge, if ASIC_BRIDGE is on
+#     (further below).
 # NODE_MINE "on": every host's node mines to OWNER_ADDRESS. MINER_THREADS
 # "auto" = logical CPUs minus 2 (the node, its witness share thread and the
 # explorer API keep the rest).
 NODE_MINE="on"
 MINER_THREADS="auto"
+
+# kHeavyHash stratum bridge for ASICs (tools/obenblock-stratum; the draft
+# docs/obip/obip-0015.md). NOT TESTED ON ASIC HARDWARE: its dialect follows
+# the source of the reference Kaspa bridge and is exercised by software
+# clients only. "off" (default): not built, not installed, nothing listens.
+# "on": the build step also builds it, deploy installs obenblock-kheavy-bridge
+# on every host (next to the node, every block paid to OWNER_ADDRESS), start
+# starts it and verify checks it.
+#   ASIC_BRIDGE_PORT   the stratum port (miners: stratum+tcp://<host>:5555).
+#   ASIC_BRIDGE_ALLOW  who may reach it: the miners' addresses or CIDRs,
+#                      space-separated (ufw rules). Required when on, because
+#                      the port is plaintext and unauthenticated. The word
+#                      "any" opens it to the world.
+ASIC_BRIDGE="off"
+ASIC_BRIDGE_PORT="5555"
+ASIC_BRIDGE_ALLOW=""
 
 # PoWit witness duty on every host (PoCI finality: the configuration that
 # enters into force at launch_height 3,600 is the share work of witness keys

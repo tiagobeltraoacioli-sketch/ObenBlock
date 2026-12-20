@@ -1,6 +1,19 @@
 //! vardiff: the per-connection variable-difficulty engine (ported from the
 //! Bloch pool proxy).
 //!
+//! Difficulty is on the Kaspa stratum scale (difficulty 1 = 2^32 hashes,
+//! [`crate::validator::difficulty_to_target`]). Two rules come from the
+//! dialect and the chain:
+//!
+//! * **Power-of-two clamp** (`pow2_clamp`, on by default): every value is
+//!   rounded down to a power of two, as the reference bridge does for
+//!   IceRiver and Bitmain firmware.
+//! * **Network cap** ([`Vardiff::set_cap`]): a Kaspa-dialect miner is never
+//!   told the block target, only the share difficulty, and submits nothing
+//!   below it. The share difficulty therefore never exceeds the job's
+//!   network difficulty (unless that is under the configured floor), or
+//!   nonces that are blocks would not be submitted.
+//!
 //! It tracks accepted shares (timestamp + the difficulty each was accepted
 //! at) in a sliding window and, every `retarget_shares` accepted shares,
 //! retargets toward `target_secs` per share using a WORK-RATE estimate:
@@ -71,6 +84,10 @@ pub struct Vardiff {
     low_window: VecDeque<f64>,
     /// Last accepted share or retarget: the idle escape measures from here.
     last_activity: Instant,
+    /// Round every value down to a power of two.
+    pow2: bool,
+    /// The network difficulty of the current job (module docs).
+    cap: Option<f64>,
 }
 
 /// Idle escape: lower after this many expected retarget windows without an
@@ -83,7 +100,7 @@ impl Vardiff {
     pub fn from_cfg(cfg: &StratumConfig) -> Self {
         let min = cfg.vardiff_min.max(f64::MIN_POSITIVE);
         let max = cfg.vardiff_max.max(min);
-        let current = cfg.vardiff_initial.clamp(min, max);
+        let current = shape(cfg.vardiff_initial, min, max, cfg.pow2_clamp);
         let target_secs = if cfg.vardiff_target_secs > 0.0 {
             cfg.vardiff_target_secs
         } else {
@@ -105,7 +122,40 @@ impl Vardiff {
             grace_secs,
             low_window: VecDeque::with_capacity(retarget_shares + 1),
             last_activity: Instant::now(),
+            pow2: cfg.pow2_clamp,
+            cap: None,
         }
+    }
+
+    /// The band ceiling: the configured maximum, lowered to the network cap
+    /// (never under the floor).
+    fn ceiling(&self) -> f64 {
+        self.cap.map_or(self.max, |c| c.min(self.max)).max(self.min)
+    }
+
+    fn shaped(&self, d: f64) -> f64 {
+        shape(d, self.min, self.ceiling(), self.pow2)
+    }
+
+    /// Tell the engine the network difficulty of the job about to be sent.
+    /// `true` when the current difficulty had to come down to it (the caller
+    /// announces it with that job).
+    pub fn set_cap(&mut self, network_difficulty: f64) -> bool {
+        if !(network_difficulty.is_finite() && network_difficulty > 0.0) {
+            return false;
+        }
+        self.cap = Some(network_difficulty);
+        let next = self.shaped(self.current);
+        if next >= self.current {
+            return false;
+        }
+        self.current = next;
+        self.grace_diff = None;
+        self.grace_until = None;
+        self.window.clear();
+        self.since_retarget = 0;
+        self.announced = false;
+        true
     }
 
     /// Start from a miner's own hint (`mining.suggest_difficulty`, or
@@ -114,7 +164,7 @@ impl Vardiff {
         if !(d.is_finite() && d > 0.0) {
             return false;
         }
-        let next = d.clamp(self.min, self.max);
+        let next = self.shaped(d);
         if next == self.current {
             return false;
         }
@@ -136,7 +186,7 @@ impl Vardiff {
             return None;
         }
         self.last_activity = now;
-        let next = (self.current * 0.25).max(self.min);
+        let next = self.shaped(self.current * 0.25);
         if next >= self.current {
             return None;
         }
@@ -209,9 +259,7 @@ impl Vardiff {
         let est_rate = work / span;
         let ideal = est_rate * self.target_secs;
         // Per-step clamp: never move faster than ±4× in one retarget.
-        let next = ideal
-            .clamp(self.current * 0.25, self.current * 4.0)
-            .clamp(self.min, self.max);
+        let next = self.shaped(ideal.clamp(self.current * 0.25, self.current * 4.0));
         // Hysteresis: ignore sub-10% moves to avoid set_difficulty churn.
         if (next - self.current).abs() / self.current < 0.10 {
             return None;
@@ -225,7 +273,7 @@ impl Vardiff {
             let base = self.grace(now).unwrap_or(self.current).min(self.current);
             self.grace_diff = Some(base);
             self.grace_until = Some(now + self.grace_secs);
-        } else if self.grace_diff.map_or(false, |g| next <= g) {
+        } else if self.grace_diff.is_some_and(|g| next <= g) {
             // Lowered to (or below) the grace value — grace is moot.
             self.grace_diff = None;
             self.grace_until = None;
@@ -255,6 +303,8 @@ impl Vardiff {
     /// shares (one lucky low hash cannot crater difficulty) and only ever
     /// LOWERS, so it can never manufacture the raise-race it exists to escape.
     pub fn note_low_share(&mut self, achieved_diff: f64) -> Option<f64> {
+        // Also true for a NaN.
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
         if !(achieved_diff > 0.0) {
             return None;
         }
@@ -274,29 +324,20 @@ impl Vardiff {
             .fold(0.0_f64, f64::max);
         let aim = (best * 0.5).clamp(self.min, self.max);
         // Downward-only, and never more than 4× per step.
-        let next = aim.max(self.current * 0.25).min(self.current);
+        let next = self.shaped(aim.max(self.current * 0.25)).min(self.current);
         // Hysteresis: only act on a material (>10%) drop.
         if next >= self.current * 0.90 {
             return None;
         }
         self.low_window.clear();
         // A pending raise-grace is moot once we are lowering below it.
-        if self.grace_diff.map_or(false, |g| next <= g) {
+        if self.grace_diff.is_some_and(|g| next <= g) {
             self.grace_diff = None;
             self.grace_until = None;
         }
         self.current = next;
         self.announced = false;
         Some(next)
-    }
-
-    /// The `mining.set_difficulty` line to inject downstream. Numbers with a
-    /// zero fractional part serialize as e.g. `1024` (miners parse either form).
-    pub fn set_difficulty_line(&self) -> String {
-        format!(
-            r#"{{"id":null,"method":"mining.set_difficulty","params":[{}]}}"#,
-            fmt_diff(self.current)
-        )
     }
 
     pub fn needs_announce(&self) -> bool {
@@ -314,14 +355,15 @@ impl Vardiff {
     }
 }
 
-/// Render a difficulty for the JSON params array without a trailing `.0` when
-/// it is integral (matches how pools emit `set_difficulty`).
-fn fmt_diff(d: f64) -> String {
-    if d.fract() == 0.0 && d.abs() < 1e15 {
-        format!("{}", d as i64)
-    } else {
-        format!("{}", d)
+/// `d` inside `[min, max]`, rounded down to a power of two when `pow2`
+/// (but never under `min`).
+fn shape(d: f64, min: f64, max: f64, pow2: bool) -> f64 {
+    let x = d.clamp(min, max.max(min));
+    if !pow2 {
+        return x;
     }
+    let f = crate::validator::pow2_floor(x);
+    if f >= min { f } else { min }
 }
 
 #[cfg(test)]
@@ -336,6 +378,7 @@ mod tests {
             vardiff_max: 4_294_967_296.0,
             vardiff_target_secs: 5.0,
             vardiff_retarget_shares: 4,
+            pow2_clamp: false,
             ..StratumConfig::default()
         }
     }
@@ -407,6 +450,7 @@ mod tests {
             vardiff_max: 4_294_967_296.0,
             vardiff_target_secs: 10.0,
             vardiff_retarget_shares: 4,
+            pow2_clamp: false,
             ..StratumConfig::default()
         });
         // Miner's true rate: one diff-0.01 share every 100 ms ⇒ 0.1 diff1/s
@@ -437,6 +481,7 @@ mod tests {
             vardiff_target_secs: 10.0,
             vardiff_retarget_shares: 4,
             vardiff_grace_secs: 1, // 1s for the test
+            pow2_clamp: false,
             ..StratumConfig::default()
         });
         let t0 = Instant::now();
@@ -466,6 +511,7 @@ mod tests {
             vardiff_min: 0.001,
             vardiff_max: 1e9,
             vardiff_retarget_shares: 3,
+            pow2_clamp: false,
             ..StratumConfig::default()
         });
         assert_eq!(v.current(), 1000.0);
@@ -502,6 +548,7 @@ mod tests {
             vardiff_min: 0.001,
             vardiff_max: 1e9,
             vardiff_retarget_shares: 2,
+            pow2_clamp: false,
             ..StratumConfig::default()
         });
         // Even huge achieved samples (miner briefly stronger than announced)
@@ -522,6 +569,7 @@ mod tests {
             vardiff_min: 0.001,
             vardiff_max: 1e9,
             vardiff_retarget_shares: 3,
+            pow2_clamp: false,
             ..StratumConfig::default()
         });
         assert!(v.note_low_share(0.5).is_none());
@@ -535,13 +583,52 @@ mod tests {
     }
 
     #[test]
-    fn set_difficulty_line_is_valid_and_integral() {
-        let v = Vardiff::from_cfg(&cfg());
-        let line = v.set_difficulty_line();
-        let v: serde_json::Value = serde_json::from_str(&line).expect("valid json");
-        assert_eq!(v["method"], "mining.set_difficulty");
-        assert_eq!(v["params"][0].as_f64(), Some(1024.0));
-        assert!(line.contains("1024"), "integral diff has no trailing .0");
+    fn pow2_clamp_rounds_every_value_down() {
+        let c = StratumConfig { vardiff_initial: 5000.0, vardiff_min: 0.125, pow2_clamp: true, vardiff_retarget_shares: 4,
+                                vardiff_target_secs: 3.0, ..StratumConfig::default() };
+        let mut v = Vardiff::from_cfg(&c);
+        assert_eq!(v.current(), 4096.0);
+        assert!(v.suggest(1000.0));
+        assert_eq!(v.current(), 512.0);
+        // Shares ten times too fast: the raise is capped at 4x and stays a power of two.
+        let t0 = Instant::now();
+        let mut out = None;
+        for i in 0..4 {
+            out = v.on_accepted(t0 + Duration::from_millis(300 * i), 512.0);
+        }
+        assert_eq!(out, Some(2048.0));
+        // A floor that is not a power of two is still the floor.
+        let mut v = Vardiff::from_cfg(&StratumConfig { vardiff_min: 3.0, vardiff_initial: 3.5, ..c });
+        assert_eq!(v.current(), 3.0);
+        assert!(!v.suggest(1.0));
+    }
+
+    #[test]
+    fn the_network_difficulty_caps_the_share_difficulty() {
+        let c = StratumConfig { vardiff_initial: 4096.0, vardiff_min: 0.125, pow2_clamp: true, vardiff_retarget_shares: 4,
+                                vardiff_target_secs: 3.0, ..StratumConfig::default() };
+        let mut v = Vardiff::from_cfg(&c);
+        v.mark_announced();
+        assert!(!v.set_cap(6988.5), "4096 is already under the network difficulty");
+        assert_eq!(v.current(), 4096.0);
+        assert!(v.set_cap(1000.0));
+        assert_eq!(v.current(), 512.0, "the power of two under the network difficulty");
+        assert!(v.needs_announce());
+        // No raise past the cap, however fast the shares come.
+        let t0 = Instant::now();
+        for i in 0..40 {
+            v.on_accepted(t0 + Duration::from_millis(10 * i), v.current());
+        }
+        assert_eq!(v.current(), 512.0);
+        assert!(!v.suggest(1e9));
+        // A network easier than the floor (regtest): the floor stands.
+        assert!(v.set_cap(4.66e-10));
+        assert_eq!(v.current(), 0.125);
+        // Without the clamp the cap itself is the ceiling.
+        let mut v = Vardiff::from_cfg(&StratumConfig { pow2_clamp: false, ..c });
+        assert!(v.set_cap(1000.0));
+        assert_eq!(v.current(), 1000.0);
+        assert!(!v.set_cap(f64::NAN) && !v.set_cap(0.0));
     }
 
     #[test]
@@ -551,6 +638,7 @@ mod tests {
             vardiff_min: 1.0,
             vardiff_target_secs: 10.0,
             vardiff_retarget_shares: 4,
+            pow2_clamp: false,
             ..StratumConfig::default()
         });
         let t0 = Instant::now();
@@ -575,6 +663,7 @@ mod tests {
             vardiff_min: 1.0,
             vardiff_target_secs: 10.0,
             vardiff_retarget_shares: 100,
+            pow2_clamp: false,
             ..StratumConfig::default()
         });
         let t0 = Instant::now();

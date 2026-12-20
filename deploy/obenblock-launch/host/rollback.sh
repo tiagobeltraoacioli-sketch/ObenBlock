@@ -17,7 +17,7 @@
 set -euo pipefail
 die() { echo "rollback.sh: $*" >&2; exit 2; }
 [ "$(id -u)" -eq 0 ] || die "run with sudo"
-UNITS="obenblock-explorer-api.service obenblock-explorer-firewall-reapply.timer obenblock-explorer-firewall-reapply.service obenblock-explorer-firewall.service obenblock-node.service"
+UNITS="obenblock-kheavy-bridge.service obenblock-explorer-api.service obenblock-explorer-firewall-reapply.timer obenblock-explorer-firewall-reapply.service obenblock-explorer-firewall.service obenblock-node.service"
 # Units of an older release of this kit (the SHA-256d CPU miner through the
 # node's Stratum V1, the external job server). No release installs them any
 # more; stop and remove still clear one that install.sh has not retired yet.
@@ -33,6 +33,9 @@ stop_all() {
   done
   if pgrep -x obenblock >/dev/null; then
     die "an obenblock process is still running: $(pgrep -a -x obenblock | head -3)"
+  fi
+  if pgrep -f '^/opt/obenblock/[^ ]*/obenblock-kheavy-bridge' >/dev/null; then
+    die "an obenblock-kheavy-bridge process is still running"
   fi
   if pgrep -f '^/opt/obenblock/[^ ]*/obenblock-cpu-miner ' >/dev/null; then
     die "an obenblock-cpu-miner process is still running"
@@ -57,7 +60,14 @@ case ${1:-} in
     done
     systemctl daemon-reload
     restarted=""
-    for u in obenblock-node.service obenblock-explorer-api.service; do
+    for u in obenblock-node.service obenblock-explorer-api.service obenblock-kheavy-bridge.service; do
+      if [ "$u" = obenblock-kheavy-bridge.service ] && [ ! -x /opt/obenblock/current/obenblock-kheavy-bridge ] \
+         && systemctl is-enabled --quiet "$u" 2>/dev/null; then
+        # The release we went back to was built without the bridge.
+        systemctl disable --now "$u" >/dev/null 2>&1 || true
+        echo "$u: stopped and disabled ($prev has no obenblock-kheavy-bridge)"
+        continue
+      fi
       if systemctl is-enabled --quiet "$u" 2>/dev/null; then
         systemctl reset-failed "$u" 2>/dev/null || true
         systemctl restart "$u"

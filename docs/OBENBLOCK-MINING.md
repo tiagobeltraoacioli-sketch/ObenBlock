@@ -22,12 +22,13 @@ Merkle root and body commitment (ObenBlock)" (`reference/obb_merkle.py`).
 
 **What works today.** `getblocktemplate` header jobs and `submitblock`
 (section 3), and the built-in CPU miner on regtest and development chains
-(section 2). **What does not exist yet:** a stratum server. The node's
-Bitcoin-dialect Stratum V1 and V2 servers were removed, and a
-Kaspa-dialect bridge for kHeavyHash ASICs is only a draft
-([OBIP-15](obip/obip-0015.md), section 4). No real ASIC has been tested
-against ObenBlock; compatibility is established at the hash-function level
-(bit-exact against Kaspa's code).
+(section 2), and a Kaspa-dialect stratum bridge on top of them,
+`tools/obenblock-stratum` (section 4, [OBIP-15](obip/obip-0015.md), a
+draft). **What is not established:** that a real ASIC mines through that
+bridge. No device has been tested against ObenBlock. Compatibility is
+established at the hash-function level (bit-exact against Kaspa's code),
+and the bridge's dialect only against the source of the reference Kaspa
+bridge and against software clients written from it.
 
 ## 1. The header and the proof
 
@@ -252,7 +253,8 @@ Rules for a pool:
 
 ## 4. Stratum
 
-The node has no stratum server. The Bitcoin-dialect Stratum V1 and V2
+The node itself has no stratum server; the bridge is a separate process.
+The Bitcoin-dialect Stratum V1 and V2
 servers of the first chain (`--stratum`, `--stratum-v2`) were removed
 together with SHA-256d: docs/STRATUM.md. Bitcoin Stratum firmware builds an
 80-byte header from `coinb1`, `coinb2` and a merkle branch and hashes it
@@ -268,17 +270,40 @@ interface above:
 | extranonce (`mining.subscribe` / `set_extranonce`) | a nonce prefix: the pool fixes the high bytes of the 64-bit nonce per connection and the device rolls the rest |
 | `mining.submit(worker, job_id, nonce)` | `submitblock [job.block, {"version", "time", "nonce"[, "extranonce"]}]` when `kHeavyHash(pre_pow_hash, time, nonce)` meets `target` |
 
-A bridge that speaks this dialect on top of header jobs is specified as a
-draft in [OBIP-15](obip/obip-0015.md). It is not implemented, and no ASIC
-has been connected to ObenBlock. `node/tests/obb_kheavyhash_mining.rs`
+`tools/obenblock-stratum` is a bridge that speaks this dialect on top of
+header jobs, specified in the draft [OBIP-15](obip/obip-0015.md). Run it
+next to a node that has an RPC API key:
+
+```text
+cargo build --release --manifest-path tools/obenblock-stratum/Cargo.toml
+OBB_STRATUM_PAYOUT_ADDRESS=<obb1 address> \
+OBB_STRATUM_RPC_API_KEY_FILE=/etc/obenblock/rpc.key \
+tools/obenblock-stratum/target/release/obenblock-stratum      # miners: stratum+tcp://HOST:5555
+```
+
+What it does with the interface above (details and configuration in
+`tools/obenblock-stratum/README.md`):
+
+- one header job per payout script, with one random coinbase extranonce per
+  bridge process; connections are kept apart by a nonce prefix (2 bytes by
+  default);
+- a job's `time` is the template's `curtime` and is never changed; a new
+  job is cut on a tip change, every 10 s, and before the clock passes
+  `maxtime` or reaches `next_bits_time`;
+- every block pays the bridge's address, or (`OBB_STRATUM_PAYOUT_MODE=miner`)
+  the address the finder authorized with, at one template per address;
+- the stratum port is plaintext and unauthenticated: firewall it.
+
+No ASIC has been connected to it. It is tested against the reference
+bridge's own vectors, against `obenblock-cpu-miner` (in the same tool)
+speaking each firmware family's form, and on regtest against this node:
+`tests/e2e_regtest.rs` there mines blocks through the bridge that the node
+accepts. `node/tests/obb_kheavyhash_mining.rs`
 (`nonce_only_miner_finds_a_block_the_node_accepts`) simulates the flow in
 software on regtest: a pool derives a worker's `pre_pow_hash` from the
 job's JSON alone, a miner that knows only `(pre_pow_hash, time, target)`
 searches the nonce from a pool-assigned prefix, and the node accepts the
 block submitted with `submitblock`.
-
-`tools/obenblock-stratum` is the SHA-256d Stratum V1 pool proxy of the
-first chain. It does not work with kHeavyHash.
 
 Pools that build their own coinbase instead of using `header_job`: the
 coinbase `script_sig` is `coinbase_script_sig_prefix ‖ miner bytes` (at

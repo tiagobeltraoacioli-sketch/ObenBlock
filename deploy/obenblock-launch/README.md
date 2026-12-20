@@ -24,16 +24,35 @@ loopback with an API key, PoWit witness, its own CPU miner `--mine` with
 logical CPUs − 2 threads, payout = the owner's address) and the explorer API
 (TLS on 2087 for the obenblock.xyz Worker).
 
-**No Stratum endpoint.** The proof of work is kHeavyHash (Kaspa's function).
-The node has no Stratum server, Bitcoin-dialect Stratum cannot carry
-kHeavyHash work, and the Kaspa-dialect stratum bridge that pools and ASICs
-need is a draft (`docs/obip/obip-0015.md`), not shipped. The kit therefore
-starts, checks and publishes none; `tools/obenblock-stratum` (the SHA-256d
-job server and CPU miner of the abandoned chain) is not built into a
-release. Solo mining uses `getblocktemplate` header jobs and `submitblock`
-on a node's RPC (`docs/OBENBLOCK-MINING.md`). `install.sh` retires the
-`obenblock-cpu-miner` and `obenblock-stratum` units, their env files and
-their ufw rules if an older release of the kit left them on a host.
+**No Stratum endpoint by default.** The proof of work is kHeavyHash (Kaspa's
+function). The node has no Stratum server, and Bitcoin-dialect Stratum
+cannot carry kHeavyHash work. Solo mining uses `getblocktemplate` header
+jobs and `submitblock` on a node's RPC (`docs/OBENBLOCK-MINING.md`).
+`install.sh` retires the `obenblock-cpu-miner` and `obenblock-stratum` units
+of the SHA-256d releases, their env files and their ufw rules if an older
+release of the kit left them on a host.
+
+**Optional: the ASIC bridge** (`ASIC_BRIDGE="on"` in `kit.conf`; default
+`off`). The kHeavyHash stratum bridge of `tools/obenblock-stratum` (Kaspa
+stratum dialect; the draft `docs/obip/obip-0015.md`) lets Kaspa-class ASICs
+mine through a host. **It has not been tested on ASIC hardware.** With the
+option on:
+
+- `build` also builds it and ships it as `obenblock-kheavy-bridge`
+  (`RELEASE` says `stratum=obenblock-kheavy-bridge`);
+- `deploy` installs `obenblock-kheavy-bridge.service` on every host with
+  its own user `obenblock-bridge` and `/etc/obenblock/kheavy-bridge.env`
+  (every block pays `OWNER_ADDRESS`; stratum on `ASIC_BRIDGE_PORT`, 5555;
+  metrics on 127.0.0.1:18312), and opens the port in ufw **only** to the
+  sources of `ASIC_BRIDGE_ALLOW`, which is required: the port is plaintext
+  and unauthenticated;
+- `start` starts it after the node; `verify` fails when it is not running,
+  not listening, has no ufw rule, built no job from the node, or had a
+  block refused, and warns when no miner is connected;
+- `stop`, `rollback` and `remove` handle the unit like the others.
+
+Turning it off again and running `deploy` removes the unit, its env file
+and its ufw rules. With the option off, `verify` fails if the unit runs.
 
 | File | Runs on | Purpose |
 | --- | --- | --- |

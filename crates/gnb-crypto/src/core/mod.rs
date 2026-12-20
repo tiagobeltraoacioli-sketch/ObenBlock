@@ -1115,9 +1115,21 @@ impl Transaction {
     /// Consensus dust rule for a non-coinbase transaction: no output with
     /// `0 < value < DUST_THRESHOLD`. Block validation applies it to every
     /// non-coinbase transaction, so the mempool and templates must too.
+    ///
+    /// ObenBlock, from genesis (audit round 6, M-2): no zero-value output
+    /// either. GnB accepts them in blocks (its mempool does not relay them);
+    /// each is a permanent UTXO entry bought for its bytes alone.
     pub fn validate_dust(&self) -> Result<(), &'static str> {
+        self.validate_dust_for(chain::process_chain())
+    }
+
+    /// [`Self::validate_dust`] under the rules of `chain`.
+    pub fn validate_dust_for(&self, chain: chain::Chain) -> Result<(), &'static str> {
         if self.outputs.iter().any(|o| o.value > 0 && o.value < DUST_THRESHOLD) {
             return Err("output below dust threshold");
+        }
+        if chain == chain::Chain::ObenBlock && self.outputs.iter().any(|o| o.value == 0) {
+            return Err("zero-value output");
         }
         Ok(())
     }

@@ -1,15 +1,17 @@
-# obenblock-stratum: a Stratum V1 job server (solo pool) for ObenBlock's
-# SHA-256d proof of work, plus obenblock-cpu-miner, a multi-threaded SHA-256d
-# CPU miner that mines through the same stratum path.
+# obenblock-stratum: a stratum bridge (solo pool) for ObenBlock's kHeavyHash
+# proof of work, speaking the Kaspa stratum dialect that kHeavyHash ASIC
+# firmware speaks (OBIP-15), plus obenblock-cpu-miner, a multi-threaded
+# kHeavyHash CPU miner that mines through the same stratum path.
 #
-# Ported from the Bloch pool proxy (bloch-pos/pool-proxy). The upstream is the
-# ObenBlock node's JSON-RPC (`getblocktemplate` header jobs and `submitblock`,
-# docs/OBENBLOCK-MINING.md); merged mining is removed.
+# Session handling, vardiff, accounting and the RPC client come from the Bloch
+# pool proxy (bloch-pos/pool-proxy). The upstream is the ObenBlock node's
+# JSON-RPC (`getblocktemplate` header jobs and `submitblock`,
+# docs/OBENBLOCK-MINING.md).
 #
-# Its own [workspace], like the original: it is not a member of the node's
-# consensus workspace. The only in-repo dependency is the leaf proof-of-work
-# crate `gnb-smh` (SHA-256d header, targets, stall relief), so a share is
-# judged by the same functions the node uses.
+# Its own [workspace]: it is not a member of the node's consensus workspace.
+# The only in-repo dependency is the leaf proof-of-work crate `gnb-smh`
+# (kHeavyHash, the 88-byte header, targets), so a share is judged by the same
+# functions the node uses.
 
 [workspace]
 
@@ -19,7 +21,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
-description = "Stratum V1 job server (solo pool) and SHA-256d CPU miner for ObenBlock"
+description = "kHeavyHash stratum bridge (Kaspa stratum dialect, solo pool) and CPU miner for ObenBlock"
 
 [[bin]]
 name = "obenblock-stratum"
@@ -37,12 +39,11 @@ path = "src/lib.rs"
 gnb-smh = { path = "../../crates/gnb-smh" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# float_roundtrip: a difficulty is read back as the exact f64 that was written.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 log = "0.4"
 env_logger = "0.11"
-sha2 = { version = "0.10", features = ["compress"] }
 sha3 = "0.10"
-primitive-types = "0.13"
 hex = "0.4"
 rand = "0.8"
 

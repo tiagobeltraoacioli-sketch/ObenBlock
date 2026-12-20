@@ -166,10 +166,12 @@ generated from rusty-kaspa's own code; the Rust implementation and
   node's built-in Bitcoin-dialect Stratum servers were removed
   (docs/STRATUM.md). kHeavyHash ASICs speak Kaspa's stratum dialect; a
   bridge for it is specified as a draft ([OBIP-15](obip/obip-0015.md)) and
-  not implemented yet. Until then, pools and solo miners use
-  `getblocktemplate` header jobs and `submitblock`
-  (docs/OBENBLOCK-MINING.md). No real ASIC has been tested against
-  ObenBlock: compatibility is established at the hash-function level only.
+  implemented in `tools/obenblock-stratum`, on top of `getblocktemplate`
+  header jobs and `submitblock` (docs/OBENBLOCK-MINING.md), which pools
+  and solo miners can also use directly. No real ASIC has been tested
+  against ObenBlock or against that bridge: compatibility is established
+  at the hash-function level, and the bridge's dialect only against the
+  reference Kaspa bridge's source.
 
 ### 4.2 Work, difficulty and the pow limit
 
@@ -517,5 +519,5 @@ Decided on 2026-10-17:
 
 Open:
 1. Access to the Bloch repository, for the anchor registry (§8).
-2. A Kaspa-dialect stratum bridge (OBIP-15, draft) and a test against real
-   kHeavyHash ASIC hardware (§4.1).
+2. A test of the Kaspa-dialect stratum bridge (`tools/obenblock-stratum`,
+   OBIP-15, draft) against real kHeavyHash ASIC hardware (§4.1).

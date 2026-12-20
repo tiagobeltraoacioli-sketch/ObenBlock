@@ -98,6 +98,12 @@ pub struct MetricsState {
     /// the newest anchor contradicts the node's chain, names a block it does
     /// not have, or the registry answered inconsistently; else 0.
     pub bloch_anchor_conflict:           IntGauge,
+    /// Periodic UTXO-set supply audit (audit round 6, M-3): 1 when the last
+    /// run found the set within the issuance and consistent, 0 when it did
+    /// not (alert), -1 before the first run.
+    pub supply_audit_ok:                 IntGauge,
+    /// Height of the applied tip at the last supply audit.
+    pub supply_audit_height:             IntGauge,
     /// Highest slot a Bloch anchor corroborated (the node's finalized chain
     /// holds it); 0 until one does.
     pub bloch_anchor_corroborated_slot:  IntGauge,
@@ -281,6 +287,18 @@ impl MetricsState {
             registry
         ).expect("register bloch_anchor_conflict");
 
+        let supply_audit_ok = register_int_gauge_with_registry!(
+            opts!("gnb_supply_audit_ok",
+                  "Periodic UTXO-set supply audit: 1 = the set is within the issuance and consistent, 0 = it is \
+                   not (alert: gettxoutsetinfo has the figures), -1 = not run yet"),
+            registry
+        ).expect("register supply_audit_ok");
+        supply_audit_ok.set(-1);
+        let supply_audit_height = register_int_gauge_with_registry!(
+            opts!("gnb_supply_audit_height", "Height of the applied tip at the last periodic supply audit"),
+            registry
+        ).expect("register supply_audit_height");
+
         let bloch_anchor_corroborated_slot = register_int_gauge_with_registry!(
             opts!("gnb_bloch_anchor_corroborated_slot",
                   "Highest slot of a Bloch anchor that this node's finalized chain contains (0 until one does)"),
@@ -356,6 +374,8 @@ impl MetricsState {
             finality_anchor_unknown,
             powit_signer_halted,
             bloch_anchor_conflict,
+            supply_audit_ok,
+            supply_audit_height,
             bloch_anchor_corroborated_slot,
             stratum_sessions_total,
             stratum_sessions_active,
@@ -538,6 +558,14 @@ pub fn set_finality_conflicts(n: i64) {
 
 /// The advisory Bloch anchor raises (or clears) its conflict alert.
 #[inline]
+/// Result of a periodic supply audit at applied height `height`.
+pub fn set_supply_audit(ok: bool, height: u64) {
+    if let Some(m) = METRICS.get() {
+        m.supply_audit_ok.set(i64::from(ok));
+        m.supply_audit_height.set(height as i64);
+    }
+}
+
 pub fn set_bloch_anchor_conflict(alert: bool) {
     if let Some(m) = METRICS.get() { m.bloch_anchor_conflict.set(i64::from(alert)); }
 }

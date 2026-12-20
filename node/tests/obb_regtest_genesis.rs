@@ -153,6 +153,23 @@ fn regtest_boots_from_its_genesis_and_mines() {
     bad.header.version = 1;
     assert!(accept(&n, &bad).is_err());
 
+    // Audit round 6, M-2: in an ObenBlock process a zero-value output of a
+    // non-coinbase transaction is consensus-invalid (GnB accepts it), in a
+    // transaction and in a block that carries it.
+    let zero = core::Transaction {
+        version: 1,
+        inputs: vec![core::TxInput { prev_txid: [7; 32], prev_index: 0, script_sig: vec![], sequence: u32::MAX }],
+        outputs: vec![core::TxOutput { value: 100_000, script_pubkey: vec![1; 20] },
+                      core::TxOutput { value: 0, script_pubkey: vec![2; 20] }],
+        locktime: 0,
+    };
+    assert_eq!(zero.validate_dust(), Err("zero-value output"));
+    assert_eq!(zero.validate_dust_for(core::chain::Chain::Gnb), Ok(()));
+    let mut carrier = mine_one(&n, &k.spk, t0 + 11);
+    carrier.transactions.push(zero);
+    assert_eq!(carrier.validate_dust(), Err("zero-value output"));
+    assert!(accept(&n, &carrier).is_err());
+
     // Restart on the same data directory: the genesis check passes, the
     // chain is reloaded and reconciled.
     restart(&mut n);

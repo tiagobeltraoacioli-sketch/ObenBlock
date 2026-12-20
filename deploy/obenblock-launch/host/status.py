@@ -9,7 +9,8 @@ verify (lib/verify_summary.py) reads. Reads only: the units' states, the
 processes (/proc), the node's loopback RPC and metrics, listening sockets
 and ufw (as root). The node has no Stratum server (kHeavyHash): the miner
 reported here is the node's own --mine, with the CPU time the process used
-between the two samples. obb-launch.sh runs it with sudo. Standard library
+between the two samples. When install.sh installed the optional ASIC bridge
+(obenblock-kheavy-bridge), its unit, port and counters are reported too. obb-launch.sh runs it with sudo. Standard library
 only.
 """
 import argparse
@@ -26,6 +27,12 @@ UNITS = ("obenblock-node", "obenblock-explorer-api", "obenblock-explorer-firewal
 # external job server): reported so that verify can say one is still there.
 RETIRED_UNITS = ("obenblock-cpu-miner", "obenblock-stratum")
 PORTS = {18110, 18210, 18310, 2086, 2087}
+# The optional kHeavyHash stratum bridge for ASICs (install.sh --asic-bridge).
+BRIDGE_UNIT = "obenblock-kheavy-bridge"
+BRIDGE_ENV = "/etc/obenblock/kheavy-bridge.env"
+BRIDGE_METRICS = ("obb_stratum_workers_active", "obb_stratum_workers_authorized", "obb_stratum_shares_accepted_total",
+                  "obb_stratum_blocks_found_total", "obb_stratum_blocks_accepted_total", "obb_stratum_blocks_rejected_total",
+                  "obb_stratum_rpc_failures_total", "obb_stratum_templates_total", "obb_stratum_template_height")
 
 
 def sh(cmd, timeout=10):
@@ -142,6 +149,33 @@ def node_metrics(port):
     return out
 
 
+def asic_bridge(env_file):
+    """The ASIC bridge as installed: None when install.sh wrote no env file
+    for it (ASIC_BRIDGE off). Else its unit state, the stratum port of the
+    env file and whether it listens, and counters of its metrics endpoint
+    (None while it does not answer)."""
+    try:
+        with open(env_file) as fh:
+            env = dict(line.strip().split("=", 1) for line in fh if "=" in line and not line.startswith("#"))
+    except OSError:
+        return None
+    port = env.get("OBB_STRATUM_LISTEN", "").rpartition(":")[2]
+    port = int(port) if port.isdigit() else None
+    out = {"unit": unit_state(BRIDGE_UNIT), "port": port, "payout": env.get("OBB_STRATUM_PAYOUT_ADDRESS"),
+           "listening": bool(port and listening({port})), "metrics": None}
+    try:
+        with urllib.request.urlopen("http://" + env.get("OBB_STRATUM_METRICS", "127.0.0.1:18312") + "/metrics", timeout=4) as r:
+            text = r.read(1 << 20).decode(errors="replace")
+        out["metrics"] = {}
+        for line in text.splitlines():
+            m = re.match(r"^(obb_stratum_[a-z_]+)\s+([0-9.eE+-]+)$", line)
+            if m and m.group(1) in BRIDGE_METRICS:
+                out["metrics"][m.group(1)[len("obb_stratum_"):]] = float(m.group(2))
+    except Exception:
+        pass
+    return out
+
+
 def ufw_rules():
     code, out = sh(["ufw", "status"]) if os.geteuid() == 0 else sh(["sudo", "-n", "ufw", "status"])
     if code != 0:
@@ -160,6 +194,7 @@ def main():
     ap.add_argument("--sample-secs", type=float, default=15.0,
                     help="seconds between the two samples (tip, the node's CPU time)")
     ap.add_argument("--no-units", action="store_true")
+    ap.add_argument("--bridge-env", default=BRIDGE_ENV)
     a = ap.parse_args()
     ports = PORTS | {a.rpc_port, a.metrics_port}
     try:
@@ -248,6 +283,7 @@ def main():
     st["listening"] = listening(ports)
     st["metrics"] = node_metrics(a.metrics_port)
     st["ufw"] = ufw_rules()
+    st["asic_bridge"] = asic_bridge(a.bridge_env)
     if not a.no_units:
         code, _ = sh(["nft", "list", "table", "inet", "gnb_explorer"]) if os.geteuid() == 0 else (127, "")
         st["explorer_nft_table"] = None if code == 127 else code == 0
@@ -259,6 +295,12 @@ def main():
               f"witness={p['witness']} os_threads={p['threads']} peers={p['peers']}")
     for w in st.get("witness") or []:
         print(f"witness {w['key']}: weight={w['weight']} votes_in_chain={w['votes_in_chain']} last_target={w['last_vote_target']} halted={w['halted']}")
+    b = st["asic_bridge"]
+    if b:
+        m = b.get("metrics") or {}
+        print(f"ASIC bridge: unit {b['unit']['active']}, port {b['port']} listening={b['listening']}, "
+              f"miners={m.get('workers_authorized')} blocks accepted={m.get('blocks_accepted_total')} "
+              f"rejected={m.get('blocks_rejected_total')} rpc failures={m.get('rpc_failures_total')}")
     if st["rpc_ok"]:
         n = st["network"]
         f = st.get("finality") or {}

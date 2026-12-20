@@ -7,6 +7,8 @@
 #              [--explorer letsencrypt|none] [--explorer-port 2087]
 #              [--explorer-key <file>] [--explorer-auth hmac|hmac+static]
 #              [--dns-seed none|default]
+#              [--asic-bridge on|off] [--asic-bridge-port 5555]
+#              [--asic-bridge-allow "<address or CIDR> ..." | any]
 #              [--network mainnet|regtest] [--root <dir>]
 #
 # Installs the release into /opt/obenblock/releases/<id> and points
@@ -23,12 +25,21 @@
 #                           address), PoWit witness duty
 #   obenblock-explorer-api  the read-only API for the obenblock.xyz Worker
 #
-# No Stratum endpoint is installed: the proof of work is kHeavyHash, which
-# Bitcoin-dialect Stratum cannot carry, and the Kaspa-dialect bridge
-# (docs/obip/obip-0015.md) is not shipped. Solo miners and pools use
-# getblocktemplate / submitblock on the node's RPC. The units, env files and
-# ufw rules an older release of this kit installed for Stratum
-# (obenblock-cpu-miner, obenblock-stratum, 3333-3335/tcp) are retired here.
+# With --asic-bridge on (default off), also:
+#   obenblock-kheavy-bridge the kHeavyHash stratum bridge for ASICs
+#                           (tools/obenblock-stratum, the draft
+#                           docs/obip/obip-0015.md; NOT tested on ASIC
+#                           hardware): stratum on --asic-bridge-port, open in
+#                           ufw only to --asic-bridge-allow, every block paid
+#                           to the owner address, metrics on 127.0.0.1:18312.
+#                           The release must be built with --with-bridge.
+# With --asic-bridge off the unit, its env file and its ufw rules are removed.
+#
+# The proof of work is kHeavyHash, which Bitcoin-dialect Stratum cannot
+# carry. Solo miners and pools can also use getblocktemplate / submitblock
+# on the node's RPC. The units, env files and ufw rules an older release of
+# this kit installed for SHA-256d Stratum (obenblock-cpu-miner,
+# obenblock-stratum, 3333-3335/tcp) are retired here.
 #
 # Only obenblock-* units, the obenblock* users and the paths above are
 # touched. GnB (gnb-node, /opt/gnb, /var/lib/gnb) and every bloch-* unit stay
@@ -44,6 +55,7 @@ say() { echo "install.sh: $*"; }
 RELEASE="" OWNER="" PEERS="" MINER_THREADS=auto
 WITNESS=on SHARE_THREADS=1 NODE_MINE=on
 EXPLORER=none EXPLORER_PORT=2087 EXPLORER_KEY="" EXPLORER_AUTH=hmac+static DNS_SEED=none NETWORK=mainnet ROOT=""
+ASIC_BRIDGE=off ASIC_BRIDGE_PORT=5555 ASIC_BRIDGE_ALLOW=""
 while [ $# -gt 0 ]; do
   case $1 in
     --release) RELEASE=$2; shift 2 ;;
@@ -60,7 +72,10 @@ while [ $# -gt 0 ]; do
     --dns-seed) DNS_SEED=$2; shift 2 ;;
     --network) NETWORK=$2; shift 2 ;;
     --root) ROOT=$2; shift 2 ;;
-    --stratum*|--miner-label) die "$1 is gone: this release has no Stratum endpoint (kHeavyHash; docs/obip/obip-0015.md)" ;;
+    --asic-bridge) ASIC_BRIDGE=$2; shift 2 ;;
+    --asic-bridge-port) ASIC_BRIDGE_PORT=$2; shift 2 ;;
+    --asic-bridge-allow) ASIC_BRIDGE_ALLOW=$2; shift 2 ;;
+    --stratum*|--miner-label) die "$1 is gone: the node has no Stratum server (kHeavyHash); the ASIC bridge is --asic-bridge (docs/obip/obip-0015.md)" ;;
     *) die "unknown argument $1" ;;
   esac
 done
@@ -93,6 +108,20 @@ isnum --explorer-port "$EXPLORER_PORT"
 case $EXPLORER_AUTH in hmac|hmac+static) ;; *) die "--explorer-auth must be hmac or hmac+static" ;; esac
 case $DNS_SEED in none|default) ;; *) die "--dns-seed must be none or default" ;; esac
 [ -z "$EXPLORER_KEY" ] || [ -f "$EXPLORER_KEY" ] || die "--explorer-key $EXPLORER_KEY not found"
+isonoff --asic-bridge "$ASIC_BRIDGE"
+isnum --asic-bridge-port "$ASIC_BRIDGE_PORT"
+if [ "$ASIC_BRIDGE" = on ]; then
+  { [ "$ASIC_BRIDGE_PORT" -ge 1024 ] && [ "$ASIC_BRIDGE_PORT" -le 65535 ]; } || die "--asic-bridge-port must be 1024..65535"
+  case $ASIC_BRIDGE_PORT in 18110|18111|18210|18211|18310|18311|18312|2086|2087|"$EXPLORER_PORT") die "--asic-bridge-port $ASIC_BRIDGE_PORT is a port of the node, the explorer API or the bridge's metrics" ;; esac
+  # The stratum port is plaintext and unauthenticated: who may reach it is
+  # stated, never implied.
+  [ -n "$ASIC_BRIDGE_ALLOW" ] || die "--asic-bridge on needs --asic-bridge-allow \"<address or CIDR> ...\" (or the word any)"
+  if [ "$ASIC_BRIDGE_ALLOW" != any ]; then
+    for src in $ASIC_BRIDGE_ALLOW; do
+      case $src in *[!0-9A-Fa-f.:/]*|/*|.*) die "--asic-bridge-allow: '$src' is not an address or a CIDR" ;; esac
+    done
+  fi
+fi
 
 ID=$(sed -n 's/^id=//p' "$RELEASE/RELEASE")
 case $ID in ''|*[!A-Za-z0-9._-]*) die "bad release id '$ID'" ;; esac
@@ -106,6 +135,10 @@ fi
 for f in obenblock obenblock-cli obenblock-launch; do
   [ -x "$RELEASE/$f" ] || die "release $ID has no $f"
 done
+if [ "$ASIC_BRIDGE" = on ]; then
+  [ -x "$RELEASE/obenblock-kheavy-bridge" ] || die "release $ID has no obenblock-kheavy-bridge: build it with ASIC_BRIDGE=on (release-build.sh --with-bridge)"
+  [ -f "$RELEASE/units/obenblock-kheavy-bridge.service" ] || die "release $ID has no obenblock-kheavy-bridge.service"
+fi
 if [ "$NETWORK" = mainnet ]; then P2P=18110; RPC=18210; else P2P=18111; RPC=18211; fi
 
 STAGE=0
@@ -127,10 +160,11 @@ port_owner() {
 if [ $STAGE -eq 0 ]; then
   check_ports="$P2P $RPC"
   [ "$EXPLORER" = letsencrypt ] && check_ports="$check_ports $EXPLORER_PORT"
+  [ "$ASIC_BRIDGE" = on ] && check_ports="$check_ports $ASIC_BRIDGE_PORT 18312"
   for port in $check_ports; do
     who=$(port_owner "$port")
     case $who in
-      ''|obenblock|python3) ;;
+      ''|obenblock|python3|obenblock-kheav*) ;;
       *) die "port $port is in use by '$who'" ;;
     esac
   done
@@ -148,6 +182,11 @@ if [ $STAGE -eq 0 ]; then
   sysuser obenblock /var/lib/obenblock
   sysuser obenblock-api
   usermod -a -G obenblock-rpc obenblock
+  if [ "$ASIC_BRIDGE" = on ]; then
+    # Its own user: it reads the RPC key (group obenblock-rpc) and nothing
+    # else of the node.
+    sysuser obenblock-bridge
+  fi
 fi
 
 # ── Files ──
@@ -287,6 +326,34 @@ for u in obenblock-node obenblock-explorer-api; do
   install -m 644 "$RELEASE/units/$u.service" "$R/etc/systemd/system/$u.service"
 done
 
+# ── The kHeavyHash stratum bridge for ASICs (optional, default off) ──
+BRIDGE_UNIT=obenblock-kheavy-bridge.service
+BRIDGE_ENV=$R/etc/obenblock/kheavy-bridge.env
+if [ "$ASIC_BRIDGE" = on ]; then
+  # Read by systemd only (root, 0600). pool mode: every block pays the owner
+  # address, whatever a miner authorizes with.
+  {
+    printf 'OBB_STRATUM_PAYOUT_ADDRESS=%s\n' "$OWNER"
+    printf 'OBB_STRATUM_PAYOUT_MODE=pool\n'
+    printf 'OBB_STRATUM_NETWORK=%s\n' "$NETWORK"
+    printf 'OBB_STRATUM_LISTEN=0.0.0.0:%s\n' "$ASIC_BRIDGE_PORT"
+    printf 'OBB_STRATUM_METRICS=127.0.0.1:18312\n'
+    printf 'OBB_STRATUM_RPC=127.0.0.1:%s\n' "$RPC"
+    printf 'OBB_STRATUM_RPC_API_KEY_FILE=/etc/obenblock/rpc.key\n'
+  } > "$BRIDGE_ENV.partial"
+  chmod 600 "$BRIDGE_ENV.partial"
+  mv "$BRIDGE_ENV.partial" "$BRIDGE_ENV"
+  install -m 644 "$RELEASE/units/$BRIDGE_UNIT" "$R/etc/systemd/system/$BRIDGE_UNIT"
+  say "ASIC bridge: stratum on $ASIC_BRIDGE_PORT/tcp for [$ASIC_BRIDGE_ALLOW], blocks pay $OWNER (not tested on ASIC hardware)"
+else
+  if [ -e "$R/etc/systemd/system/$BRIDGE_UNIT" ]; then
+    [ $STAGE -eq 1 ] || systemctl disable --now "$BRIDGE_UNIT" >/dev/null 2>&1 || true
+    rm -f "$R/etc/systemd/system/$BRIDGE_UNIT"
+    say "removed $BRIDGE_UNIT (--asic-bridge off)"
+  fi
+  rm -f "$BRIDGE_ENV"
+fi
+
 # ── Retired: what an older release of this kit installed for Stratum ──
 # (the SHA-256d CPU miner unit through the node's V1 server, the external
 # job server). Their units are stopped and removed, their env files deleted;
@@ -297,7 +364,7 @@ for u in $RETIRED_UNITS; do
   if [ -e "$R/etc/systemd/system/$u" ]; then
     [ $STAGE -eq 1 ] || systemctl disable --now "$u" >/dev/null 2>&1 || true
     rm -f "$R/etc/systemd/system/$u"
-    say "retired $u (no Stratum with kHeavyHash)"
+    say "retired $u (a unit of the SHA-256d releases)"
   fi
 done
 rm -f "$R/etc/obenblock/miner.env" "$R/etc/obenblock/stratum.env"
@@ -313,6 +380,20 @@ if command -v ufw >/dev/null; then
   # The Stratum rules of an older release (ports that nothing serves now).
   ufw status numbered | { grep 'ObenBlock stratum' || true; } | sed -n 's/^\[ *\([0-9]*\)\].*/\1/p' | sort -rn |
     while read -r n; do ufw --force delete "$n" >/dev/null; done
+  # The ASIC bridge: its rules are rewritten from --asic-bridge-allow on
+  # every install (and all removed when it is off).
+  ufw status numbered | { grep 'ObenBlock ASIC bridge' || true; } | sed -n 's/^\[ *\([0-9]*\)\].*/\1/p' | sort -rn |
+    while read -r n; do ufw --force delete "$n" >/dev/null; done
+  if [ "$ASIC_BRIDGE" = on ]; then
+    if [ "$ASIC_BRIDGE_ALLOW" = any ]; then
+      ufw allow "$ASIC_BRIDGE_PORT/tcp" comment 'ObenBlock ASIC bridge' >/dev/null
+      say "WARNING: the ASIC bridge port $ASIC_BRIDGE_PORT is open to the world (plaintext, unauthenticated)"
+    else
+      for src in $ASIC_BRIDGE_ALLOW; do
+        ufw allow proto tcp from "$src" to any port "$ASIC_BRIDGE_PORT" comment 'ObenBlock ASIC bridge' >/dev/null
+      done
+    fi
+  fi
   if [ "$EXPLORER" = letsencrypt ]; then
     while read -r cidr; do
       case $cidr in [0-9]*/[0-9]*) ufw allow proto tcp from "$cidr" to any port "$EXPLORER_PORT" comment 'ObenBlock explorer (Cloudflare)' >/dev/null ;; esac
@@ -330,6 +411,7 @@ fi
 
 systemctl daemon-reload
 systemctl enable obenblock-node.service >/dev/null 2>&1
+[ "$ASIC_BRIDGE" = off ] || systemctl enable "$BRIDGE_UNIT" >/dev/null 2>&1
 if [ "$EXPLORER" = letsencrypt ]; then
   command -v nft >/dev/null || die "nft (nftables) is not installed: apt-get install nftables, then run deploy again"
   systemctl enable --now obenblock-explorer-firewall.service obenblock-explorer-firewall-reapply.timer >/dev/null 2>&1 \

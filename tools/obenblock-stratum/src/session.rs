@@ -1,29 +1,41 @@
-//! The downstream side: one Stratum V1 connection.
+//! The downstream side: one stratum connection, in the Kaspa dialect
+//! ([`crate::dialect`], docs/obip/obip-0015.md).
 //!
 //! [`Session`] is a pure state machine over incoming lines and published
 //! jobs (no I/O, unit tested); [`serve`] is the thin async loop around it.
 //!
-//! Protocol, as SHA-256d ASIC firmware expects it:
-//!
-//! * `mining.configure` (BIP 310): `version-rolling` is granted with the
-//!   template's BIP 320 mask (`1fffe000`) intersected with the miner's;
-//!   `minimum-difficulty` is honored; other extensions are declined.
-//! * `mining.subscribe`: a unique 4-byte `extranonce1`, `extranonce2` of 4.
+//! * `mining.subscribe [agent, …]`: the agent string selects the firmware
+//!   family's message forms; the answer is the family's.
 //! * `mining.authorize [user, password]`: `user` is an ObenBlock address of
-//!   this network, optionally `<address>.<worker>`; `d=<difficulty>` in the
-//!   password sets the starting difficulty.
-//! * `mining.notify`, `mining.set_difficulty` with per-connection vardiff.
-//! * `mining.submit [user, job_id, extranonce2, ntime, nonce, version_bits?]`.
+//!   this network, optionally `<address>.<worker>`. Work starts here, as in
+//!   the reference bridge (a miner need not subscribe first):
+//!   `mining.set_extranonce`, `mining.set_difficulty`, `mining.notify`.
+//!   `d=<difficulty>` in the password sets the starting difficulty (an
+//!   extension; the reference ignores the password).
+//! * `mining.notify` for every new job of the connection's payout script,
+//!   preceded by `mining.set_difficulty` when vardiff moved (the reference
+//!   also changes difficulty only with a job).
+//! * `mining.submit [user, job_id, nonce]`. The nonce is completed with the
+//!   connection's nonce prefix and judged with the job's kHeavyHash state:
+//!   below the share target it is credited, at or below the block target it
+//!   is submitted to the node.
+//! * `mining.extranonce.subscribe` is answered `true`. Any other method is
+//!   ignored without an answer, as the reference does.
 //!
-//! ObenBlock's header root is Bitcoin's SHA-256d transaction tree
-//! (docs/OBENBLOCK-MINING.md §3.3, §4.1), so every job is a plain Stratum V1
-//! job built from the node's `stratum` object, and stock ASIC firmware (or a
-//! rental service such as MiningRigRentals) mines it unmodified. Every share
-//! is judged as the node judges the block: the coinbase rebuilt from
-//! `coinb1 ‖ extranonce1 ‖ extranonce2 ‖ coinb2`, the branch walked with
-//! SHA-256d, the header's id against the share and block targets, and its
-//! `ntime` against the job's window (`mintime` / `maxtime`, one stall-relief
-//! step).
+//! Two behaviours come from firmware quirks the reference works around:
+//!
+//! * **Wrong job ids.** IceRiver and Bitmain firmware can submit a nonce
+//!   under the id of another recent job (`share_handler.go`, the job-history
+//!   loop). A nonce that fails under the job it names is tried against the
+//!   connection's other recent jobs, newest first, and credited to the one
+//!   it solves.
+//! * **No block target on the wire.** The miner knows only the share
+//!   difficulty. It is capped at the job's network difficulty
+//!   ([`crate::vardiff`]), so every nonce that is a block is also a share
+//!   the miner submits.
+//!
+//! Beyond the reference (which never answers 22): a nonce already credited
+//! on this connection is refused as a duplicate.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::Ordering;
@@ -35,44 +47,38 @@ use tokio::io::{AsyncBufRead, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::{watch, Notify};
 
-use crate::codec::{error_line, notification_line, parse_request, parse_submit, result_line, LineReader, Request};
+use crate::codec::{error_line, notification_line, parse_request, result_line, LineReader, Request};
+use crate::dialect::{self, Agent};
 use crate::job::ObbJob;
 use crate::jobstore::JobStore;
 use crate::pplns::PplnsLedger;
 use crate::rpc::RpcClient;
-use crate::template::{unix_now, Published};
+use crate::template::{DemandLease, PayoutDemand, Published};
 use crate::types::{
-    error_codes, methods, Line, Metrics, PoolError, ShareOutcome, StratumConfig, WorkerId, EXTRANONCE2_LEN,
+    error_codes, error_texts, methods, Line, Metrics, PayoutMode, PoolError, ShareOutcome, StratumConfig, WorkerId,
 };
-use crate::validator::{difficulty_to_target, id_difficulty, meets_target};
+use crate::validator::{difficulty_to_target, meets_share_target, meets_target, pow_difficulty};
 use crate::vardiff::Vardiff;
 
-/// A share's time may be at most this far past the server's clock (the node
-/// allows 600 s past its own; 30 s margin).
-pub const MAX_FUTURE_SECS: u64 = 570;
-
-/// Jobs kept per connection.
-const JOB_CACHE: usize = 16;
-/// Credited shares remembered for duplicate detection (32-byte header ids;
-/// only shares that met the share or block target are remembered, so
-/// filling it takes real proof of work).
+/// Jobs kept per connection (the reference's `maxjobs`).
+pub const JOB_CACHE: usize = 32;
+/// Credited shares remembered for duplicate detection (32-byte proof-of-work
+/// hashes; only shares that met the share or block target are remembered,
+/// so filling it takes real proof of work).
 const SEEN_CAP: usize = 16_384;
-/// Consecutive refused submits (low difficulty, malformed, duplicate,
-/// out-of-window) after which the connection is closed. A healthy miner
-/// sends few of them in a row; a flood of shares without proof of work
-/// never gets far.
+/// Consecutive refused submits (low difficulty, malformed, duplicate) after
+/// which the connection is closed. A healthy miner sends few of them in a
+/// row; a flood of shares without proof of work never gets far.
 pub const MAX_CONSECUTIVE_BAD_SUBMITS: u32 = 256;
+/// Longest agent string kept (it is logged).
+const MAX_AGENT_LEN: usize = 128;
 
-/// A share that met the block target: the block to submit.
+/// A share that met the block target: what `submitblock` needs.
 #[derive(Clone, Debug)]
 pub struct BlockFound {
     pub job: Arc<ObbJob>,
-    pub block: Vec<u8>,
-    pub version: u32,
-    pub time: u32,
-    pub nonce: u32,
-    /// `extranonce1 ‖ extranonce2` of the share (`submitblock`'s `extranonce`).
-    pub extranonce: [u8; crate::job::EXTRANONCE_LEN],
+    pub nonce: u64,
+    /// The block id (`SHA-256d` of the 88-byte header), raw digest bytes.
     pub id: [u8; 32],
     pub account: String,
 }
@@ -85,27 +91,30 @@ pub struct Reaction {
     pub close: bool,
 }
 
-/// Duplicate key: the share's header id. Two submits are the same work
-/// exactly when they hash the same 80-byte header, whatever job id, hex
-/// spelling or session-local field they arrived with.
+/// Duplicate key: the share's proof-of-work hash. Two submits are the same
+/// work exactly when they hash the same `(pre_pow_hash, time, nonce)`,
+/// whatever job id or hex spelling they arrived with.
 type SeenKey = [u8; 32];
 
 pub struct Session {
     pub id: WorkerId,
-    en1: [u8; 4],
+    /// The connection's nonce prefix, as hex (empty: none).
+    extranonce: String,
     cfg: Arc<StratumConfig>,
     metrics: Arc<Metrics>,
     ledger: Arc<PplnsLedger>,
+    demand: Arc<PayoutDemand>,
+    agent: Agent,
     subscribed: bool,
     account: Option<String>,
     worker_name: String,
-    /// Version bits this miner may roll (negotiated, or the template's mask).
-    version_mask: Option<u32>,
+    /// The script this connection's blocks pay, once authorized.
+    script: Option<Vec<u8>>,
+    _lease: Option<DemandLease>,
     vardiff: Vardiff,
     jobs: JobStore,
     seen: HashSet<SeenKey>,
     seen_order: VecDeque<SeenKey>,
-    work_sent: bool,
     /// A share was credited: difficulty hints from the client are ignored
     /// from now on (vardiff owns the difficulty).
     credited_any: bool,
@@ -113,14 +122,14 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(id: WorkerId, en1: [u8; 4], cfg: Arc<StratumConfig>, metrics: Arc<Metrics>, ledger: Arc<PplnsLedger>)
-        -> Self
+    pub fn new(id: WorkerId, extranonce: String, cfg: Arc<StratumConfig>, metrics: Arc<Metrics>, ledger: Arc<PplnsLedger>,
+               demand: Arc<PayoutDemand>) -> Self
     {
         let vardiff = Vardiff::from_cfg(&cfg);
         Self {
-            id, en1, cfg, metrics, ledger, subscribed: false, account: None, worker_name: String::new(),
-            version_mask: None, vardiff, jobs: JobStore::new(JOB_CACHE),
-            seen: HashSet::new(), seen_order: VecDeque::new(), work_sent: false, credited_any: false, bad_streak: 0,
+            id, extranonce, cfg, metrics, ledger, demand, agent: Agent::default(), subscribed: false, account: None,
+            worker_name: String::new(), script: None, _lease: None, vardiff, jobs: JobStore::new(JOB_CACHE),
+            seen: HashSet::new(), seen_order: VecDeque::new(), credited_any: false, bad_streak: 0,
         }
     }
 
@@ -136,69 +145,62 @@ impl Session {
         self.vardiff.current()
     }
 
-    pub fn extranonce1(&self) -> [u8; 4] {
-        self.en1
+    pub fn extranonce(&self) -> &str {
+        &self.extranonce
     }
 
-    fn ready(&self) -> bool {
-        self.subscribed && self.account.is_some()
+    /// The script this connection's blocks pay (`None` before authorization).
+    pub fn script(&self) -> Option<&[u8]> {
+        self.script.as_deref()
     }
 
     fn set_difficulty_line(&mut self) -> String {
         self.vardiff.mark_announced();
-        notification_line(methods::SET_DIFFICULTY, json!([self.vardiff.current()]))
+        notification_line(&Value::Null, methods::SET_DIFFICULTY, json!([dialect::difficulty_value(self.vardiff.current())]))
     }
 
-    fn notify_line(&self, job: &ObbJob, clean: bool) -> String {
-        notification_line(methods::NOTIFY, job.notify_params(clean))
+    /// Lines for the job of this connection's script in a publication: none
+    /// when there is no such job, or it is the work the miner already has.
+    pub fn on_publication(&mut self, p: &Published) -> Vec<String> {
+        let Some(job) = self.script.as_deref().and_then(|s| p.job_for(s)).cloned() else { return Vec::new() };
+        self.on_job(&job)
     }
 
-    /// Lines for a newly published job.
-    pub fn on_job(&mut self, p: &Published) -> Vec<String> {
-        // The duplicate set is keyed on header ids and bounded; it is not
-        // cleared on clean jobs, so a share on an older job of the same
-        // parents (kept by the JobStore, or back after a tip A -> B -> A)
-        // cannot be credited twice.
-        self.jobs.insert(p.job.clone(), p.clean_jobs);
-        if !self.ready() {
+    /// Lines for a new job: `mining.set_difficulty` when the difficulty
+    /// changed (vardiff, or the job's network difficulty), then
+    /// `mining.notify`. A job with the `pre_pow_hash` and time of the last
+    /// one sent is the same work and is not sent again (a miner would
+    /// search the same nonces twice).
+    pub fn on_job(&mut self, job: &Arc<ObbJob>) -> Vec<String> {
+        if !self.is_authorized() {
             return Vec::new();
         }
+        if self.jobs.latest().is_some_and(|(_, l)| l.pre_pow_hash == job.pre_pow_hash && l.time == job.time) {
+            return Vec::new();
+        }
+        self.vardiff.set_cap(job.net_difficulty);
+        let id = self.jobs.insert(job.clone());
         let mut out = Vec::new();
         if self.vardiff.needs_announce() {
             out.push(self.set_difficulty_line());
         }
-        out.push(self.notify_line(&p.job, p.clean_jobs || !self.work_sent));
-        self.work_sent = true;
+        out.push(notification_line(&json!(id), methods::NOTIFY,
+                                   dialect::notify_params(id, &job.pre_pow_hash, job.time, self.agent)));
         out
     }
 
-    /// Periodic housekeeping: the vardiff idle escape (a new difficulty
-    /// applies with the next notify, so the latest job is re-sent).
+    /// Periodic housekeeping: the vardiff idle escape. A lowered difficulty
+    /// is announced at once (shares at it are accepted from now on).
     pub fn on_tick(&mut self, now: Instant) -> Vec<String> {
-        if !self.ready() || self.vardiff.on_idle(now).is_none() {
+        if !self.is_authorized() || self.jobs.is_empty() || self.vardiff.on_idle(now).is_none() {
             return Vec::new();
         }
-        let mut out = vec![self.set_difficulty_line()];
-        if let Some(job) = self.jobs.latest().cloned() {
-            out.push(self.notify_line(&job, false));
-        }
-        out
+        vec![self.set_difficulty_line()]
     }
 
-    /// Start work once both subscribed and authorized.
-    fn start_work(&mut self, current: Option<&Published>) -> Vec<String> {
-        let mut out = vec![self.set_difficulty_line()];
-        if let Some(p) = current {
-            self.jobs.insert(p.job.clone(), true);
-            out.push(self.notify_line(&p.job, true));
-            self.work_sent = true;
-        }
-        out
-    }
-
-    /// Handle one line from the miner. `current` is the latest published job
-    /// (sent right after authorization).
-    pub fn handle_line(&mut self, line: &str, current: Option<&Published>, now_unix: u64) -> Reaction {
+    /// Handle one line from the miner. `current` is the latest publication
+    /// (its job is sent right after authorization).
+    pub fn handle_line(&mut self, line: &str, current: Option<&Published>) -> Reaction {
         let req = match parse_request(line) {
             Ok(Some(r)) => r,
             Ok(None) => return Reaction::default(),
@@ -208,81 +210,54 @@ impl Session {
             }
         };
         match req.method.as_str() {
-            methods::CONFIGURE => self.configure(&req),
             methods::SUBSCRIBE => {
-                let was_ready = self.ready();
                 self.subscribed = true;
-                let en1 = hex::encode(self.en1);
-                let mut send = vec![result_line(&req.id, json!([
-                    [[methods::SET_DIFFICULTY, en1], [methods::NOTIFY, en1]], en1, EXTRANONCE2_LEN,
-                ]))];
-                if !was_ready && self.ready() {
-                    send.extend(self.start_work(current));
+                if let Some(agent) = req.params.first().and_then(Value::as_str) {
+                    let shown: String = agent.chars().filter(|c| !c.is_control()).take(MAX_AGENT_LEN).collect();
+                    self.agent = Agent::classify(agent);
+                    log::info!("{}: subscribed, agent {shown:?} (bitmain {}, big job {})", self.id, self.agent.bitmain,
+                               self.agent.big_job);
                 }
-                Reaction { send, ..Reaction::default() }
+                Reaction { send: vec![result_line(&req.id, dialect::subscribe_result(self.agent, &self.extranonce))],
+                           ..Reaction::default() }
             }
             methods::AUTHORIZE => self.authorize(&req, current),
-            methods::SUBMIT => self.submit(&req, now_unix),
+            methods::SUBMIT => self.submit(&req),
             methods::EXTRANONCE_SUBSCRIBE => Reaction { send: vec![result_line(&req.id, json!(true))], ..Default::default() },
             methods::SUGGEST_DIFFICULTY => {
                 let d = req.params.first().and_then(Value::as_f64).unwrap_or(0.0);
-                let mut send = vec![result_line(&req.id, json!(true))];
-                if self.suggest(d) && self.ready() {
-                    send.push(self.set_difficulty_line());
-                    if let Some(job) = self.jobs.latest().cloned() {
-                        send.push(self.notify_line(&job, false));
-                    }
-                }
-                Reaction { send, ..Default::default() }
+                let _ = self.suggest(d);
+                Reaction { send: vec![result_line(&req.id, json!(true))], ..Default::default() }
             }
-            methods::SUGGEST_TARGET => Reaction { send: vec![result_line(&req.id, json!(true))], ..Default::default() },
-            _ => Reaction {
-                send: vec![error_line(&req.id, error_codes::OTHER, &format!("unsupported method {}", req.method))],
-                ..Default::default()
-            },
+            // The reference has no handler for anything else and stays silent.
+            _ => Reaction::default(),
         }
     }
 
-    fn configure(&mut self, req: &Request) -> Reaction {
-        let exts: Vec<String> = req.params.first().and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
-        let opts = req.params.get(1).cloned().unwrap_or(Value::Null);
-        let mut result = serde_json::Map::new();
-        for ext in exts {
-            match ext.as_str() {
-                "version-rolling" => {
-                    let theirs = opts.get("version-rolling.mask").and_then(Value::as_str)
-                        .and_then(crate::codec::parse_hex_u32).unwrap_or(u32::MAX);
-                    let granted = theirs & gnb_smh::sha256d::BIP320_VERSION_MASK;
-                    self.version_mask = Some(granted);
-                    result.insert("version-rolling".into(), json!(true));
-                    result.insert("version-rolling.mask".into(), json!(format!("{granted:08x}")));
-                }
-                "minimum-difficulty" => {
-                    let v = opts.get("minimum-difficulty.value").and_then(Value::as_f64).unwrap_or(0.0);
-                    let _ = self.suggest(v);
-                    result.insert("minimum-difficulty".into(), json!(true));
-                }
-                other => {
-                    result.insert(other.to_string(), json!(false));
-                }
-            }
-        }
-        Reaction { send: vec![result_line(&req.id, Value::Object(result))], ..Default::default() }
+    fn refuse_authorize(&self, req: &Request, msg: &str) -> Reaction {
+        Reaction { send: vec![error_line(&req.id, error_codes::UNAUTHORIZED, msg)], ..Default::default() }
     }
 
     fn authorize(&mut self, req: &Request, current: Option<&Published>) -> Reaction {
         let user = req.params.first().and_then(Value::as_str).unwrap_or("").trim().to_string();
-        let account = crate::addr::username_address(&user).to_string();
-        if !self.cfg.any_user {
-            if let Err(e) = crate::addr::script_for(&account, self.cfg.network) {
-                let msg = format!("username must be an ObenBlock address ({e}): <address> or <address>.<worker>");
-                return Reaction { send: vec![error_line(&req.id, error_codes::UNAUTHORIZED, &msg)], ..Default::default() };
-            }
-        }
         if user.is_empty() || user.len() > 256 {
-            return Reaction { send: vec![error_line(&req.id, error_codes::UNAUTHORIZED, "empty or oversized username")],
-                              ..Default::default() };
+            return self.refuse_authorize(req, "empty or oversized username");
+        }
+        let account = crate::addr::username_address(&user).to_string();
+        let script = match (crate::addr::script_for(&account, self.cfg.network), self.cfg.payout_mode) {
+            (Ok(s), PayoutMode::Miner) => s,
+            (Ok(_), PayoutMode::Pool) => self.cfg.payout.script_pubkey.clone(),
+            (Err(_), _) if self.cfg.any_user => self.cfg.payout.script_pubkey.clone(),
+            (Err(e), _) => {
+                return self.refuse_authorize(req, &format!(
+                    "username must be an ObenBlock address ({e}): <address> or <address>.<worker>"));
+            }
+        };
+        if self.script.as_deref() != Some(script.as_slice()) {
+            let Some(lease) = self.demand.register(&script) else {
+                return self.refuse_authorize(req, "too many distinct payout addresses are being mined to; try again later");
+            };
+            self._lease = Some(lease);
         }
         if let Some(pass) = req.params.get(1).and_then(Value::as_str) {
             for part in pass.split([',', ';', ' ']) {
@@ -291,23 +266,35 @@ impl Session {
                 }
             }
         }
-        let was_ready = self.ready();
-        if self.account.is_none() {
+        let first = self.account.is_none();
+        if first {
             self.metrics.workers_authorized.fetch_add(1, Ordering::Relaxed);
         }
+        let pays = if script == self.cfg.payout.script_pubkey { self.cfg.payout.address.clone() } else { account.clone() };
+        log::info!("{}: authorized {user} (difficulty {}, blocks pay {pays})", self.id, self.vardiff.current());
         self.account = Some(account);
         self.worker_name = user;
-        log::info!("{}: authorized {} (difficulty {})", self.id, self.worker_name, self.vardiff.current());
+        self.script = Some(script);
         let mut send = vec![result_line(&req.id, json!(true))];
-        if !was_ready && self.ready() {
-            send.extend(self.start_work(current));
+        if first {
+            // HandleAuthorize: the extranonce follows the answer.
+            if !self.extranonce.is_empty() {
+                send.push(notification_line(&Value::Null, methods::SET_EXTRANONCE,
+                                            dialect::set_extranonce_params(self.agent, &self.extranonce)));
+            }
+            // The reference sends the difficulty with the first job; here it
+            // goes out at once, so a miner has it even while the node is slow.
+            send.push(self.set_difficulty_line());
+        }
+        if let Some(p) = current {
+            send.extend(self.on_publication(p));
         }
         Reaction { send, ..Default::default() }
     }
 
-    /// A client difficulty hint (`mining.suggest_difficulty`, `d=`,
-    /// `minimum-difficulty`): honoured only until the first credited share,
-    /// so a client cannot pin itself back to the floor once vardiff runs.
+    /// A client difficulty hint (`mining.suggest_difficulty`, `d=`):
+    /// honoured only until the first credited share, so a client cannot pin
+    /// itself back to the floor once vardiff runs.
     fn suggest(&mut self, d: f64) -> bool {
         if self.credited_any {
             return false;
@@ -315,17 +302,15 @@ impl Session {
         self.vardiff.suggest(d)
     }
 
-    fn reject(&mut self, id: &Value, outcome: ShareOutcome, message: &str) -> Reaction {
-        let counts = !matches!(outcome, ShareOutcome::Stale);
-        if counts {
+    fn reject(&mut self, id: &Value, outcome: ShareOutcome) -> Reaction {
+        if !matches!(outcome, ShareOutcome::Stale) {
             self.bad_streak = self.bad_streak.saturating_add(1);
         }
-        let code = match &outcome {
-            ShareOutcome::Stale => error_codes::JOB_NOT_FOUND_OR_STALE,
-            ShareOutcome::Duplicate => error_codes::DUPLICATE_SHARE,
-            ShareOutcome::LowDifficulty => error_codes::LOW_DIFFICULTY,
-            ShareOutcome::Rejected { code, .. } => *code,
-            _ => error_codes::OTHER,
+        let (code, text) = match &outcome {
+            ShareOutcome::Stale => (error_codes::JOB_NOT_FOUND_OR_STALE, error_texts::JOB_NOT_FOUND),
+            ShareOutcome::Duplicate => (error_codes::DUPLICATE_SHARE, error_texts::DUPLICATE_SHARE),
+            ShareOutcome::LowDifficulty => (error_codes::LOW_DIFFICULTY, error_texts::LOW_DIFFICULTY),
+            _ => (error_codes::OTHER, error_texts::OTHER),
         };
         self.metrics.record_outcome(&outcome, 0.0);
         if let Some(a) = &self.account {
@@ -335,60 +320,64 @@ impl Session {
         if close {
             log::warn!("{}: closing after {} consecutive refused submits", self.id, self.bad_streak);
         }
-        Reaction { send: vec![error_line(id, code, message)], close, ..Default::default() }
+        Reaction { send: vec![error_line(id, code, text)], close, ..Default::default() }
     }
 
-    fn submit(&mut self, req: &Request, now_unix: u64) -> Reaction {
-        if !self.subscribed {
-            return Reaction { send: vec![error_line(&req.id, error_codes::NOT_SUBSCRIBED, "not subscribed")], ..Default::default() };
-        }
+    fn malformed(&mut self, id: &Value, why: &str) -> Reaction {
+        log::debug!("{}: malformed submit: {why}", self.id);
+        self.reject(id, ShareOutcome::Rejected { code: error_codes::OTHER, message: why.to_string() })
+    }
+
+    fn submit(&mut self, req: &Request) -> Reaction {
         let Some(account) = self.account.clone() else {
             return Reaction { send: vec![error_line(&req.id, error_codes::UNAUTHORIZED, "unauthorized worker")], ..Default::default() };
         };
-        let s = match parse_submit(&req.params) {
-            Ok(s) => s,
-            Err(e) => {
-                return self.reject(&req.id, ShareOutcome::Rejected { code: error_codes::OTHER, message: e.clone() }, &e);
-            }
-        };
-        let Some(job) = self.jobs.get(&s.job_id).cloned() else {
-            return self.reject(&req.id, ShareOutcome::Stale, "job not found (stale)");
-        };
-        let en2: [u8; EXTRANONCE2_LEN] = match s.extranonce2.as_slice().try_into() {
-            Ok(e) => e,
-            Err(_) => {
-                let m = format!("extranonce2 must be {EXTRANONCE2_LEN} bytes");
-                return self.reject(&req.id, ShareOutcome::Rejected { code: error_codes::OTHER, message: m.clone() }, &m);
-            }
-        };
-        if let Err(why) = job.check_time(s.ntime, now_unix, MAX_FUTURE_SECS) {
-            return self.reject(&req.id, ShareOutcome::Stale, why);
+        if req.params.len() < 3 {
+            return self.malformed(&req.id, "submit needs [worker, job_id, nonce]");
         }
-        let mask = self.version_mask.unwrap_or(job.version_mask) & job.version_mask;
-        let rolled = s.version_bits.map(|v| v & mask);
-        let share = match job.share_header(&self.en1, &en2, s.ntime, s.nonce, rolled) {
-            Ok(h) => h,
-            Err(e) => return self.reject(&req.id, ShareOutcome::Rejected { code: error_codes::OTHER, message: e.clone() }, &e),
+        let Some(job_id) = dialect::parse_job_id(&req.params[1]) else {
+            return self.malformed(&req.id, "the job id is not a decimal number");
         };
-        let key: SeenKey = share.id;
-        if self.seen.contains(&key) {
-            return self.reject(&req.id, ShareOutcome::Duplicate, "duplicate share");
-        }
+        let Some(nonce_str) = req.params[2].as_str() else {
+            return self.malformed(&req.id, "the nonce is not a string");
+        };
+        let Some(named) = self.jobs.get(job_id).cloned() else {
+            return self.reject(&req.id, ShareOutcome::Stale);
+        };
+        let nonce = match dialect::complete_nonce(&self.extranonce, nonce_str) {
+            Ok(n) => n,
+            Err(e) => return self.malformed(&req.id, &e),
+        };
 
         let now = Instant::now();
         let announced = match self.vardiff.grace(now) {
             Some(g) => g.min(self.vardiff.current()),
             None => self.vardiff.current(),
         };
-        let meets_block = meets_target(&share.id, &job.target);
-        let meets_share = meets_target(&share.id, &difficulty_to_target(announced));
-
-        if !meets_block && !meets_share {
-            let mut r = self.reject(&req.id, ShareOutcome::LowDifficulty, "low difficulty share");
-            if self.vardiff.note_low_share(id_difficulty(&share.id)).is_some() {
-                r.send.push(self.set_difficulty_line());
-            }
-            return r;
+        let share_target = difficulty_to_target(announced);
+        // The named job first, then the other recent ones (module docs).
+        let named_pow = named.pow_hash(nonce);
+        let judge = |job: &Arc<ObbJob>, pow: [u8; 32]| {
+            let (block, share) = (meets_target(&pow, &job.target), meets_share_target(&pow, &share_target));
+            (block || share).then(|| (job.clone(), pow, block, share))
+        };
+        let hit = judge(&named, named_pow).or_else(|| {
+            self.jobs.others(job_id).find_map(|(other_id, job)| {
+                let r = judge(job, job.pow_hash(nonce));
+                if r.is_some() {
+                    log::debug!("{}: nonce {nonce:016x} named job {job_id} but solves job {other_id}", self.id);
+                }
+                r
+            })
+        });
+        let Some((job, pow, meets_block, meets_share)) = hit else {
+            // Vardiff moves down only as fast as the next job announces it.
+            let _ = self.vardiff.note_low_share(pow_difficulty(&named_pow));
+            return self.reject(&req.id, ShareOutcome::LowDifficulty);
+        };
+        let key: SeenKey = pow;
+        if self.seen.contains(&key) {
+            return self.reject(&req.id, ShareOutcome::Duplicate);
         }
 
         // Only now, with the proof checked, is the share remembered: a
@@ -403,32 +392,21 @@ impl Session {
         self.bad_streak = 0;
         self.credited_any = true;
 
-        let mut send = vec![result_line(&req.id, json!(true))];
         let mut block = None;
         let outcome = if meets_block {
-            match job.block_for(&self.en1, &en2, &share, s.ntime, s.nonce) {
-                Ok(b) => {
-                    block = Some(BlockFound {
-                        job: job.clone(), block: b, version: share.version, time: s.ntime, nonce: s.nonce,
-                        extranonce: ObbJob::extranonce(&self.en1, &en2), id: share.id, account: account.clone(),
-                    });
-                    ShareOutcome::Block
-                }
-                Err(e) => {
-                    log::error!("{}: block candidate could not be assembled: {e}", self.id);
-                    ShareOutcome::Accepted
-                }
-            }
+            block = Some(BlockFound { job: job.clone(), nonce, id: job.header(nonce).id(), account: account.clone() });
+            ShareOutcome::Block
         } else {
             ShareOutcome::Accepted
         };
-        let credited = if meets_share { announced } else { id_difficulty(&share.id).min(announced) };
+        let credited = if meets_share { announced } else { pow_difficulty(&pow).min(announced) };
         self.metrics.record_outcome(&outcome, credited);
-        self.ledger.record(account, &job.job_id, Some(credited), &outcome);
-        if meets_share && self.vardiff.on_accepted(now, announced).is_some() {
-            send.push(self.set_difficulty_line());
+        self.ledger.record(account, "", Some(credited), &outcome);
+        if meets_share {
+            // A retarget is announced with the next job, as in the reference.
+            let _ = self.vardiff.on_accepted(now, announced);
         }
-        Reaction { send, block, close: false }
+        Reaction { send: vec![result_line(&req.id, json!(true))], block, close: false }
     }
 }
 
@@ -440,27 +418,30 @@ pub struct Shared {
     pub ledger: Arc<PplnsLedger>,
     pub rpc: RpcClient,
     pub jobs: watch::Receiver<Option<Published>>,
-    pub wake: Arc<Notify>,
+    pub demand: Arc<PayoutDemand>,
+    /// Signalled after a block was submitted: refresh every job.
+    pub block_found: Arc<Notify>,
 }
 
 /// Submit a found block and record the node's verdict.
-pub async fn submit_found_block(rpc: &RpcClient, metrics: &Metrics, wake: &Notify, found: &BlockFound) {
-    log::info!("BLOCK candidate at height {} id {} (worker {}): submitting", found.job.height, hex::encode(found.id),
-               found.account);
-    match rpc.submit_block(&found.block, found.version, found.time, found.nonce, Some(&found.extranonce)).await {
+pub async fn submit_found_block(rpc: &RpcClient, metrics: &Metrics, block_found: &Notify, found: &BlockFound) {
+    let job = &found.job;
+    log::info!("BLOCK candidate at height {} id {} nonce {:016x} (worker {}): submitting", job.height, hex::encode(found.id),
+               found.nonce, found.account);
+    match rpc.submit_block(&job.block_hex, job.version, job.time, found.nonce, Some(&job.extranonce)).await {
         Ok(hash) => {
             metrics.blocks_accepted.fetch_add(1, Ordering::Relaxed);
-            log::info!("BLOCK accepted by the node: {hash} (height {})", found.job.height);
+            log::info!("BLOCK accepted by the node: {hash} (height {})", job.height);
         }
         Err(e) => {
             metrics.blocks_rejected.fetch_add(1, Ordering::Relaxed);
             if !matches!(e, PoolError::Node(_)) {
                 metrics.rpc_failures.fetch_add(1, Ordering::Relaxed);
             }
-            log::error!("BLOCK refused at height {}: {e}", found.job.height);
+            log::error!("BLOCK refused at height {}: {e}", job.height);
         }
     }
-    wake.notify_one();
+    block_found.notify_one();
 }
 
 async fn read_line_until<R: AsyncBufRead + Unpin>(reader: &mut LineReader<R>, deadline: tokio::time::Instant, what: &str)
@@ -473,11 +454,12 @@ async fn read_line_until<R: AsyncBufRead + Unpin>(reader: &mut LineReader<R>, de
 }
 
 /// Serve one connection until it closes.
-pub async fn serve(stream: TcpStream, id: WorkerId, en1: [u8; 4], mut shared: Shared) -> Result<(), PoolError> {
+pub async fn serve(stream: TcpStream, id: WorkerId, extranonce: String, mut shared: Shared) -> Result<(), PoolError> {
     let _ = stream.set_nodelay(true);
     let (rd, mut wr) = stream.into_split();
     let mut reader = LineReader::new(BufReader::new(rd));
-    let mut session = Session::new(id, en1, shared.cfg.clone(), shared.metrics.clone(), shared.ledger.clone());
+    let mut session = Session::new(id, extranonce, shared.cfg.clone(), shared.metrics.clone(), shared.ledger.clone(),
+                                   shared.demand.clone());
     let started = tokio::time::Instant::now();
     let mut idle_deadline = started + shared.cfg.idle_timeout;
     let mut tick = tokio::time::interval(Duration::from_secs(5));
@@ -485,47 +467,54 @@ pub async fn serve(stream: TcpStream, id: WorkerId, en1: [u8; 4], mut shared: Sh
     // Jobs already published before this connection count as seen; the
     // current one is sent on authorization.
     let _ = shared.jobs.borrow_and_update();
-    loop {
-        let deadline = if session.is_subscribed() && session.is_authorized() {
+    let result = loop {
+        // A connection that has not authorized within the handshake timeout
+        // is closed (the reference: 20 s without a miner address).
+        let deadline = if session.is_authorized() {
             idle_deadline
         } else {
             idle_deadline.min(started + shared.cfg.handshake_timeout)
         };
         let out: Vec<String>;
         tokio::select! {
-            r = read_line_until(&mut reader, deadline, "connection idle or handshake not completed") => {
-                let Some(line) = r? else { break };
+            r = read_line_until(&mut reader, deadline, "connection idle or not authorized in time") => {
+                let line = match r {
+                    Ok(Some(l)) => l,
+                    Ok(None) => break Ok(()),
+                    Err(e) => break Err(e),
+                };
                 shared.metrics.bytes_in.fetch_add(line.len() as u64, Ordering::Relaxed);
                 idle_deadline = tokio::time::Instant::now() + shared.cfg.idle_timeout;
                 let current = shared.jobs.borrow().clone();
-                let reaction = session.handle_line(&line, current.as_ref(), unix_now());
+                let reaction = session.handle_line(&line, current.as_ref());
                 if let Some(found) = reaction.block {
-                    let (rpc, metrics, wake) = (shared.rpc.clone(), shared.metrics.clone(), shared.wake.clone());
+                    let (rpc, metrics, wake) = (shared.rpc.clone(), shared.metrics.clone(), shared.block_found.clone());
                     tokio::spawn(async move { submit_found_block(&rpc, &metrics, &wake, &found).await });
                 }
                 if reaction.close {
-                    write_all(&mut wr, &reaction.send, &shared.metrics).await?;
-                    break;
+                    break write_all(&mut wr, &reaction.send, &shared.metrics).await;
                 }
                 out = reaction.send;
             }
             changed = shared.jobs.changed() => {
                 if changed.is_err() {
-                    break; // the template source stopped
+                    break Ok(()); // the template source stopped
                 }
                 let p = shared.jobs.borrow_and_update().clone();
-                out = match p { Some(p) => session.on_job(&p), None => Vec::new() };
+                out = match p { Some(p) => session.on_publication(&p), None => Vec::new() };
             }
             _ = tick.tick() => {
                 out = session.on_tick(Instant::now());
             }
         }
-        write_all(&mut wr, &out, &shared.metrics).await?;
-    }
+        if let Err(e) = write_all(&mut wr, &out, &shared.metrics).await {
+            break Err(e);
+        }
+    };
     if session.is_authorized() {
         shared.metrics.workers_authorized.fetch_sub(1, Ordering::Relaxed);
     }
-    Ok(())
+    result
 }
 
 async fn write_all(wr: &mut (impl AsyncWriteExt + Unpin), lines: &[String], metrics: &Metrics) -> Result<(), PoolError> {
@@ -550,393 +539,469 @@ async fn write_all(wr: &mut (impl AsyncWriteExt + Unpin), lines: &[String], metr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::job::tests::{template_from_vector, vector_extranonce};
+    use crate::dialect::NotifiedJob;
+    use crate::job::tests::job_of;
     use crate::types::Network;
-    use crate::validator::{bitcoin_merkle_root, block_id, header80, sha256d, stratum_word_swap};
+    use crate::validator::PowState;
+    use sha3::{Digest, Sha3_256};
 
     const MAIN_ADDR: &str = "obb1q0000000000000000000000000000000000000000335d2ee7";
+    /// The script the vector jobs pay (20 × 0x76).
+    const POOL_SCRIPT: [u8; 20] = [0x76; 20];
+    const EN: &str = "00ab";
+    /// Network difficulty of the test job, and the share difficulties around it.
+    const NET: i32 = -24;
+    const SHARE: i32 = -28;
+    const FLOOR: i32 = -31;
+
+    fn d(exp: i32) -> f64 {
+        2f64.powi(exp)
+    }
 
     fn cfg() -> Arc<StratumConfig> {
         Arc::new(StratumConfig {
             network: Network::Mainnet,
-            vardiff_initial: 1e-9,
-            vardiff_min: 1e-12,
+            payout: crate::types::Payout { address: "pool".into(), script_pubkey: POOL_SCRIPT.to_vec() },
+            vardiff_initial: d(SHARE),
+            vardiff_min: d(FLOOR),
             pplns_window_shares: 100,
             ..StratumConfig::default()
         })
     }
 
-    fn published(clean: bool) -> Published {
-        let job = ObbJob::from_template(&template_from_vector(0), vector_extranonce(0), "j1".into()).unwrap();
-        Published { job: Arc::new(job), clean_jobs: clean }
+    /// A mainnet key-hash address (`obb1q ‖ hex(hash ‖ SHA3(SHA3(hash))[:4])`).
+    fn main_address(hash: [u8; 20]) -> String {
+        let check = Sha3_256::digest(Sha3_256::digest(hash));
+        format!("obb1q{}{}", hex::encode(hash), hex::encode(&check[..4]))
     }
 
-    fn session_with(cfg: Arc<StratumConfig>) -> (Session, Arc<Metrics>, Arc<PplnsLedger>) {
+    /// Vector job 0 with a block target of difficulty 2^NET (the vector's own
+    /// bits are the regtest limit, which about every other hash meets), and
+    /// its time moved by `dt`.
+    fn job(dt: u64) -> ObbJob {
+        let mut j = job_of(0);
+        j.target = difficulty_to_target(d(NET));
+        j.net_difficulty = d(NET);
+        j.time += dt;
+        j.state = PowState::new(&j.pre_pow_hash, j.time).unwrap();
+        j
+    }
+
+    fn published(job: ObbJob) -> Published {
+        let mut p = Published::default();
+        p.jobs.insert(job.script_pubkey.clone(), Arc::new(job));
+        p
+    }
+
+    fn session_with(cfg: Arc<StratumConfig>, extranonce: &str) -> (Session, Arc<Metrics>, Arc<PplnsLedger>) {
         let m = Arc::new(Metrics::new());
         let l = Arc::new(PplnsLedger::new(&cfg));
-        (Session::new(WorkerId(1), [0xde, 0xad, 0xbe, 0xef], cfg, m.clone(), l.clone()), m, l)
-    }
-
-    fn ready_session(rolling: bool) -> (Session, Arc<Metrics>, Arc<PplnsLedger>, Published) {
-        let (mut s, m, l) = session_with(cfg());
-        let p = published(true);
-        if rolling {
-            s.handle_line(r#"{"id":0,"method":"mining.configure","params":[["version-rolling"],{"version-rolling.mask":"ffffffff"}]}"#, None, 0);
-        }
-        s.handle_line(r#"{"id":1,"method":"mining.subscribe","params":["test"]}"#, Some(&p), 0);
-        let r = s.handle_line(&format!(r#"{{"id":2,"method":"mining.authorize","params":["{MAIN_ADDR}.rig1","x"]}}"#), Some(&p), 0);
-        assert!(r.send.iter().any(|l| l.contains("mining.notify")), "work starts on authorize");
-        (s, m, l, p)
+        let dm = PayoutDemand::new(cfg.payout.script_pubkey.clone(), cfg.max_payout_scripts, Arc::new(Notify::new()));
+        (Session::new(WorkerId(1), extranonce.into(), cfg, m.clone(), l.clone(), dm), m, l)
     }
 
     fn v(line: &str) -> Value {
         serde_json::from_str(line).unwrap()
     }
 
-    #[test]
-    fn subscribe_advertises_the_extranonce() {
-        let (mut s, _, _) = session_with(cfg());
-        let r = s.handle_line(r#"{"id":1,"method":"mining.subscribe","params":["bmminer/2.0.0"]}"#, None, 0);
-        let res = v(&r.send[0]);
-        assert_eq!(res["result"][1], json!("deadbeef"));
-        assert_eq!(res["result"][2], json!(4));
-        assert_eq!(res["result"][0][1][0], json!("mining.notify"));
+    fn authorize_line(id: u64) -> String {
+        format!(r#"{{"id":{id},"method":"mining.authorize","params":["{MAIN_ADDR}.rig1","x"]}}"#)
+    }
+
+    /// A session of `agent`, authorized, holding [`job`]`(0)` under job id 1.
+    fn ready_session(agent: &str) -> (Session, Arc<Metrics>, Arc<PplnsLedger>, Arc<ObbJob>) {
+        let (mut s, m, l) = session_with(cfg(), EN);
+        let p = published(job(0));
+        s.handle_line(&format!(r#"{{"id":1,"method":"mining.subscribe","params":["{agent}"]}}"#), Some(&p));
+        let r = s.handle_line(&authorize_line(2), Some(&p));
+        assert!(r.send.iter().any(|l| l.contains("mining.notify")), "work starts on authorize");
+        let j = p.job_for(&POOL_SCRIPT).unwrap().clone();
+        (s, m, l, j)
+    }
+
+    /// A nonce under prefix [`EN`] for which `want(nonce)` holds, and its
+    /// miner part as the 12 hex digits a miner sends.
+    fn find_nonce(want: impl Fn(u64) -> bool) -> (u64, String) {
+        let prefix = u64::from_str_radix(EN, 16).unwrap() << 48;
+        let n = (0u64..5_000_000).find(|n| want(prefix | n)).expect("a nonce");
+        (prefix | n, format!("{n:012x}"))
+    }
+
+    fn is_share(s: &Session, job: &ObbJob, nonce: u64) -> bool {
+        meets_share_target(&job.pow_hash(nonce), &difficulty_to_target(s.difficulty()))
+    }
+
+    fn is_block(job: &ObbJob, nonce: u64) -> bool {
+        meets_target(&job.pow_hash(nonce), &job.target)
+    }
+
+    fn submit_line(id: u64, job_id: &str, nonce: &str) -> String {
+        format!(r#"{{"id":{id},"method":"mining.submit","params":["{MAIN_ADDR}.rig1","{job_id}","{nonce}"]}}"#)
+    }
+
+    fn err_of(r: &Reaction) -> Value {
+        v(&r.send[0])["error"].clone()
+    }
+
+    fn accepted(r: &Reaction) -> bool {
+        v(&r.send[0])["result"] == json!(true)
     }
 
     #[test]
-    fn configure_grants_bip320_rolling_and_declines_the_rest() {
-        let (mut s, _, _) = session_with(cfg());
-        let r = s.handle_line(r#"{"id":0,"method":"mining.configure","params":[["version-rolling","minimum-difficulty","subscribe-extranonce","obenblock-root"],{"version-rolling.mask":"ffffffff","version-rolling.min-bit-count":2,"minimum-difficulty.value":2048}]}"#, None, 0);
-        let res = &v(&r.send[0])["result"];
-        assert_eq!(res["version-rolling"], json!(true));
-        assert_eq!(res["version-rolling.mask"], json!("1fffe000"));
-        assert_eq!(res["minimum-difficulty"], json!(true));
-        assert_eq!(res["subscribe-extranonce"], json!(false));
-        assert_eq!(res["obenblock-root"], json!(false), "the retired root extension is declined");
-        assert_eq!(s.difficulty(), 2048.0);
-        // A narrower miner mask is intersected.
-        let (mut s2, _, _) = session_with(cfg());
-        let r = s2.handle_line(r#"{"id":0,"method":"mining.configure","params":[["version-rolling"],{"version-rolling.mask":"00ffe000"}]}"#, None, 0);
-        assert_eq!(v(&r.send[0])["result"]["version-rolling.mask"], json!("00ffe000"));
+    fn subscribe_answers_in_the_firmware_family_form() {
+        let (mut s, _, _) = session_with(cfg(), EN);
+        let r = s.handle_line(r#"{"id":1,"method":"mining.subscribe","params":["IceRiverMiner-v1.1","EthereumStratum/1.0.0"]}"#, None);
+        assert_eq!(r.send, vec![r#"{"id":1,"result":[true,"EthereumStratum/1.0.0"],"error":null}"#]);
+        let (mut s, _, _) = session_with(cfg(), EN);
+        let r = s.handle_line(r#"{"id":"x","method":"mining.subscribe","params":["GodMiner/2.0.0"]}"#, None);
+        assert_eq!(r.send, vec![r#"{"id":"x","result":[null,"00ab",6],"error":null}"#]);
+        assert!(s.is_subscribed() && !s.is_authorized());
+        // No params at all: the default form.
+        let (mut s, _, _) = session_with(cfg(), EN);
+        let r = s.handle_line(r#"{"id":1,"method":"mining.subscribe","params":[]}"#, None);
+        assert_eq!(v(&r.send[0])["result"], json!([true, "EthereumStratum/1.0.0"]));
     }
 
     #[test]
-    fn authorize_requires_an_obenblock_address_of_the_network() {
-        for bad in ["x", "", "bc1qjpnqq4f6hjh2n39tzwy8ttrj4h78yx22retkyk", "obb1t0000000000000000000000000000000000000000335d2ee7"] {
-            let (mut s, _, _) = session_with(cfg());
-            let r = s.handle_line(&format!(r#"{{"id":2,"method":"mining.authorize","params":["{bad}","x"]}}"#), None, 0);
-            assert_eq!(v(&r.send[0])["error"][0], json!(24), "{bad:?}");
-            assert!(!s.is_authorized());
-        }
+    fn authorize_starts_work_in_the_reference_order() {
+        let (mut s, m, _) = session_with(cfg(), EN);
+        let p = published(job(0));
+        s.handle_line(r#"{"id":1,"method":"mining.subscribe","params":["lolMiner 1.76"]}"#, Some(&p));
+        let r = s.handle_line(&authorize_line(2), Some(&p));
+        assert_eq!(r.send.len(), 4);
+        assert_eq!(r.send[0], r#"{"id":2,"result":true,"error":null}"#);
+        assert_eq!(r.send[1], r#"{"id":null,"jsonrpc":"2.0","method":"mining.set_extranonce","params":["00ab"]}"#);
+        let sd = v(&r.send[2]);
+        assert_eq!((sd["method"].as_str(), sd["params"][0].as_f64()), (Some("mining.set_difficulty"), Some(d(SHARE))));
+        let n = v(&r.send[3]);
+        assert_eq!((n["method"].as_str(), n["id"].as_u64(), n["jsonrpc"].as_str()), (Some("mining.notify"), Some(1), Some("2.0")));
+        let j = job(0);
+        assert_eq!(n["params"], json!(["1", dialect::job_words(&j.pre_pow_hash), j.time]));
+        assert_eq!(NotifiedJob::parse(&n["params"]).unwrap().pre_pow_hash, j.pre_pow_hash);
+        assert_eq!(m.snapshot().workers_authorized, 1);
+        assert_eq!(s.script(), Some(&POOL_SCRIPT[..]));
+    }
+
+    #[test]
+    fn bitmain_and_big_job_agents_get_their_forms() {
+        let (mut s, _, _) = session_with(cfg(), EN);
+        let p = published(job(0));
+        s.handle_line(r#"{"id":1,"method":"mining.subscribe","params":["GodMiner/2.0.0"]}"#, Some(&p));
+        let r = s.handle_line(&authorize_line(2), Some(&p));
+        assert_eq!(r.send[1], r#"{"id":null,"jsonrpc":"2.0","method":"mining.set_extranonce","params":["00ab",6]}"#);
+        assert!(v(&r.send[3])["params"][1].is_array(), "Bitmain takes the word form");
+
+        let (mut s, _, _) = session_with(cfg(), EN);
+        s.handle_line(r#"{"id":1,"method":"mining.subscribe","params":["IceRiverMiner-v1.1"]}"#, Some(&p));
+        let r = s.handle_line(&authorize_line(2), Some(&p));
+        let j = job(0);
+        assert_eq!(v(&r.send[3])["params"], json!(["1", dialect::big_job(&j.pre_pow_hash, j.time)]));
+        assert_eq!(r.send[1], r#"{"id":null,"jsonrpc":"2.0","method":"mining.set_extranonce","params":["00ab"]}"#);
+    }
+
+    #[test]
+    fn a_miner_may_authorize_without_subscribing_and_no_prefix_means_no_set_extranonce() {
+        let (mut s, _, _) = session_with(cfg(), "");
+        let r = s.handle_line(&authorize_line(1), Some(&published(job(0))));
+        let methods: Vec<String> = r.send[1..].iter().map(|l| v(l)["method"].as_str().unwrap().to_string()).collect();
+        assert_eq!(methods, vec!["mining.set_difficulty", "mining.notify"]);
+    }
+
+    #[test]
+    fn work_waits_for_the_first_job() {
+        let (mut s, _, _) = session_with(cfg(), EN);
+        let r = s.handle_line(&authorize_line(1), None);
+        assert!(!r.send.iter().any(|l| l.contains("mining.notify")));
+        let out = s.on_publication(&published(job(0)));
+        assert_eq!(out.len(), 1, "the difficulty was announced on authorize: {out:?}");
+        assert!(out[0].contains("mining.notify"));
+    }
+
+    #[test]
+    fn foreign_usernames_are_refused_unless_any_user() {
+        let (mut s, _, _) = session_with(cfg(), EN);
+        let r = s.handle_line(r#"{"id":2,"method":"mining.authorize","params":["bc1qsomething.rig","x"]}"#, None);
+        assert_eq!(err_of(&r)[0], json!(24));
+        assert!(!s.is_authorized());
+        let r = s.handle_line(r#"{"id":2,"method":"mining.authorize","params":["","x"]}"#, None);
+        assert_eq!(err_of(&r)[0], json!(24));
         let any = Arc::new(StratumConfig { any_user: true, ..(*cfg()).clone() });
-        let (mut s, _, _) = session_with(any);
-        let r = s.handle_line(r#"{"id":2,"method":"mining.authorize","params":["rental-user.1","x"]}"#, None, 0);
-        assert_eq!(v(&r.send[0])["result"], json!(true));
+        let (mut s, _, _) = session_with(any, EN);
+        let r = s.handle_line(r#"{"id":2,"method":"mining.authorize","params":["rental-user-17","x"]}"#, None);
+        assert!(accepted(&r));
+        assert_eq!(s.script(), Some(&POOL_SCRIPT[..]));
     }
 
     #[test]
-    fn password_difficulty_hint_is_applied() {
-        let (mut s, _, _) = session_with(Arc::new(StratumConfig { vardiff_min: 1.0, ..(*cfg()).clone() }));
-        s.handle_line(&format!(r#"{{"id":2,"method":"mining.authorize","params":["{MAIN_ADDR}","x,d=500000"]}}"#), None, 0);
-        assert_eq!(s.difficulty(), 500_000.0);
+    fn payout_modes_choose_the_script() {
+        assert_eq!(main_address([0; 20]), MAIN_ADDR);
+        // Pool: the configured script, whatever address the miner names.
+        let (s, ..) = ready_session("x");
+        assert_eq!(s.script(), Some(&POOL_SCRIPT[..]));
+        // Miner: the authorized address's own script, and its own job.
+        let c = Arc::new(StratumConfig { payout_mode: PayoutMode::Miner, max_payout_scripts: 2, ..(*cfg()).clone() });
+        let (mut s, _, _) = session_with(c.clone(), EN);
+        let mut p = published(job(0));
+        let r = s.handle_line(&authorize_line(1), Some(&p));
+        assert!(accepted(&r));
+        assert_eq!(s.script(), Some(&[0u8; 20][..]), "MAIN_ADDR is the all-zero key hash");
+        assert!(!r.send.iter().any(|l| l.contains("mining.notify")), "no job for that script yet");
+        assert_eq!(s.demand.scripts().len(), 2, "the template source now fetches a job for it");
+        let mut own = job(0);
+        own.script_pubkey = vec![0; 20];
+        own.pre_pow_hash = [9; 32];
+        p.jobs.insert(vec![0; 20], Arc::new(own));
+        let out = s.on_publication(&p);
+        assert_eq!(NotifiedJob::parse(&v(out.last().unwrap())["params"]).unwrap().pre_pow_hash, [9; 32]);
+        // A third distinct script is over the cap until a connection leaves.
+        let mut s2 = Session::new(WorkerId(2), "00ac".into(), c.clone(), Arc::new(Metrics::new()),
+                                  Arc::new(PplnsLedger::new(&c)), s.demand.clone());
+        let other = format!(r#"{{"id":1,"method":"mining.authorize","params":["{}"]}}"#, main_address([1; 20]));
+        let r = s2.handle_line(&other, None);
+        assert_eq!(err_of(&r)[0], json!(24), "{r:?}");
+        assert!(!s2.is_authorized());
+        drop(s);
+        assert_eq!(s2.demand.scripts().len(), 1, "a closed connection releases its script");
+        assert!(accepted(&s2.handle_line(&other, None)));
+        assert_eq!(s2.script(), Some(&[1u8; 20][..]));
     }
 
     #[test]
-    fn work_starts_with_set_difficulty_then_a_clean_notify() {
-        let (mut s, _, _) = session_with(cfg());
-        let p = published(false);
-        s.handle_line(&format!(r#"{{"id":2,"method":"mining.authorize","params":["{MAIN_ADDR}"]}}"#), Some(&p), 0);
-        let r = s.handle_line(r#"{"id":1,"method":"mining.subscribe","params":[]}"#, Some(&p), 0);
-        assert_eq!(v(&r.send[1])["method"], json!("mining.set_difficulty"));
-        let n = v(&r.send[2]);
-        assert_eq!(n["method"], json!("mining.notify"));
-        assert_eq!(n["params"][8], json!(true));
-        assert_eq!(n["params"].as_array().unwrap().len(), 9, "plain Stratum V1 notify");
-    }
-
-    /// Mine a share against a session's current job (Bitcoin's root), for a
-    /// target.
-    fn mine(s: &Session, job: &ObbJob, en2: [u8; 4], target: &crate::validator::Target) -> (u32, [u8; 32]) {
-        let root = job.merkle_root_for(&s.en1, &en2);
-        for nonce in 0u32.. {
-            let id = block_id(&header80(job.version, &job.parents_commitment, &root, job.time, job.bits, nonce));
-            if meets_target(&id, target) {
-                return (nonce, id);
-            }
-        }
-        unreachable!()
-    }
-
-    fn submit_line(id: u64, job: &str, en2: [u8; 4], ntime: u32, nonce: u32) -> String {
-        format!(r#"{{"id":{id},"method":"mining.submit","params":["{MAIN_ADDR}","{job}","{}","{ntime:08x}","{nonce:08x}"]}}"#,
-                hex::encode(en2))
-    }
-
-    #[test]
-    fn a_block_share_becomes_a_block_and_counts() {
-        let (mut s, m, l, p) = ready_session(true);
-        let job = p.job.clone();
-        let (nonce, id) = mine(&s, &job, [0, 0, 0, 1], &job.target);
-        let r = s.handle_line(&submit_line(9, &job.job_id, [0, 0, 0, 1], job.time, nonce), None, job.time as u64);
-        assert_eq!(v(&r.send[0])["result"], json!(true), "{:?}", r.send);
-        let found = r.block.expect("meets the block target");
-        assert_eq!(found.id, id);
-        assert_eq!(found.nonce, nonce);
-        assert_eq!(found.extranonce, [0xde, 0xad, 0xbe, 0xef, 0, 0, 0, 1]);
-        assert_eq!(m.snapshot().blocks_found, 1);
-        assert_eq!(l.totals().blocks, 1);
-        // The same share again is a duplicate.
-        let r = s.handle_line(&submit_line(10, &job.job_id, [0, 0, 0, 1], job.time, nonce), None, job.time as u64);
-        assert_eq!(v(&r.send[0])["error"][0], json!(22));
+    fn valid_share_is_accepted_and_credited() {
+        let (mut s, m, l, j) = ready_session("x");
+        let (nonce, part) = find_nonce(|n| is_share(&s, &j, n) && !is_block(&j, n));
+        let r = s.handle_line(&submit_line(4, "1", &part), None);
+        assert_eq!(r.send, vec![r#"{"id":4,"result":true,"error":null}"#]);
         assert!(r.block.is_none());
+        assert_eq!(nonce >> 48, 0x00ab);
+        assert_eq!((m.snapshot().shares_accepted, m.snapshot().blocks_found), (1, 0));
+        assert_eq!(l.totals().accepted, 1);
     }
 
     #[test]
-    fn shares_are_judged_on_the_header() {
-        let (mut s, m, _, p) = ready_session(true);
-        let job = p.job.clone();
-        let hard = Arc::new(StratumConfig { vardiff_initial: 1e6, vardiff_min: 1e6, ..(*cfg()).clone() });
-        s.vardiff = Vardiff::from_cfg(&hard);
-        // A nonce that misses both targets is low difficulty.
-        let root = job.merkle_root_for(&s.en1, &[0, 0, 0, 2]);
-        let miss = (0u32..).find(|&n| !meets_target(&block_id(&header80(job.version, &job.parents_commitment, &root,
-            job.time, job.bits, n)), &job.target)).unwrap();
-        let r = s.handle_line(&submit_line(3, &job.job_id, [0, 0, 0, 2], job.time, miss), None, job.time as u64);
-        assert_eq!(v(&r.send[0])["error"][0], json!(23));
+    fn a_share_that_meets_the_block_target_is_a_block() {
+        let (mut s, m, _, j) = ready_session("x");
+        let (nonce, part) = find_nonce(|n| is_block(&j, n));
+        let r = s.handle_line(&submit_line(4, "1", &part), None);
+        assert!(accepted(&r));
+        let b = r.block.expect("a block");
+        assert_eq!(b.nonce, nonce, "the connection's prefix completes the nonce");
+        assert_eq!(b.id, j.header(nonce).id());
+        assert!(Arc::ptr_eq(&b.job, &j));
+        assert_eq!((m.snapshot().shares_accepted, m.snapshot().blocks_found), (1, 1));
+    }
+
+    #[test]
+    fn a_block_below_the_share_difficulty_is_still_a_block() {
+        // A network easier than the difficulty floor (regtest with real firmware).
+        let c = Arc::new(StratumConfig { vardiff_initial: d(-20), vardiff_min: d(-20), ..(*cfg()).clone() });
+        let (mut s, m, _) = session_with(c, EN);
+        let j = job(0);
+        s.handle_line(&authorize_line(1), Some(&published(j.clone())));
+        assert_eq!(s.difficulty(), d(-20), "the floor stands above the network difficulty");
+        let (_, part) = find_nonce(|n| is_block(&j, n) && !is_share(&s, &j, n));
+        let r = s.handle_line(&submit_line(2, "1", &part), None);
+        assert!(accepted(&r) && r.block.is_some());
+        assert_eq!(m.snapshot().blocks_found, 1);
+    }
+
+    #[test]
+    fn low_difficulty_share_is_error_23() {
+        let (mut s, m, _, j) = ready_session("x");
+        let (_, part) = find_nonce(|n| !is_share(&s, &j, n) && !is_block(&j, n));
+        let r = s.handle_line(&submit_line(4, "1", &part), None);
+        assert_eq!(r.send, vec![r#"{"id":4,"result":null,"error":[23,"Invalid difficulty",null]}"#]);
+        assert!(r.block.is_none());
         assert_eq!(m.snapshot().shares_low_difficulty, 1);
-        // Unknown job: stale. Bad extranonce2 length: rejected.
-        let r = s.handle_line(&submit_line(4, "nope", [0, 0, 0, 2], job.time, miss), None, job.time as u64);
-        assert_eq!(v(&r.send[0])["error"][0], json!(21));
-        let r = s.handle_line(&format!(r#"{{"id":5,"method":"mining.submit","params":["a","{}","00","{:08x}","00000000"]}}"#,
-                                       job.job_id, job.time), None, job.time as u64);
-        assert_eq!(v(&r.send[0])["error"][0], json!(20));
-        // Time outside the job's window (before it, or in the next relief
-        // step): stale.
-        let r = s.handle_line(&submit_line(6, &job.job_id, [0, 0, 0, 2], job.mintime as u32 - 1, miss), None, job.time as u64);
-        assert_eq!(v(&r.send[0])["error"][0], json!(21));
-        let late = job.maxtime as u32 + 1;
-        let r = s.handle_line(&submit_line(7, &job.job_id, [0, 0, 0, 2], late, miss), None, late as u64);
-        assert_eq!(v(&r.send[0])["error"][0], json!(21));
-        assert!(r.send[0].contains("window"), "{:?}", r.send);
     }
 
     #[test]
-    fn rolled_version_bits_enter_the_header() {
-        let (mut s, _, _, p) = ready_session(true);
-        let job = p.job.clone();
-        let en2 = [0, 0, 0, 3];
-        let rolled = 0x0000_6000u32;
-        let root = job.merkle_root_for(&s.en1, &en2);
-        let version = job.version | rolled;
-        let nonce = (0u32..).find(|&n| meets_target(&block_id(&header80(version, &job.parents_commitment, &root, job.time,
-            job.bits, n)), &job.target)).unwrap();
-        let line = format!(r#"{{"id":7,"method":"mining.submit","params":["w","{}","{}","{:08x}","{nonce:08x}","{rolled:08x}"]}}"#,
-                           job.job_id, hex::encode(en2), job.time);
-        let r = s.handle_line(&line, None, job.time as u64);
-        let found = r.block.expect("the rolled header meets the block target");
-        assert_eq!(found.version, version);
-        assert_eq!(&found.block[0..4], &version.to_le_bytes());
-    }
-
-    /// A stock Stratum V1 device: it reads only the `mining.notify` params and
-    /// the subscribe result, builds the coinbase, walks the branch, swaps the
-    /// prevhash words back and rolls ntime and version bits, exactly as
-    /// Bitcoin firmware does. Its block share is a block.
-    #[test]
-    fn stock_firmware_work_from_notify_alone_is_a_block() {
-        let (mut s, _, _, p) = ready_session(true);
-        let job = p.job.clone();
-        let n = job.notify_params(false);
-        let n = n.as_array().unwrap();
-        let hx = |i: usize| hex::decode(n[i].as_str().unwrap()).unwrap();
-        let be = |i: usize| u32::from_str_radix(n[i].as_str().unwrap(), 16).unwrap();
-        let en1 = s.extranonce1();
-        let en2 = [0xa0, 0, 0, 5];
-        let mut cb = hx(2);
-        cb.extend_from_slice(&en1);
-        cb.extend_from_slice(&en2);
-        cb.extend(hx(3));
-        let mut root = sha256d(&cb);
-        for b in n[4].as_array().unwrap() {
-            let mut pair = root.to_vec();
-            pair.extend(hex::decode(b.as_str().unwrap()).unwrap());
-            root = sha256d(&pair);
+    fn duplicate_share_is_error_22_whatever_its_spelling() {
+        let (mut s, m, _, j) = ready_session("x");
+        let (nonce, part) = find_nonce(|n| is_block(&j, n) && n & 0xffff_ffff_ffff > 0xf);
+        assert!(accepted(&s.handle_line(&submit_line(4, "1", &part), None)));
+        for spelling in [part.clone(), format!("0x{part}"), part.to_uppercase(), format!("{nonce:016x}"),
+                         part.trim_start_matches('0').to_string()] {
+            let r = s.handle_line(&submit_line(5, "1", &spelling), None);
+            assert_eq!(r.send, vec![r#"{"id":5,"result":null,"error":[22,"Duplicate share submitted",null]}"#], "{spelling}");
+            assert!(r.block.is_none(), "a block is submitted once");
         }
-        assert_eq!(root, bitcoin_merkle_root(&job.coinbase_txid(&en1, &en2), &job.branch));
-        let prev: [u8; 32] = hx(1).try_into().unwrap();
-        let rolled = 0x0001_e000u32;
-        let (version, bits, ntime) = (be(5) | rolled, be(6), be(7) + 3);
-        let nonce = (0u32..).find(|&k| meets_target(&block_id(&header80(version, &stratum_word_swap(&prev), &root, ntime,
-            bits, k)), &job.target)).unwrap();
-        let line = format!(r#"{{"id":8,"method":"mining.submit","params":["w","{}","{}","{ntime:08x}","{nonce:08x}","{rolled:08x}"]}}"#,
-                           n[0].as_str().unwrap(), hex::encode(en2));
-        let r = s.handle_line(&line, None, ntime as u64);
-        assert_eq!(v(&r.send[0])["result"], json!(true), "{:?}", r.send);
-        let found = r.block.expect("a stock-firmware block share is a block");
-        assert_eq!((found.version, found.time, found.nonce), (version, ntime, nonce));
-        assert_eq!(&found.block[job.merkle_offset..job.merkle_offset + 32], &root);
+        assert_eq!(m.snapshot().shares_duplicate, 5);
+        assert_eq!(m.snapshot().shares_accepted, 1);
     }
 
     #[test]
-    fn submit_before_subscribe_or_authorize_is_refused() {
-        let (mut s, _, _) = session_with(cfg());
-        let r = s.handle_line(&submit_line(1, "j1", [0; 4], 0, 0), None, 0);
-        assert_eq!(v(&r.send[0])["error"][0], json!(25));
-        s.handle_line(r#"{"id":1,"method":"mining.subscribe","params":[]}"#, None, 0);
-        let r = s.handle_line(&submit_line(2, "j1", [0; 4], 0, 0), None, 0);
-        assert_eq!(v(&r.send[0])["error"][0], json!(24));
+    fn unknown_job_is_error_21_and_malformed_submits_are_error_20() {
+        let (mut s, m, _, _) = ready_session("x");
+        let r = s.handle_line(&submit_line(4, "99", "1"), None);
+        assert_eq!(r.send, vec![r#"{"id":4,"result":null,"error":[21,"Job not found",null]}"#]);
+        assert_eq!(m.snapshot().shares_stale, 1);
+        for bad in [
+            format!(r#"{{"id":5,"method":"mining.submit","params":["{MAIN_ADDR}","1"]}}"#),
+            submit_line(5, "one", "1"),
+            submit_line(5, "1", "nothex"),
+            submit_line(5, "1", "12345678901234567"),
+            format!(r#"{{"id":5,"method":"mining.submit","params":["{MAIN_ADDR}","1",7]}}"#),
+            format!(r#"{{"id":5,"method":"mining.submit","params":["{MAIN_ADDR}",1,"1"]}}"#),
+        ] {
+            let r = s.handle_line(&bad, None);
+            assert_eq!(r.send, vec![r#"{"id":5,"result":null,"error":[20,"Unknown problem",null]}"#], "{bad}");
+        }
     }
 
     #[test]
-    fn clean_jobs_make_old_jobs_stale() {
-        let (mut s, _, _, p) = ready_session(true);
-        let mut other = (*p.job).clone();
-        other.job_id = "j2".into();
-        other.parents_commitment = [0x55; 32];
-        let lines = s.on_job(&Published { job: Arc::new(other), clean_jobs: true });
-        assert!(lines.iter().any(|l| l.contains("\"j2\"")));
-        let r = s.handle_line(&submit_line(1, "j1", [0; 4], p.job.time, 0), None, p.job.time as u64);
-        assert_eq!(v(&r.send[0])["error"][0], json!(21));
+    fn submit_before_authorize_is_refused() {
+        let (mut s, _, _) = session_with(cfg(), EN);
+        let r = s.handle_line(&submit_line(4, "1", "1"), None);
+        assert_eq!(err_of(&r)[0], json!(24));
     }
 
-    /// A share that misses the share target (no proof of work) for every
-    /// submit: random-looking en2/nonce pairs on the current job.
-    fn misses(s: &Session, job: &ObbJob, count: usize) -> Vec<([u8; 4], u32)> {
-        let mut out = Vec::new();
-        let hard = difficulty_to_target(1e6);
-        for i in 0..u32::MAX {
-            let en2 = (0x1000_0000u32 + i).to_be_bytes();
-            let root = job.merkle_root_for(&s.en1, &en2);
-            let id = block_id(&header80(job.version, &job.parents_commitment, &root, job.time, job.bits, i));
-            if !meets_target(&id, &job.target) && !meets_target(&id, &hard) {
-                out.push((en2, i));
-                if out.len() == count {
-                    break;
+    #[test]
+    fn a_tip_change_makes_older_jobs_stale_and_a_same_tip_job_does_not() {
+        let (mut s, _, _, j1) = ready_session("x");
+        // Same parents, a later time: job 2; job 1 stays valid.
+        let j2 = job(10);
+        let out = s.on_publication(&published(j2.clone()));
+        assert_eq!(v(out.last().unwrap())["params"][0], json!("2"));
+        let (_, on1) = find_nonce(|n| is_share(&s, &j1, n));
+        assert!(accepted(&s.handle_line(&submit_line(4, "1", &on1), None)), "an older job of the same parents still pays");
+        // Other parents: job 3; jobs 1 and 2 are gone.
+        let mut j3 = job(20);
+        j3.parents_commitment = [7; 32];
+        j3.pre_pow_hash = [8; 32];
+        j3.state = PowState::new(&j3.pre_pow_hash, j3.time).unwrap();
+        let out = s.on_publication(&published(j3.clone()));
+        assert_eq!(v(out.last().unwrap())["params"][0], json!("3"));
+        let (_, other1) = find_nonce(|n| is_block(&j1, n) && format!("{:012x}", n & 0xffff_ffff_ffff) != on1);
+        for (id, part) in [("1", &other1), ("2", &find_nonce(|n| is_block(&j2, n)).1)] {
+            let r = s.handle_line(&submit_line(5, id, part), None);
+            assert_eq!(err_of(&r), json!([21, "Job not found", null]), "job {id}");
+            assert!(r.block.is_none());
+        }
+        assert!(accepted(&s.handle_line(&submit_line(6, "3", &find_nonce(|n| is_share(&s, &j3, n)).1), None)));
+    }
+
+    #[test]
+    fn the_same_work_is_not_sent_twice() {
+        let (mut s, ..) = ready_session("x");
+        // The node's 5 s cache can answer a refresh with the very same job.
+        assert!(s.on_publication(&published(job(0))).is_empty());
+        assert_eq!(s.on_publication(&published(job(1))).len(), 1, "a new time is a new job");
+    }
+
+    #[test]
+    fn a_nonce_under_the_wrong_job_id_is_credited_to_the_job_it_solves() {
+        let (mut s, m, _, j1) = ready_session("IceRiverMiner-v1.1");
+        let j2 = Arc::new(job(7));
+        s.on_job(&j2);
+        // A block of job 1 that is nothing on job 2, submitted under job 2's
+        // id (the firmware bug the reference works around).
+        let (nonce, part) = find_nonce(|n| is_block(&j1, n) && !is_share(&s, &j2, n) && !is_block(&j2, n));
+        let r = s.handle_line(&submit_line(4, "2", &part), None);
+        assert!(accepted(&r));
+        let b = r.block.expect("a block of job 1");
+        assert!(Arc::ptr_eq(&b.job, &j1), "submitted as the job it solves");
+        assert_eq!((b.nonce, b.job.time), (nonce, j1.time));
+        assert_eq!(m.snapshot().shares_accepted, 1);
+        // The same nonce under its right id is now a duplicate.
+        let r = s.handle_line(&submit_line(5, "1", &part), None);
+        assert_eq!(err_of(&r)[0], json!(22));
+    }
+
+    #[test]
+    fn long_nonces_are_taken_whole() {
+        // The reference does not hold a full-length nonce to the extranonce.
+        let (mut s, _, _, j) = ready_session("x");
+        let nonce = (0x1234_0000_0000_0000u64..).find(|n| is_block(&j, *n)).unwrap();
+        let r = s.handle_line(&submit_line(4, "1", &format!("{nonce:016x}")), None);
+        assert!(accepted(&r));
+        assert_eq!(r.block.unwrap().nonce, nonce);
+    }
+
+    #[test]
+    fn vardiff_announces_with_the_next_job_and_the_network_caps_it() {
+        let c = Arc::new(StratumConfig { vardiff_retarget_shares: 4, ..(*cfg()).clone() });
+        let (mut s, _, _) = session_with(c, EN);
+        let j = job(0);
+        s.handle_line(&authorize_line(1), Some(&published(j.clone())));
+        assert_eq!(s.difficulty(), d(SHARE));
+        let prefix = 0x00abu64 << 48;
+        let (mut n, mut id) = (0u64, 10);
+        // Shares as fast as they can be found: 4x per retarget, up to the network difficulty.
+        for round in 0..6 {
+            let mut sent = 0;
+            while sent < 4 {
+                n += 1;
+                if !is_share(&s, &j, prefix | n) {
+                    continue;
                 }
+                id += 1;
+                let r = s.handle_line(&submit_line(id, "1", &format!("{n:x}")), None);
+                assert_eq!(r.send.len(), 1, "a retarget is not announced between jobs (round {round}): {:?}", r.send);
+                assert!(accepted(&r), "round {round}");
+                sent += 1;
             }
         }
-        out
+        assert_eq!(s.difficulty(), d(NET), "raised up to the network difficulty, not past it");
+        // The next job carries the new difficulty first.
+        let out = s.on_publication(&published(job(1)));
+        assert_eq!(out.len(), 2);
+        assert_eq!((v(&out[0])["method"].as_str(), v(&out[0])["params"][0].as_f64()), (Some("mining.set_difficulty"), Some(d(NET))));
+        assert_eq!(v(&out[1])["method"], "mining.notify");
+        // A job on an easier network brings the difficulty down with it.
+        let mut easier = job(2);
+        easier.net_difficulty = d(NET - 2);
+        let out = s.on_publication(&published(easier));
+        assert_eq!(v(&out[0])["params"][0].as_f64(), Some(d(NET - 2)));
     }
 
     #[test]
-    fn shares_without_proof_of_work_are_not_remembered() {
-        let (mut s, _, _, p) = ready_session(true);
-        let job = p.job.clone();
-        let hard = Arc::new(StratumConfig { vardiff_initial: 1e6, vardiff_min: 1e6, ..(*cfg()).clone() });
-        s.vardiff = Vardiff::from_cfg(&hard);
-        for (k, (en2, nonce)) in misses(&s, &job, 200).into_iter().enumerate() {
-            let r = s.handle_line(&submit_line(100 + k as u64, &job.job_id, en2, job.time, nonce), None, job.time as u64);
-            assert_eq!(v(&r.send[0])["error"][0], json!(23));
-        }
-        assert!(s.seen.is_empty() && s.seen_order.is_empty(), "low-difficulty shares cost no duplicate-set memory");
-    }
-
-    #[test]
-    fn a_flood_of_refused_submits_closes_the_connection() {
-        let (mut s, _, _, p) = ready_session(true);
-        let job = p.job.clone();
-        let hard = Arc::new(StratumConfig { vardiff_initial: 1e6, vardiff_min: 1e6, ..(*cfg()).clone() });
-        s.vardiff = Vardiff::from_cfg(&hard);
-        let all = misses(&s, &job, MAX_CONSECUTIVE_BAD_SUBMITS as usize);
-        for (k, (en2, nonce)) in all.iter().enumerate() {
-            let r = s.handle_line(&submit_line(k as u64, &job.job_id, *en2, job.time, *nonce), None, job.time as u64);
-            assert_eq!(r.close, k + 1 == all.len(), "closed exactly at the cap ({k})");
-        }
-        // Stale shares (a tip change) do not count toward the cap.
-        let (mut s, _, _, p) = ready_session(true);
-        for k in 0..(MAX_CONSECUTIVE_BAD_SUBMITS + 10) as u64 {
-            let r = s.handle_line(&submit_line(k, "gone", [0, 0, 0, 9], p.job.time, 0), None, p.job.time as u64);
-            assert!(!r.close);
-        }
-    }
-
-    #[test]
-    fn the_same_header_under_another_job_id_is_a_duplicate() {
-        let (mut s, m, _, p) = ready_session(true);
-        let job = p.job.clone();
-        // A refresh on an unchanged tip and mempool: the same work under a
-        // new job id (not clean).
-        let mut again = (*job).clone();
-        again.job_id = "j1-refresh".into();
-        s.on_job(&Published { job: Arc::new(again), clean_jobs: false });
-        let (nonce, _) = mine(&s, &job, [0, 0, 0, 7], &difficulty_to_target(s.difficulty()));
-        let r = s.handle_line(&submit_line(1, &job.job_id, [0, 0, 0, 7], job.time, nonce), None, job.time as u64);
-        assert_eq!(v(&r.send[0])["result"], json!(true), "{:?}", r.send);
-        let r = s.handle_line(&submit_line(2, "j1-refresh", [0, 0, 0, 7], job.time, nonce), None, job.time as u64);
-        assert_eq!(v(&r.send[0])["error"][0], json!(22), "credited once");
-        // A clean job on the same parents keeps the older job, and the
-        // duplicate set survives it.
-        let mut clean = (*job).clone();
-        clean.job_id = "j1-clean".into();
-        s.on_job(&Published { job: Arc::new(clean), clean_jobs: true });
-        let r = s.handle_line(&submit_line(3, &job.job_id, [0, 0, 0, 7], job.time, nonce), None, job.time as u64);
-        assert_eq!(v(&r.send[0])["error"][0], json!(22));
-        assert_eq!(m.snapshot().shares_duplicate, 2);
-    }
-
-    #[test]
-    fn difficulty_hints_are_ignored_once_a_share_is_credited() {
-        let (mut s, _, _) = session_with(Arc::new(StratumConfig { vardiff_min: 1e-12, ..(*cfg()).clone() }));
-        let p = published(true);
-        s.handle_line(r#"{"id":1,"method":"mining.subscribe","params":[]}"#, Some(&p), 0);
-        s.handle_line(r#"{"id":2,"method":"mining.suggest_difficulty","params":[0.000001]}"#, Some(&p), 0);
-        assert_eq!(s.difficulty(), 0.000001, "honoured before work");
-        s.handle_line(&format!(r#"{{"id":3,"method":"mining.authorize","params":["{MAIN_ADDR}","x"]}}"#), Some(&p), 0);
-        let job = p.job.clone();
-        let (nonce, _) = mine(&s, &job, [0, 0, 0, 8], &difficulty_to_target(s.difficulty()));
-        let r = s.handle_line(&submit_line(4, &job.job_id, [0, 0, 0, 8], job.time, nonce), None, job.time as u64);
-        assert_eq!(v(&r.send[0])["result"], json!(true), "{:?}", r.send);
-        let before = s.difficulty();
-        let r = s.handle_line(r#"{"id":5,"method":"mining.suggest_difficulty","params":[1e-12]}"#, None, 0);
-        assert_eq!(v(&r.send[0])["result"], json!(true));
-        assert_eq!(r.send.len(), 1, "no set_difficulty");
-        assert_eq!(s.difficulty(), before, "a hint after work started does not reset vardiff");
-    }
-
-    #[test]
-    fn malformed_json_closes_and_unknown_methods_error() {
-        let (mut s, _, _) = session_with(cfg());
-        assert!(s.handle_line("{nope", None, 0).close);
-        let r = s.handle_line(r#"{"id":3,"method":"mining.hello","params":[]}"#, None, 0);
-        assert_eq!(v(&r.send[0])["error"][0], json!(20));
-        let r = s.handle_line(r#"{"id":4,"method":"mining.extranonce.subscribe","params":[]}"#, None, 0);
-        assert_eq!(v(&r.send[0])["result"], json!(true));
-    }
-
-    // ── Framing: the socket loop's read is bounded and deadlined ─────────
-
-    use std::pin::Pin;
-    use std::task::{Context, Poll};
-    use tokio::io::{AsyncRead, ReadBuf};
-
-    struct Endless;
-    impl AsyncRead for Endless {
-        fn poll_read(self: Pin<&mut Self>, _cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
-            let n = buf.remaining().min(4096);
-            buf.put_slice(&vec![b'x'; n]);
-            Poll::Ready(Ok(()))
-        }
-    }
-
-    #[tokio::test]
-    async fn never_terminated_line_is_refused() {
-        let mut reader = LineReader::new(BufReader::new(Endless));
-        let far = tokio::time::Instant::now() + Duration::from_secs(600);
-        let err = tokio::time::timeout(Duration::from_secs(5), read_line_until(&mut reader, far, "x"))
-            .await.expect("bounded").expect_err("over-long line");
-        assert!(matches!(err, PoolError::Protocol(_)));
-    }
-
-    #[tokio::test]
-    async fn silent_peer_hits_the_deadline() {
-        struct Silent;
-        impl AsyncRead for Silent {
-            fn poll_read(self: Pin<&mut Self>, _cx: &mut Context<'_>, _buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
-                Poll::Pending
+    fn low_share_flood_closes_the_connection() {
+        let (mut s, _, _, j) = ready_session("x");
+        // Hashes that fail even the difficulty floor (vardiff walks down to it under a flood).
+        let floor = difficulty_to_target(d(FLOOR));
+        let prefix = 0x00abu64 << 48;
+        let (mut closed, mut sent) = (false, 0u32);
+        for n in 0u64.. {
+            if meets_share_target(&j.pow_hash(prefix | n), &floor) {
+                continue;
             }
+            let r = s.handle_line(&submit_line(9, "1", &format!("{n:x}")), None);
+            assert_eq!(err_of(&r)[0], json!(23));
+            sent += 1;
+            if r.close {
+                closed = true;
+                break;
+            }
+            assert!(sent <= MAX_CONSECUTIVE_BAD_SUBMITS, "must close by then");
         }
-        let mut reader = LineReader::new(BufReader::new(Silent));
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(50);
-        assert!(matches!(read_line_until(&mut reader, deadline, "x").await, Err(PoolError::Timeout(_))));
+        assert!(closed);
+        assert_eq!(sent, MAX_CONSECUTIVE_BAD_SUBMITS);
+    }
+
+    #[test]
+    fn unknown_methods_get_no_answer_and_bad_json_closes() {
+        let (mut s, _, _) = session_with(cfg(), EN);
+        for line in [r#"{"id":1,"method":"mining.configure","params":[["version-rolling"],{}]}"#,
+                     r#"{"id":2,"method":"mining.get_transactions","params":[]}"#, "", r#"{"id":3,"result":true}"#] {
+            let r = s.handle_line(line, None);
+            assert!(r.send.is_empty() && !r.close, "{line}");
+        }
+        let r = s.handle_line(r#"{"id":4,"method":"mining.extranonce.subscribe","params":[]}"#, None);
+        assert_eq!(r.send, vec![r#"{"id":4,"result":true,"error":null}"#]);
+        let r = s.handle_line("{nope", None);
+        assert!(r.close);
+    }
+
+    #[test]
+    fn password_and_suggestion_set_the_starting_difficulty_once() {
+        let c = Arc::new(StratumConfig { vardiff_initial: 4096.0, vardiff_min: 0.125, ..(*cfg()).clone() });
+        let (mut s, _, _) = session_with(c, EN);
+        let r = s.handle_line(&format!(r#"{{"id":2,"method":"mining.authorize","params":["{MAIN_ADDR}","d=300"]}}"#), None);
+        assert_eq!(s.difficulty(), 256.0, "rounded down to a power of two");
+        assert_eq!(v(&r.send[2])["params"], json!([256]));
+        let r = s.handle_line(r#"{"id":3,"method":"mining.suggest_difficulty","params":[64]}"#, None);
+        assert_eq!(r.send, vec![r#"{"id":3,"result":true,"error":null}"#]);
+        assert_eq!(s.difficulty(), 64.0);
     }
 }
