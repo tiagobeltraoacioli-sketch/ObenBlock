@@ -445,10 +445,10 @@ pub fn check_parents_distinct(parents: &[[u8; 32]]) -> Result<(), &'static str> 
     Ok(())
 }
 
-// ── ObenBlock (SHA-256d scheme) ─────────────────────────────────────────────
+// ── ObenBlock (kHeavyHash scheme) ─────────────────────────────────────────────
 
 /// Whether the hardening block rules apply to a block at header height
-/// `height`: [`rules_active_at`], and under the SHA-256d scheme (ObenBlock)
+/// `height`: [`rules_active_at`], and under the kHeavyHash scheme (ObenBlock)
 /// at every height from 1 whatever `activation_height` says. ObenBlock's
 /// activation height is 0 on both its networks; this makes the coinbase
 /// commitment (and so the commitment of every witness and section byte,
@@ -456,18 +456,18 @@ pub fn check_parents_distinct(parents: &[[u8; 32]]) -> Result<(), &'static str> 
 /// even under a test override of the activation height.
 pub fn rules_apply(height: u64, activation_height: u64) -> bool {
     rules_active_at(height, activation_height)
-        || (height >= 1 && super::pow_scheme::node_sha256d_params().is_some())
+        || (height >= 1 && super::pow_scheme::node_kheavy_params().is_some())
 }
 
 /// The 32 bytes at offset 48 of the coinbase commitment: GnB's
-/// [`witness_root`] (unchanged), or under the SHA-256d scheme the ObenBlock
+/// [`witness_root`] (unchanged), or under the kHeavyHash scheme the ObenBlock
 /// body commitment (`pow_scheme::obb_body_commitment`: witness root,
 /// shielded section root and PoWit section root), since there the header
 /// root is Bitcoin's transaction tree and covers no other part of the body.
 /// Also the key under which a node remembers a rejected body of a block id
 /// (`accept_block`).
 pub fn body_commitment_root(block: &Block) -> MerkleRoot {
-    if super::pow_scheme::node_sha256d_params().is_some() {
+    if super::pow_scheme::node_kheavy_params().is_some() {
         super::pow_scheme::obb_body_commitment(block)
     } else {
         witness_root(&block.transactions)

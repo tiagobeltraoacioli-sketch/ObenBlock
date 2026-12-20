@@ -39,8 +39,15 @@ pub fn verified_genesis() -> Result<Block, String> {
             hex::encode(constants.expected_hash)
         ));
     }
-    if id.chain() == core::chain::Chain::ObenBlock && !genesis.validate_merkle() {
-        return Err("genesis body root does not match the ObenBlock rules of height 0".into());
+    if id.chain() == core::chain::Chain::ObenBlock {
+        if !genesis.validate_merkle() {
+            return Err("genesis body root does not match the ObenBlock rules of height 0".into());
+        }
+        // Audit round 6, M-1: the genesis text must state the ledger this
+        // binary builds (carry-over and vesting hashes, conversion,
+        // allocations), so the genesis block id commits to the whole launch
+        // ledger.
+        core::genesis::check_ledger_commitment(id)?;
     }
     Ok(genesis)
 }

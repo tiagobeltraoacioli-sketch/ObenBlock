@@ -1,13 +1,13 @@
 """ObenBlock header Merkle root and body commitment -- executable reference.
 
 docs/CONSENSUS.md, "Header Merkle root and body commitment (ObenBlock)".
-On ObenBlock (the SHA-256d proof-of-work scheme) the header's merkle_root is
-Bitcoin's transaction Merkle root, so stock Stratum V1 firmware, which
-rebuilds the root itself from coinb1 || extranonce1 || extranonce2 || coinb2
-and the merkle branch, produces valid headers:
+On ObenBlock (the kHeavyHash proof-of-work scheme, reference/obb_pow.py) the
+header's merkle_root is Bitcoin's transaction Merkle root in SHA-256d, so a
+pool rebuilds the root from coinb1 || extranonce || coinb2 and the merkle
+branch alone (reference/obb_job.py):
 
     txid(tx)      = SHA-256d(wire(tx, include_script_sig = is_coinbase(tx)))
-                    (a coinbase: exactly the bytes a stratum pool hashes;
+                    (a coinbase: exactly the bytes a pool hashes;
                     see docs/CONSENSUS.md for the non-coinbase encoding)
     root([])      = 32 zero bytes
     level_0       = [txid_0, ..., txid_n]                     (block order)
@@ -93,7 +93,7 @@ def merkle_branch(ids: list[bytes]) -> list[bytes]:
 
 
 def fold_branch(coinbase_txid: bytes, branch: list[bytes]) -> bytes:
-    """What stratum firmware computes: cur = SHA-256d(cur || sibling)."""
+    """What a pool computes: cur = SHA-256d(cur || sibling)."""
     cur = coinbase_txid
     for s in branch:
         cur = node(cur, s)
@@ -102,12 +102,6 @@ def fold_branch(coinbase_txid: bytes, branch: list[bytes]) -> bytes:
 
 def body_commitment(witness_root: bytes, shielded_root: bytes, powit_root: bytes) -> bytes:
     return tagged(BODY_COMMITMENT_TAG, witness_root + shielded_root + powit_root)
-
-
-def stratum_prevhash(header_bytes: bytes) -> str:
-    """Stratum's prevhash: each 4-byte word of the header bytes reversed."""
-    assert len(header_bytes) == 32
-    return b"".join(header_bytes[i:i + 4][::-1] for i in range(0, 32, 4)).hex()
 
 
 # Bitcoin mainnet data (txids in Bitcoin's display order, i.e. reversed).
@@ -205,7 +199,6 @@ def body_commitment_vectors() -> list[dict]:
 
 
 def vectors() -> dict:
-    display = bytes.fromhex("00000000440b921e1b77c6c0487ae5616de67f788f44ae2a5af6e2194d16b6f8")
     return {
         "spec": "docs/CONSENSUS.md, Header Merkle root and body commitment (ObenBlock); reference/obb_merkle.py",
         "bitcoin_genesis_coinbase": {"wire_hex": BITCOIN_GENESIS_COINBASE,
@@ -216,8 +209,6 @@ def vectors() -> dict:
         "mutations": mutation_vectors(),
         "body_commitment_tag": BODY_COMMITMENT_TAG.decode(),
         "body_commitments": body_commitment_vectors(),
-        "stratum_prevhash": {"header_bytes": display[::-1].hex(),
-                             "prevhash": stratum_prevhash(display[::-1])},
     }
 
 
@@ -225,7 +216,6 @@ def render() -> str:
     v = vectors()
     g = v["bitcoin_genesis_coinbase"]
     assert bytes.fromhex(g["txid"])[::-1].hex() == g["txid_display"]
-    assert v["stratum_prevhash"]["prevhash"] == "4d16b6f85af6e2198f44ae2a6de67f78487ae5611b77c6c0440b921e00000000"
     return json.dumps(v, indent=2) + "\n"
 
 

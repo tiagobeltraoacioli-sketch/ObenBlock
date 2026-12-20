@@ -1,19 +1,21 @@
-//! Proof-of-work scheme selector: GnB-SMH (GnB) or SHA-256d (ObenBlock,
+//! Proof-of-work scheme selector: GnB-SMH (GnB) or kHeavyHash (ObenBlock,
 //! docs/DESIGN-obenblock.md §4).
 //!
 //! The scheme is a process-wide consensus input, set once at node startup
 //! from the chain the node runs ([`set_node_pow_scheme`]), like the chain id.
 //! It defaults to [`PowScheme::GnbSmh`], under which every function of
 //! `core` behaves exactly as before this module existed: GnB's chain rules,
-//! vectors and legacy regimes are untouched. Under [`PowScheme::Sha256d`]:
+//! vectors and legacy regimes are untouched. Under [`PowScheme::KHeavyHash`]:
 //!
-//! * `Block::block_hash` is the SHA-256d of the 80-byte header
-//!   ([`BlockHeader::sha256d_block_id`]), which is also the PoW hash;
-//! * `Block::validate_pow` is [`check_sha256d_pow`]: the header fits the
-//!   80-byte layout (u32 time and nonce), BIP 320 version, canonical parent
-//!   list, canonical `bits` at or below the pow limit, `le256(id) <= target`;
-//! * `block_work` is Bitcoin's `floor(2^256 / (target + 1))`, with no
-//!   GnB-SMH shift (`POW_V3_DIFFICULTY_SHIFT`);
+//! * `Block::block_hash` is the SHA-256d of the 88-byte header
+//!   ([`BlockHeader::obb_block_id`]). It is not the proof-of-work hash;
+//! * `Block::validate_pow` is [`check_kheavyhash_pow`]: the version rule,
+//!   canonical parent list, canonical `bits` at or below the pow limit, and
+//!   `le256(kHeavyHash(pre_pow_hash, time, nonce)) <= target`, Kaspa's
+//!   function over Kaspa's three miner inputs (`gnb_smh::obb_pow`), so
+//!   hardware built for Kaspa computes the proof;
+//! * `block_work` is `floor(2^256 / (target + 1))`, with no GnB-SMH shift
+//!   (`POW_V3_DIFFICULTY_SHIFT`);
 //! * `expected_bits` is ASERT (30 s, half-life 2 h) anchored at the genesis
 //!   block, clamped to the scheme's pow limit, at every height (no hardening
 //!   switch: ObenBlock applies its rules from genesis).
@@ -21,61 +23,64 @@
 //! The executable reference is `reference/obb_pow.py`; its vectors
 //! (`reference/obb_pow_vectors.json`) are checked by
 //! `crates/gnb-crypto/tests/obb_pow_vectors.rs` and
-//! `crates/gnb-smh/tests/vectors_sha256d.rs`.
+//! `crates/gnb-smh/tests/vectors_obb_pow.rs`.
 //!
-//! Choices this module makes where the design is silent (all conservative):
-//! * regtest pow limit `0x207fffff` (Bitcoin regtest's), so a CPU can mine it;
-//!   mainnet is `0x1d00ffff` as specified;
-//! * block version `0x20000000` (Bitcoin's BIP 9 base, which ASIC firmware and
-//!   pool software expect); BIP 320 bits 13 to 28 roll on top of it;
-//! * a header whose u64 `timestamp` or `nonce` does not fit u32 is invalid,
-//!   and its id is a SHA-256d over a tagged, longer-than-80-byte preimage, so
-//!   it can never equal the id of a valid header;
+//! Choices this module makes (all conservative):
+//! * regtest pow limit `0x207fffff`, so a CPU mines it in about two hashes;
+//!   mainnet `0x1d00ffff` (2^32 hashes);
+//! * block version `0x20000000`; bits 13 to 28 are free for the miner
+//!   (`gnb_smh::obb_pow::BIP320_VERSION_MASK`);
+//! * the header's time and nonce are full 64-bit fields (a Kaspa miner rolls
+//!   a 64-bit nonce), so every `BlockHeader` has exactly one 88-byte form;
 //! * launch bits are `target_to_bits(floor(2^256 / (LAUNCH_HASHRATE_HPS * 30)) - 1)`,
 //!   pinned as [`OBB_LAUNCH_BITS`].
 
 use std::sync::OnceLock;
 
 use gnb_smh::difficulty::{self, AsertAnchor, AsertParams, Target};
-use gnb_smh::sha256d::{self, ParentsError, PowHeader};
+use gnb_smh::obb_pow::{self, ParentsError, PowHeader};
 
 use super::{pow_cache, Block, BlockHeader, MerkleRoot, ASERT_HALFLIFE_SECS, MAX_PARENTS, TARGET_BLOCK_TIME};
 
 // ── ObenBlock constants ─────────────────────────────────────────────────────
 
-/// Mainnet pow limit: Bitcoin's `0x1d00ffff`.
-pub const OBB_POW_LIMIT_BITS: u32 = sha256d::POW_LIMIT_BITS;
-/// Regtest pow limit: Bitcoin regtest's `0x207fffff` (about two hashes per block).
+/// Mainnet pow limit: `0x1d00ffff` (2^32 hashes per block).
+pub const OBB_POW_LIMIT_BITS: u32 = obb_pow::POW_LIMIT_BITS;
+/// Regtest pow limit: `0x207fffff` (about two hashes per block).
 pub const OBB_REGTEST_POW_LIMIT_BITS: u32 = 0x207F_FFFF;
-/// SHA-256d hashrate the launch difficulty assumes: 1 EH/s (§4.2 "start high").
-pub const LAUNCH_HASHRATE_HPS: u128 = 1_000_000_000_000_000_000;
+/// kHeavyHash hashrate the launch difficulty assumes: 1 TH/s, about ten
+/// small Kaspa ASICs (§4.2). An owner parameter of the genesis: ASERT moves
+/// the target by a factor of two for every two hours the chain runs ahead of
+/// or behind schedule, and stall relief keeps blocks coming meanwhile, so a
+/// wrong guess costs hours, not the chain.
+pub const LAUNCH_HASHRATE_HPS: u128 = 1_000_000_000_000;
 /// Genesis (and ASERT anchor) bits of ObenBlock mainnet: the target of
 /// [`LAUNCH_HASHRATE_HPS`] at 30 s blocks, rounded down by the compact
-/// encoding (work 30,000,392,575,492,696,099, about 1 EH/s).
-pub const OBB_LAUNCH_BITS: u32 = 0x1900_9D69;
-/// Block version; BIP 320 lets miners roll bits 13 to 28 on top of it.
+/// encoding (work 30,000,022,888,137).
+pub const OBB_LAUNCH_BITS: u32 = 0x1B09_61EB;
+/// Block version; a miner may set bits 13 to 28 on top of it.
 pub const OBB_BLOCK_VERSION: u32 = 0x2000_0000;
 /// Slow start (§4.2): the subsidy ramps from 0 to full over these blocks.
 pub const SLOW_START_BLOCKS: u64 = 5_760;
 
-/// Consensus parameters of the SHA-256d scheme for one chain.
+/// Consensus parameters of the kHeavyHash scheme for one chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Sha256dParams {
+pub struct KHeavyParams {
     /// Easiest compact target the chain accepts.
     pub pow_limit_bits: u32,
     /// Bits of the genesis block, which anchors ASERT.
     pub genesis_bits: u32,
     /// Timestamp of the genesis block (the ASERT anchor time).
     pub genesis_timestamp: u64,
-    /// Header version outside the BIP 320 rolling mask.
+    /// Header version outside the free-bits mask.
     pub block_version: u32,
 }
 
-impl Sha256dParams {
+impl KHeavyParams {
     /// ObenBlock mainnet with the genesis timestamp of its genesis block
     /// (package O6c fixes it).
     pub const fn obenblock_mainnet(genesis_timestamp: u64) -> Self {
-        Sha256dParams {
+        KHeavyParams {
             pow_limit_bits: OBB_POW_LIMIT_BITS,
             genesis_bits: OBB_LAUNCH_BITS,
             genesis_timestamp,
@@ -85,7 +90,7 @@ impl Sha256dParams {
 
     /// ObenBlock regtest: the genesis target is the (easy) pow limit.
     pub const fn obenblock_regtest(genesis_timestamp: u64) -> Self {
-        Sha256dParams {
+        KHeavyParams {
             pow_limit_bits: OBB_REGTEST_POW_LIMIT_BITS,
             genesis_bits: OBB_REGTEST_POW_LIMIT_BITS,
             genesis_timestamp,
@@ -130,22 +135,23 @@ impl Sha256dParams {
 pub enum PowScheme {
     /// GnB-SMH v1/v3 (by height, `core::pow_algo`): GnB.
     GnbSmh,
-    /// SHA-256d over the 80-byte header: ObenBlock.
-    Sha256d(Sha256dParams),
+    /// kHeavyHash over the 88-byte header's `pre_pow_hash`, time and nonce:
+    /// ObenBlock.
+    KHeavyHash(KHeavyParams),
 }
 
 impl PowScheme {
     pub fn name(&self) -> &'static str {
         match self {
             PowScheme::GnbSmh => "gnb-smh",
-            PowScheme::Sha256d(_) => "sha256d",
+            PowScheme::KHeavyHash(_) => "kheavyhash",
         }
     }
 
-    pub fn sha256d_params(&self) -> Option<Sha256dParams> {
+    pub fn kheavy_params(&self) -> Option<KHeavyParams> {
         match self {
             PowScheme::GnbSmh => None,
-            PowScheme::Sha256d(p) => Some(*p),
+            PowScheme::KHeavyHash(p) => Some(*p),
         }
     }
 }
@@ -166,28 +172,24 @@ pub fn set_node_pow_scheme(scheme: PowScheme) -> Result<(), PowScheme> {
 
 /// The process-wide PoW scheme. Until set, the scheme of the node's chain
 /// (`genesis::pow_scheme_for(node_chain_id())`): [`PowScheme::GnbSmh`] in a
-/// process that selected no chain or GnB, SHA-256d in one that selected
+/// process that selected no chain or GnB, kHeavyHash in one that selected
 /// ObenBlock (a process can never run ObenBlock under GnB-SMH).
 pub fn node_pow_scheme() -> PowScheme {
     NODE_POW_SCHEME.get().copied().unwrap_or_else(|| super::genesis::pow_scheme_for(super::node_chain_id()))
 }
 
-/// The SHA-256d parameters when the process runs the SHA-256d scheme.
+/// The kHeavyHash parameters when the process runs the kHeavyHash scheme.
 #[inline]
-pub fn node_sha256d_params() -> Option<Sha256dParams> {
-    node_pow_scheme().sha256d_params()
+pub fn node_kheavy_params() -> Option<KHeavyParams> {
+    node_pow_scheme().kheavy_params()
 }
 
-// ── The header under SHA-256d ───────────────────────────────────────────────
+// ── The header under kHeavyHash ─────────────────────────────────────────────
 
-/// Why a header fails the SHA-256d proof-of-work rules (in check order).
+/// Why a header fails the proof-of-work rules (in check order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sha256dHeaderError {
-    /// `timestamp` does not fit u32.
-    TimeOutOfRange,
-    /// `nonce` does not fit u32.
-    NonceOutOfRange,
-    /// The version differs from the block version outside the BIP 320 mask.
+pub enum PowHeaderError {
+    /// The version differs from the block version outside the free-bits mask.
     Version,
     /// The parent list is not canonical.
     Parents(ParentsError),
@@ -195,90 +197,84 @@ pub enum Sha256dHeaderError {
     BitsNotCanonical,
     /// The target is easier than the pow limit.
     AbovePowLimit,
-    /// The block id does not meet the target.
+    /// The proof-of-work hash does not meet the target.
     InsufficientWork,
 }
 
-impl std::fmt::Display for Sha256dHeaderError {
+impl std::fmt::Display for PowHeaderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::TimeOutOfRange => f.write_str("timestamp does not fit u32"),
-            Self::NonceOutOfRange => f.write_str("nonce does not fit u32"),
-            Self::Version => f.write_str("version outside the BIP 320 rolling mask"),
+            Self::Version => f.write_str("version outside the free-bits mask"),
             Self::Parents(e) => write!(f, "parent list: {e}"),
             Self::BitsNotCanonical => f.write_str("bits malformed or not canonical"),
             Self::AbovePowLimit => f.write_str("target above the pow limit"),
-            Self::InsufficientWork => f.write_str("block id above the target"),
+            Self::InsufficientWork => f.write_str("proof-of-work hash above the target"),
         }
     }
 }
 
-impl std::error::Error for Sha256dHeaderError {}
-
-/// Tag of the id of a header that does not fit the 80-byte layout.
-const NONCANONICAL_ID_TAG: &[u8] = b"OBB-NONCANONICAL-HEADER-v1";
+impl std::error::Error for PowHeaderError {}
 
 impl BlockHeader {
-    /// The six fields of the 80-byte header: the parent commitment is over
+    /// The six fields of the 88-byte header: the parent commitment is over
     /// `parents` in header order (canonical order is checked separately).
-    pub fn sha256d_pow_header(&self) -> Result<PowHeader, Sha256dHeaderError> {
-        let time = u32::try_from(self.timestamp).map_err(|_| Sha256dHeaderError::TimeOutOfRange)?;
-        let nonce = u32::try_from(self.nonce).map_err(|_| Sha256dHeaderError::NonceOutOfRange)?;
-        Ok(PowHeader {
+    /// Every header has exactly one such form (time and nonce are 64-bit).
+    pub fn obb_pow_header(&self) -> PowHeader {
+        PowHeader {
             version: self.version,
-            parents_commitment: sha256d::parents_commitment(&self.parents),
+            parents_commitment: obb_pow::parents_commitment(&self.parents),
             merkle_root: self.merkle_root.0,
-            time,
+            time: self.timestamp,
             bits: self.bits,
-            nonce,
-        })
-    }
-
-    /// The 80-byte serialization an ASIC hashes.
-    pub fn sha256d_pow_bytes(&self) -> Result<[u8; sha256d::POW_HEADER_LEN], Sha256dHeaderError> {
-        self.sha256d_pow_header().map(|h| h.to_bytes())
-    }
-
-    /// Block id under SHA-256d: `SHA-256d(pow_header)`. A header whose time
-    /// or nonce does not fit u32 is invalid; its id is
-    /// `SHA-256d(tag ‖ pow_preimage ‖ u64le(nonce))`, a preimage longer than
-    /// 80 bytes, so it cannot collide with a valid id.
-    pub fn sha256d_block_id(&self) -> [u8; 32] {
-        match self.sha256d_pow_header() {
-            Ok(h) => h.id(),
-            Err(_) => {
-                let mut b = NONCANONICAL_ID_TAG.to_vec();
-                b.extend_from_slice(&self.pow_preimage());
-                b.extend_from_slice(&self.nonce.to_le_bytes());
-                sha256d::sha256d(&b)
-            }
+            nonce: self.nonce,
         }
     }
+
+    /// The 88-byte serialization the block id hashes.
+    pub fn obb_header_bytes(&self) -> [u8; obb_pow::POW_HEADER_LEN] {
+        self.obb_pow_header().to_bytes()
+    }
+
+    /// Block id on ObenBlock: `SHA-256d(header)`.
+    pub fn obb_block_id(&self) -> [u8; 32] {
+        self.obb_pow_header().id()
+    }
+
+    /// What a miner works on: `pre_pow_hash` (every field but the time and
+    /// the nonce); with the time and a nonce it is the whole proof input.
+    pub fn obb_pre_pow_hash(&self) -> [u8; 32] {
+        self.obb_pow_header().pre_pow_hash()
+    }
+
+    /// `kHeavyHash(pre_pow_hash, time, nonce)`: the value compared with the
+    /// target (`None`: no proof exists for this header; never valid).
+    pub fn obb_pow_hash(&self) -> Option<[u8; 32]> {
+        self.obb_pow_header().pow_hash()
+    }
 }
 
-/// Every SHA-256d proof-of-work rule of one header, cheap ones first. That
-/// `bits` equals the expected value ([`Sha256dParams::expected_bits`]) is the
+/// Every proof-of-work rule of one header, cheap ones first. That `bits`
+/// equals the expected value ([`KHeavyParams::expected_bits`]) is the
 /// caller's check, as on GnB.
-pub fn check_sha256d_pow(header: &BlockHeader, params: &Sha256dParams) -> Result<(), Sha256dHeaderError> {
-    let pow = header.sha256d_pow_header()?;
-    if !sha256d::version_ok(header.version, params.block_version) {
-        return Err(Sha256dHeaderError::Version);
+pub fn check_kheavyhash_pow(header: &BlockHeader, params: &KHeavyParams) -> Result<(), PowHeaderError> {
+    if !obb_pow::version_ok(header.version, params.block_version) {
+        return Err(PowHeaderError::Version);
     }
-    sha256d::check_parents(&header.parents, MAX_PARENTS).map_err(Sha256dHeaderError::Parents)?;
-    let target = difficulty::try_canonical_bits_to_target(header.bits).ok_or(Sha256dHeaderError::BitsNotCanonical)?;
+    obb_pow::check_parents(&header.parents, MAX_PARENTS).map_err(PowHeaderError::Parents)?;
+    let target = difficulty::try_canonical_bits_to_target(header.bits).ok_or(PowHeaderError::BitsNotCanonical)?;
     if target > params.pow_limit() {
-        return Err(Sha256dHeaderError::AbovePowLimit);
+        return Err(PowHeaderError::AbovePowLimit);
     }
-    if !sha256d::meets_target(&pow.id(), &target) {
-        return Err(Sha256dHeaderError::InsufficientWork);
+    match header.obb_pow_hash() {
+        Some(pow) if obb_pow::meets_target(&pow, &target) => Ok(()),
+        _ => Err(PowHeaderError::InsufficientWork),
     }
-    Ok(())
 }
 
-/// Chain work of a SHA-256d block: Bitcoin's `floor(2^256 / (target + 1))`;
+/// Chain work of an ObenBlock block: `floor(2^256 / (target + 1))`;
 /// 0 for malformed bits.
-pub fn sha256d_block_work(bits: u32) -> u128 {
-    sha256d::work_from_bits(bits)
+pub fn obb_block_work(bits: u32) -> u128 {
+    obb_pow::work_from_bits(bits)
 }
 
 /// Slow start (§4.2): `floor(full_sat * min(height, SLOW_START_BLOCKS) / SLOW_START_BLOCKS)`.
@@ -293,10 +289,10 @@ pub fn slow_start_subsidy_sat(full_sat: u64, height: u64) -> u64 {
 
 // ── Dispatch used by `core` (one line at each GnB call site) ────────────────
 
-/// `Block::validate_pow` under SHA-256d. Valid proofs enter the same process
+/// `Block::validate_pow` under kHeavyHash. Valid proofs enter the same process
 /// cache as GnB-SMH proofs, so `Block::pow_is_cached` keeps its meaning.
-pub(super) fn validate_pow_sha256d(block: &Block, params: &Sha256dParams) -> bool {
-    let ok = check_sha256d_pow(&block.header, params).is_ok();
+pub(super) fn validate_pow_kheavyhash(block: &Block, params: &KHeavyParams) -> bool {
+    let ok = check_kheavyhash_pow(&block.header, params).is_ok();
     if ok {
         if let Ok(mut cache) = pow_cache().lock() {
             cache.insert(block.block_hash());
@@ -305,13 +301,12 @@ pub(super) fn validate_pow_sha256d(block: &Block, params: &Sha256dParams) -> boo
     ok
 }
 
-// ── The header Merkle root under SHA-256d (Bitcoin's tree) ──────────────────
+// ── The header Merkle root on ObenBlock (Bitcoin's tree) ────────────────────
 //
 // docs/CONSENSUS.md, "Header Merkle root and body commitment (ObenBlock)".
-// Stock Stratum V1 firmware rebuilds `merkle_root` itself whenever it rolls
-// extranonce2: `sha256d(coinb1 ‖ extranonce1 ‖ extranonce2 ‖ coinb2)` folded
-// up the job's merkle branch with `sha256d(cur ‖ sibling)`. So on ObenBlock
-// the header root is Bitcoin's transaction root over the txids, and every
+// The header root is Bitcoin's transaction root over the txids (SHA-256d),
+// so a pool can vary the coinbase and rebuild the root from a Merkle branch
+// with standard code: `sha256d(cur ‖ sibling)` up the branch. Every
 // other byte of the block (witnesses, the shielded section, the PoWit
 // section) is committed by the coinbase commitment instead
 // ([`obb_body_commitment`]), which the coinbase txid covers. GnB keeps its
@@ -351,7 +346,7 @@ pub fn bitcoin_merkle_node(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
     let mut buf = [0u8; 64];
     buf[..32].copy_from_slice(left);
     buf[32..].copy_from_slice(right);
-    sha256d::sha256d(&buf)
+    obb_pow::sha256d(&buf)
 }
 
 /// [`bitcoin_merkle_root`] over the txids of `txs` (`Transaction::txid`:
@@ -370,9 +365,9 @@ pub fn obb_validate_merkle(block: &Block) -> bool {
 }
 
 /// The error `check_block_hardened_at` reports for a block whose header root
-/// fails: a mutated tree (under SHA-256d) or any other mismatch.
+/// fails: a mutated tree (on ObenBlock) or any other mismatch.
 pub fn merkle_error(block: &Block) -> &'static str {
-    if node_sha256d_params().is_some() && obb_tx_merkle_root(&block.transactions).1 {
+    if node_kheavy_params().is_some() && obb_tx_merkle_root(&block.transactions).1 {
         "bad-txns-duplicate: mutated merkle tree (CVE-2012-2459)"
     } else {
         "invalid merkle root"
@@ -420,8 +415,8 @@ mod tests {
     }
 
     /// Grind a nonce at the regtest pow limit (about two hashes).
-    fn mined(mut h: BlockHeader, params: &Sha256dParams) -> BlockHeader {
-        while check_sha256d_pow(&h, params) == Err(Sha256dHeaderError::InsufficientWork) {
+    fn mined(mut h: BlockHeader, params: &KHeavyParams) -> BlockHeader {
+        while check_kheavyhash_pow(&h, params) == Err(PowHeaderError::InsufficientWork) {
             h.nonce += 1;
         }
         h
@@ -429,16 +424,16 @@ mod tests {
 
     #[test]
     fn launch_bits_are_the_launch_hashrate() {
-        let t = sha256d::target_for_hashes(LAUNCH_HASHRATE_HPS, TARGET_BLOCK_TIME);
-        assert_eq!(difficulty::target_to_bits(&t), OBB_LAUNCH_BITS);
+        let t = obb_pow::target_for_hashes(LAUNCH_HASHRATE_HPS, TARGET_BLOCK_TIME);
+        assert_eq!(difficulty::target_to_bits(&t), OBB_LAUNCH_BITS, "{:08x}", difficulty::target_to_bits(&t));
         assert!(difficulty::is_canonical_bits(OBB_LAUNCH_BITS));
-        assert_eq!(sha256d_block_work(OBB_LAUNCH_BITS), 30_000_392_575_492_696_099);
+        assert_eq!(obb_block_work(OBB_LAUNCH_BITS), 30_000_022_888_137, "30 s at 1 TH/s, rounded harder");
         assert!(difficulty::bits_to_target(OBB_LAUNCH_BITS) < difficulty::bits_to_target(OBB_POW_LIMIT_BITS));
     }
 
     #[test]
     fn asert_is_anchored_at_genesis() {
-        let p = Sha256dParams::obenblock_mainnet(1_800_000_000);
+        let p = KHeavyParams::obenblock_mainnet(1_800_000_000);
         assert_eq!(p.expected_bits(p.genesis_timestamp, 1).unwrap(), OBB_LAUNCH_BITS);
         assert_eq!(p.expected_bits(p.genesis_timestamp + 30 * 99, 100).unwrap(), OBB_LAUNCH_BITS);
         // One half-life behind schedule doubles the target.
@@ -455,47 +450,57 @@ mod tests {
 
     #[test]
     fn regtest_mines_and_checks() {
-        let p = Sha256dParams::obenblock_regtest(1_800_000_000);
+        let p = KHeavyParams::obenblock_regtest(1_800_000_000);
         let h = mined(header(vec![[1; 32], [2; 32]], OBB_REGTEST_POW_LIMIT_BITS, 0), &p);
-        assert_eq!(check_sha256d_pow(&h, &p), Ok(()));
-        assert_eq!(h.sha256d_block_id(), PowHeader::from_bytes(&h.sha256d_pow_bytes().unwrap()).id());
+        assert_eq!(check_kheavyhash_pow(&h, &p), Ok(()));
+        assert_eq!(h.obb_block_id(), PowHeader::from_bytes(&h.obb_header_bytes()).id());
+        assert_eq!(h.obb_block_id(), obb_pow::sha256d(&h.obb_header_bytes()));
+        // The proof is over the pre-pow hash, the time and the nonce; the id
+        // is not the proof hash.
+        let pow = h.obb_pow_hash().unwrap();
+        assert_eq!(Some(pow), gnb_smh::kheavyhash::kheavyhash(&h.obb_pre_pow_hash(), h.timestamp, h.nonce));
+        assert_ne!(pow, h.obb_block_id());
 
         let mut bad = h.clone();
         bad.parents = vec![[2; 32], [1; 32]];
-        assert_eq!(check_sha256d_pow(&bad, &p), Err(Sha256dHeaderError::Parents(ParentsError::NotSorted)));
+        assert_eq!(check_kheavyhash_pow(&bad, &p), Err(PowHeaderError::Parents(ParentsError::NotSorted)));
         bad.parents = vec![[1; 32], [1; 32]];
-        assert_eq!(check_sha256d_pow(&bad, &p), Err(Sha256dHeaderError::Parents(ParentsError::Duplicate)));
+        assert_eq!(check_kheavyhash_pow(&bad, &p), Err(PowHeaderError::Parents(ParentsError::Duplicate)));
         bad.parents = (0..=MAX_PARENTS as u16).map(|i| { let mut x = [0u8; 32]; x[..2].copy_from_slice(&i.to_be_bytes()); x }).collect();
-        assert_eq!(check_sha256d_pow(&bad, &p), Err(Sha256dHeaderError::Parents(ParentsError::TooMany)));
+        assert_eq!(check_kheavyhash_pow(&bad, &p), Err(PowHeaderError::Parents(ParentsError::TooMany)));
 
         let mut bad = h.clone();
         bad.version |= 0x0000_1000;
-        assert_eq!(check_sha256d_pow(&bad, &p), Err(Sha256dHeaderError::Version));
+        assert_eq!(check_kheavyhash_pow(&bad, &p), Err(PowHeaderError::Version));
         let mut rolled = h.clone();
         rolled.version |= 0x0000_2000;
-        assert_ne!(check_sha256d_pow(&rolled, &p), Err(Sha256dHeaderError::Version));
+        assert_ne!(check_kheavyhash_pow(&rolled, &p), Err(PowHeaderError::Version));
 
-        let mut bad = h.clone();
-        bad.nonce = u32::MAX as u64 + 1;
-        assert_eq!(check_sha256d_pow(&bad, &p), Err(Sha256dHeaderError::NonceOutOfRange));
-        let mut alias = h.clone();
-        alias.nonce += 1 << 32;
-        assert_ne!(alias.sha256d_block_id(), h.sha256d_block_id(), "no alias of a valid id");
-        let mut bad = h.clone();
-        bad.timestamp = u32::MAX as u64 + 1;
-        assert_eq!(check_sha256d_pow(&bad, &p), Err(Sha256dHeaderError::TimeOutOfRange));
+        // The nonce and the time are 64-bit: no value is out of range, and
+        // values that differ only above bit 32 are different headers.
+        let mut wide = h.clone();
+        wide.nonce += 1 << 32;
+        assert_ne!(wide.obb_block_id(), h.obb_block_id());
+        assert_ne!(wide.obb_pow_hash(), h.obb_pow_hash());
+        let wide = mined(BlockHeader { nonce: u64::MAX - 64, ..h.clone() }, &p);
+        assert!(wide.nonce > u32::MAX as u64);
+        assert_eq!(check_kheavyhash_pow(&wide, &p), Ok(()));
+        let mut later = h.clone();
+        later.timestamp += 1 << 32;
+        assert_ne!(later.obb_block_id(), h.obb_block_id());
+        assert_ne!(later.obb_pow_hash(), h.obb_pow_hash());
 
         let mut bad = h.clone();
         bad.bits = 0x2100_7FFF; // same target family, non-canonical / above limit
-        assert!(check_sha256d_pow(&bad, &p).is_err());
+        assert!(check_kheavyhash_pow(&bad, &p).is_err());
         bad.bits = 0x2100_FFFF;
-        assert_eq!(check_sha256d_pow(&bad, &p), Err(Sha256dHeaderError::AbovePowLimit));
+        assert_eq!(check_kheavyhash_pow(&bad, &p), Err(PowHeaderError::AbovePowLimit));
         bad.bits = 0x0080_0001;
-        assert_eq!(check_sha256d_pow(&bad, &p), Err(Sha256dHeaderError::BitsNotCanonical));
+        assert_eq!(check_kheavyhash_pow(&bad, &p), Err(PowHeaderError::BitsNotCanonical));
 
         // Mainnet rejects a regtest-easy target.
-        let m = Sha256dParams::obenblock_mainnet(1_800_000_000);
-        assert_eq!(check_sha256d_pow(&h, &m), Err(Sha256dHeaderError::AbovePowLimit));
+        let m = KHeavyParams::obenblock_mainnet(1_800_000_000);
+        assert_eq!(check_kheavyhash_pow(&h, &m), Err(PowHeaderError::AbovePowLimit));
     }
 
     #[test]
@@ -594,7 +599,7 @@ mod tests {
     fn default_scheme_is_gnb_smh() {
         // The lib test binary never sets the scheme; GnB code paths are the default.
         assert_eq!(node_pow_scheme(), PowScheme::GnbSmh);
-        assert_eq!(node_sha256d_params(), None);
+        assert_eq!(node_kheavy_params(), None);
         assert_eq!(PowScheme::GnbSmh.name(), "gnb-smh");
     }
 }

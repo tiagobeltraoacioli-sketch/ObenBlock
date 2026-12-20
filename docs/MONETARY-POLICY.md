@@ -1,14 +1,19 @@
 # ObenBlock monetary policy
 
 Consensus rules, defined in `crates/gnb-crypto/src/core/tokenomics.rs` and
-`crates/gnb-crypto/src/core/carryover.rs`. They are GnB's (ticker GNB), as
-the code implements them today. The ObenBlock relaunch (ticker OBB) keeps the
-same cap and allocations. Its genesis carries no balance from the GnB chain
-and pays the Bloch carryover exactly as GnB's genesis does: the same
-snapshot, conversion and keys. It adds a slow start, in which the subsidy
-ramps up over the first 5,760 blocks
-([DESIGN-obenblock.md](DESIGN-obenblock.md) §3, §4.2). That is not
-implemented yet.
+`crates/gnb-crypto/src/core/carryover.rs`. They are GnB's (ticker GNB), and
+the amounts below are written in GNB. ObenBlock (ticker OBB) keeps the same
+cap and allocations: 12,500,000 OBB = 9.0M mining + 1.0M Bloch Genesis-3
+carryover + 1.25M team + 1.25M founder. Its genesis carries no balance from
+the GnB chain and pays the Bloch carryover exactly as GnB's genesis does:
+the same snapshot, conversion and keys. It adds a slow start, in which the
+subsidy ramps up over the first 5,760 blocks
+(`tokenomics::block_subsidy_sat`, `pow_scheme::slow_start_subsidy_sat`;
+[DESIGN-obenblock.md](DESIGN-obenblock.md) §3, §4.2).
+
+The change of ObenBlock's proof of work to kHeavyHash and its relaunch from
+a new genesis ([OBIP-14](obip/obip-0014.md)) did not change the supply
+policy.
 
 ## Hard cap: 12,500,000 GNB
 
@@ -21,9 +26,12 @@ implemented yet.
 | **Total issued** | | **12,499,998.51182046 GNB** |
 
 No pools. **Until PoWit activates**, 100% of every subsidy and fee goes to the
-miner. From `powit_height()`, 20% of the subsidy pays witness shares (see
-[Mining subsidy](#mining-subsidy)); fees still go 100% to the miner. Mainnet
-keeps PoWit off (`POWIT_HEIGHT_MAINNET = u64::MAX`).
+miner. From `powit_height()`, 20% of the subsidy is reserved for witness
+shares (`WITNESS_POOL_BPS = 2,000`; see
+[Mining subsidy](#mining-subsidy)); fees still go 100% to the miner. GnB
+mainnet activates PoWit at height 10,000 (`POWIT_HEIGHT_MAINNET`). On
+ObenBlock PoWit applies from height 0, so the split applies to every block:
+no ObenBlock block pays 100% of its subsidy to the miner.
 
 ## Team and founder allocations (locked)
 
@@ -40,7 +48,7 @@ anyone, the beneficiary included.
 | Tranche k unlocks at | 1,051,200 + k × 87,600 (first 1,138,800; last 4,204,800, 4 years) |
 | Tranche value | 1,250,000 GNB / 36 = 34,722.22222222 GNB, remainder in the last |
 | Founder | one key (1-of-1) |
-| Team | m-of-n multisig |
+| Team | 2-of-3 multisig (`genesis/vesting.json`: threshold 2, three keys) |
 
 The public keys live in `crates/gnb-crypto/genesis/vesting.json`; its
 SHA3-256 is the consensus constant `VESTING_SPEC_SHA3`, and the relaunch genesis
@@ -60,9 +68,10 @@ Until the file holds the keys, nodes refuse to create a genesis ledger.
   subsidy + fees, paid to an address of the miner's choice. 100% of fees go
   to the miner.
 - **From PoWit activation:** the subsidy splits 80% to the miner and 20% to
-  16 witness-share slots (`core::witness_share::split_subsidy`). Each
-  included share pays 90% of a slot to its payout script, and the miner gets
-  the other 10% as an inclusion bonus. Coinbase output 0 pays the miner (at
+  16 witness-share slots (`core::witness_share::split_subsidy`,
+  `WITNESS_POOL_BPS = 2,000`). Each included share pays 90% of a slot to its
+  payout script, and the miner gets the other 10% as an inclusion bonus
+  (`INCLUSION_BONUS_BPS = 1,000`). Coinbase output 0 pays the miner (at
   most its part plus 100% of fees); outputs `1..=n` pay the shares exactly.
   Empty slots are not issued, so mined issuance can only fall below the
   schedule above, never exceed it. See

@@ -15,15 +15,15 @@ kit_load_conf() {
   SSH_USER=${SSH_USER:-ubuntu}
   BUILD_DIR=${BUILD_DIR:-obenblock-launch}
   BUILD_JOBS=${BUILD_JOBS:-28}
-  STRATUM_V1_PORT=${STRATUM_V1_PORT:-3333}
-  STRATUM_V2_PORT=${STRATUM_V2_PORT:-3334}
   MINER_THREADS=${MINER_THREADS:-${MINE_THREADS:-auto}}
-  MINER_LABEL_PREFIX=${MINER_LABEL_PREFIX:-cpu}
-  NODE_MINE=${NODE_MINE:-off}
+  NODE_MINE=${NODE_MINE:-on}
+  [ "$NODE_MINE" = on ] || kit_log "note: NODE_MINE=$NODE_MINE in kit.conf: no host mines (the kit has no other miner; the SHA-256d CPU miner unit is gone)"
   WITNESS=${WITNESS:-on}
   WITNESS_SHARE_THREADS=${WITNESS_SHARE_THREADS:-1}
-  STRATUM_PROXY=${STRATUM_PROXY:-off}
-  STRATUM_PROXY_PORT=${STRATUM_PROXY_PORT:-3335}
+  # A kit.conf of the SHA-256d kit: its Stratum settings start nothing now.
+  if [ "${STRATUM_PROXY:-off}" = on ]; then
+    kit_die "STRATUM_PROXY=on in kit.conf: the kit has no Stratum endpoint any more (kHeavyHash; docs/obip/obip-0015.md). Remove the STRATUM_* lines"
+  fi
   EXPLORER_TLS=${EXPLORER_TLS:-letsencrypt}
   EXPLORER_PORT=${EXPLORER_PORT:-2087}
   DNS_SEED=${DNS_SEED:-none}
@@ -134,9 +134,6 @@ kit_explorer_name() {
   done
   printf '%s.sslip.io' "$(kit_dashed "$1")"
 }
-
-# The CPU miner's worker label on host $1 (cpu-136-244-93-186).
-kit_miner_label() { printf '%s-%s' "$MINER_LABEL_PREFIX" "$(kit_dashed "$1")"; }
 
 kit_check_address() {
   local addr=$1 network=${2:-mainnet}

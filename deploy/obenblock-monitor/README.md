@@ -63,7 +63,7 @@ and `--absent-warn-frac` (0.20).
 | Area | Source |
 | --- | --- |
 | Node process: pid, uptime (etime), CPU, RSS, full arguments | `ps -eo pid,etimes,etime,pcpu,rss,comm,args`, filtered on command name `obenblock` |
-| Units | `systemctl is-active` for obenblock-node, -stratum, -cpu-miner, -explorer-api |
+| Units | `systemctl is-active` for obenblock-node and obenblock-explorer-api |
 | Chain identity, version, syncing, behind_by, warnings | `getnetworkinfo` |
 | Tip height, hash, tip count, stopped / no-verdict / min-work warnings | `getdaginfo` |
 | Tip age and average block time; the recent selected chain (height to hash) | `getselectedchain [0, 32]` |
@@ -74,10 +74,22 @@ and `--absent-warn-frac` (0.20).
 | PoCI: bootstrap `launch_height` (and blocks left), then config epoch / config_id / entries / total, finalized checkpoint and its certificate, absent weight of the latest epoch (fraction of total, over a third), bans, pruned keys | `getfinalityinfo.poci` (same object as `getpowitinfo.poci`) |
 | Finality pin, origin, anchor status, counted checkpoints, conflict alert | `getfinalityinfo` |
 | Bloch anchor: status, alert, slot, record id, last poll and error | `getfinalityinfo.bloch_anchor` (same as `getblochanchor`) |
-| Network hashrate | `gethashrate` |
-| Stratum sessions, shares and blocks | proxy `http://127.0.0.1:9333/metrics` (`obb_stratum_*`), and the node's built-in `gnb_stratum_*` series when `--metrics` is on (127.0.0.1:18310) |
-| CPU miner hashrate | the newest `[miner] N MH/s, shares accepted A rejected R` line in `journalctl -u obenblock-cpu-miner`. The node's own `--mine` threads report no rate, so the report shows their thread count and the node's CPU instead |
+| Network hashrate (kHeavyHash) | `gethashrate` |
+| The node's own miner | `--mine` and `--mine-threads` on the node's command line, and the node's CPU. The miner threads report no rate of their own |
+| Node counters: task panics, deep reorgs, finality and anchor gauges | the node's `gnb_*` series when `--metrics` is on (127.0.0.1:18310) |
 | Memory, load, disk (`/` and `/var/lib/obenblock`) | `/proc/meminfo`, `/proc/loadavg`, `statvfs` |
+
+Nothing about Stratum is probed. The proof of work is kHeavyHash; the node
+has no Stratum server, and the launch kit installs no job server and no
+separate CPU miner (pool and ASIC mining need a Kaspa-dialect stratum bridge,
+`docs/obip/obip-0015.md`, which is not shipped). The node's metrics module
+still exports `gnb_stratum_*` series; they stay at zero, and neither the
+monitor nor the Prometheus rules read them. The alerts of the SHA-256d
+monitor that depended on Stratum (STRATUM_BLOCKS_REJECTED,
+STRATUM_RPC_FAILURES, CPU_MINER_SILENT, the unit state of
+`obenblock-stratum` / `obenblock-cpu-miner`, and the Prometheus rules
+ObenBlockStratumBlocksRejected / ObenBlockStratumNoWorkers) are removed:
+they could only fire on the normal state.
 
 All RPC calls are read methods on the node's loopback port 18210. On
 loopback, read methods need no API key (`node/src/rpc/auth.rs`). If you set
@@ -93,7 +105,7 @@ These are raised per host:
   BLOCH_ANCHOR_CONFLICT, SIGNER_HALTED, POCI_ABSENT_OVER_THIRD, DISK_FULL.
 - **WARN**: SYNCING, BEHIND, NODE_WARNING, NO_VERDICT_BLOCKS, BELOW_MIN_CHAIN_WORK,
   LOW_PEERS, POCI_ABSENT_HIGH, POCI_ABSENT_PAST, BLOCH_ANCHOR_ERROR,
-  BLOCH_ANCHOR_STALE, STRATUM_BLOCKS_REJECTED, CPU_MINER_SILENT, TASK_PANICS,
+  BLOCH_ANCHOR_STALE, TASK_PANICS,
   DEEP_REORGS, MEMORY_LOW, DISK_HIGH.
 
 The cross-host checks compare every reachable host:
@@ -125,21 +137,21 @@ The monitor only reports. Every remedy, such as `setfinalitycheckpoint`,
 
 ## Prometheus (optional)
 
-`prometheus/prometheus.yml` scrapes the node and the stratum proxy through
+`prometheus/prometheus.yml` scrapes the node through
 SSH tunnels from the Mac, and `prometheus/obenblock-alerts.yml` holds the
 alert rules. Open the tunnels before starting Prometheus, one terminal per
 host. Host 152 asks for its password at the prompt.
 
 ```
-ssh -N -i ~/.ssh/edgevana_fleet_g4 -L 19310:127.0.0.1:18310 -L 19333:127.0.0.1:9333 ubuntu@136.244.93.186
+ssh -N -i ~/.ssh/edgevana_fleet_g4 -L 19310:127.0.0.1:18310 ubuntu@136.244.93.186
 ```
 
 ```
-ssh -N -i ~/.ssh/edgevana_fleet_g4 -L 29310:127.0.0.1:18310 -L 29333:127.0.0.1:9333 ubuntu@209.250.236.240
+ssh -N -i ~/.ssh/edgevana_fleet_g4 -L 29310:127.0.0.1:18310 ubuntu@209.250.236.240
 ```
 
 ```
-ssh -N -L 39310:127.0.0.1:18310 -L 39333:127.0.0.1:9333 ubuntu@152.236.5.112
+ssh -N -L 39310:127.0.0.1:18310 ubuntu@152.236.5.112
 ```
 
 ```
@@ -147,7 +159,8 @@ prometheus --config.file=prometheus/prometheus.yml
 ```
 
 The node serves metrics only when it runs with `--metrics`. Without it,
-the `obenblock-node` job shows `up == 0` and only the stratum job has data.
+the `obenblock-node` job shows `up == 0` (the launch kit starts the node
+with `--metrics`: `OBB_METRICS=on`).
 Split and finality divergence need block hashes, which are not metrics, so
 only `obbmon.py status` checks them.
 
@@ -174,8 +187,7 @@ dispatch, `node/src/powit.rs` `info_json` / `finality_info_json` /
 `poci_info_json`, `node/src/anchoring.rs` `status_json`,
 `node/src/rpc/explorer.rs` `get_selected_chain`). Its values are synthetic:
 hashes are patterned hex and the miner address is a `LAUNCH-PLACEHOLDER`.
-The other files hold raw `ps`, Prometheus text (the proxy's
-`render_prometheus` format and the node's), journal and `/proc/meminfo`
-samples. The tests derive every scenario from these files: split, finality
+The other files hold raw `ps`, the node's Prometheus text and
+`/proc/meminfo` samples. The tests derive every scenario from these files: split, finality
 conflict, Bloch conflict, PoCI absence and bootstrap, stall, resources. They
 also run the shipped command through `/bin/sh` the way SSH would.

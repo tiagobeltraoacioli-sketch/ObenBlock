@@ -703,7 +703,7 @@ tests.
   between nodes that saw the forks in a different order).
   `node/tests/poci_state_store.rs` covers it.
 - Partition tests, node level (`node/tests/poci_partition.rs`, ObenBlock
-  regtest, real acceptance pipeline, SHA-256d shares, KES keys, v3 votes):
+  regtest, real acceptance pipeline, kHeavyHash shares, KES keys, v3 votes):
   50/50 over 2 epochs, 60/40 and 70/30 over 6, exactly 2/3 (6 of 9) over 4,
   and 50/50, 60/40, 70/30 over the window + 8 epochs (120). Each checks
   that only a side with more than 2/3 of the configuration at the split

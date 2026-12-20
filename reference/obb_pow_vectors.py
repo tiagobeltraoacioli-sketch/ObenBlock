@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 
 import gnb_difficulty as d
+import kheavyhash as kh
 import obb_pow as o
 
 VECTOR_FILE = Path(__file__).with_name("obb_pow_vectors.json")
@@ -33,20 +34,38 @@ class Rng:
         return int.from_bytes(self.bytes(40), "little") % n
 
 
-def bitcoin_headers():
-    genesis = o.pow_header(1, bytes(32),
-                           bytes.fromhex("4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b")[::-1],
-                           1231006505, 0x1D00FFFF, 2083236893)
-    g_id = o.sha256d(genesis)
-    block1 = o.pow_header(1, g_id,
-                          bytes.fromhex("0e3e2357e806b6cdb1f70b54c3a3a17b6714ee1f0e68bebb44a74b1efd512098")[::-1],
-                          1231469665, 0x1D00FFFF, 2573394689)
-    out = []
-    for name, h in (("bitcoin-genesis", genesis), ("bitcoin-block-1", block1),
-                    ("bitcoin-genesis-nonce+1", genesis[:76] + (2083236894).to_bytes(4, "little"))):
-        out.append({"name": name, "header_hex": h.hex(), "id_display_hex": o.sha256d(h)[::-1].hex(),
-                    "valid": o.verify_header(h)})
-    return out
+KASPA_CASES = 6   # known answers of Kaspa's own code copied into the vectors
+
+
+def kheavyhash_cases():
+    """Kaspa's known answers (crates/gnb-smh/tests/vectors/kheavyhash_kaspa.json,
+    produced by Kaspa's code), then full ObenBlock headers."""
+    rng = Rng(b"obb-pow-vectors/kheavyhash")
+    kaspa = [{"pre_pow_hash_hex": c["pre_pow_hash"].hex(), "timestamp": c["timestamp"], "nonce": c["nonce"],
+              "pow_hash_hex": kh.kheavyhash(c["pre_pow_hash"], c["timestamp"], c["nonce"]).hex()}
+             for c in kh.kaspa_vectors()[:KASPA_CASES]]
+    for c, k in zip(kaspa, kh.kaspa_vectors()):
+        assert c["pow_hash_hex"] == k["pow_hash"].hex()
+    headers = []
+    fields = [
+        ("regtest-limit", o.BLOCK_VERSION, GENESIS_TIME, o.REGTEST_POW_LIMIT_BITS, 0),
+        ("regtest-limit-nonce-1", o.BLOCK_VERSION, GENESIS_TIME, o.REGTEST_POW_LIMIT_BITS, 1),
+        ("free-version-bits", o.BLOCK_VERSION | o.BIP320_VERSION_MASK, GENESIS_TIME + 30, o.REGTEST_POW_LIMIT_BITS, 2),
+        ("mainnet-limit", o.BLOCK_VERSION, GENESIS_TIME, o.POW_LIMIT_BITS, 3),
+        ("launch-bits", o.BLOCK_VERSION, GENESIS_TIME, o.LAUNCH_BITS, 4),
+        ("time-above-u32", o.BLOCK_VERSION, (1 << 32) + 5, o.REGTEST_POW_LIMIT_BITS, 5),
+        ("nonce-above-u32", o.BLOCK_VERSION, GENESIS_TIME, o.REGTEST_POW_LIMIT_BITS, (1 << 32) + 6),
+        ("max-time-and-nonce", o.BLOCK_VERSION, o.U64_MAX, o.REGTEST_POW_LIMIT_BITS, o.U64_MAX),
+        ("bits-malformed", o.BLOCK_VERSION, GENESIS_TIME, 0x0080_0001, 7),
+    ]
+    for name, version, time, bits, nonce in fields:
+        commitment, root = rng.bytes(32), rng.bytes(32)
+        h = o.pow_header(version, commitment, root, time, bits, nonce)
+        assert len(h) == o.POW_HEADER_LEN and o.parse_header(h)["nonce"] == nonce
+        headers.append({"name": name, "header_hex": h.hex(), "block_id_hex": o.header_id(h).hex(),
+                        "pre_pow_hash_hex": o.header_pre_pow_hash(h).hex(),
+                        "pow_hash_hex": o.header_pow_hash(h).hex(), "valid": o.verify_header(h)})
+    return {"kaspa": kaspa, "headers": headers}
 
 
 def parent_cases():
@@ -72,7 +91,7 @@ def work_cases():
 
 
 def launch_cases():
-    cases = [(1, 30), (2, 30), (7, 30), (1 << 32, 1), (10 ** 15, 30), (10 ** 18, 30), (0, 30), (1, 1),
+    cases = [(1, 30), (2, 30), (7, 30), (1 << 32, 1), (10 ** 12, 30), (10 ** 15, 30), (10 ** 18, 30), (0, 30), (1, 1),
              (1 << 127, 2), (1 << 127, 3)]
     return [{"hashrate": str(r), "spacing": s, "target_hex": o.target_for_hashes(r, s).to_bytes(32, "big").hex()}
             for r, s in cases]
@@ -86,6 +105,7 @@ def mine(h: dict, limit_bits: int) -> dict:
 
 
 def header_json(h: dict) -> dict:
+    """Timestamp and nonce are u64 (JSON integers up to 2^64 - 1)."""
     return {"version": h["version"], "parents": [p.hex() for p in h["parents"]],
             "merkle_root_hex": h["merkle_root"].hex(), "timestamp": h["timestamp"], "bits": h["bits"],
             "nonce": h["nonce"]}
@@ -103,8 +123,10 @@ def header_cases():
         variants = [("mined", good)]
         if i == 0:
             variants += [
-                ("nonce-u32-overflow", dict(good, nonce=good["nonce"] + (1 << 32))),
-                ("time-u32-overflow", dict(good, timestamp=1 << 32)),
+                ("nonce-above-u32", mine(dict(good, nonce=1 << 32), o.REGTEST_POW_LIMIT_BITS)),
+                ("nonce-u64-max", dict(good, nonce=o.U64_MAX)),
+                ("time-above-u32", mine(dict(good, timestamp=1 << 32, nonce=0), o.REGTEST_POW_LIMIT_BITS)),
+                ("nonce-plus-one", dict(good, nonce=good["nonce"] + 1)),
                 ("version-bit-12", dict(good, version=good["version"] | 0x1000)),
                 ("version-bit-30", dict(good, version=good["version"] | 0x40000000)),
                 ("parents-reversed", dict(good, parents=good["parents"][::-1])),
@@ -115,7 +137,10 @@ def header_cases():
                 ("genesis-no-parents", mine(dict(base, parents=[]), o.REGTEST_POW_LIMIT_BITS)),
             ]
         for name, h in variants:
-            out.append({"name": f"{i}-{name}", "header": header_json(h), "block_id_hex": o.block_id(h).hex(),
+            pow_hash = o.block_pow_hash(h)
+            out.append({"name": f"{i}-{name}", "header": header_json(h), "header_hex": o.header_bytes(h).hex(),
+                        "block_id_hex": o.block_id(h).hex(),
+                        "pre_pow_hash_hex": o.block_pre_pow_hash(h).hex(), "pow_hash_hex": pow_hash.hex(),
                         "check_regtest": o.check_header(h, o.REGTEST_POW_LIMIT_BITS),
                         "check_mainnet": o.check_header(h, o.POW_LIMIT_BITS)})
     return out
@@ -140,11 +165,14 @@ def expected_bits_cases():
 
 def generate():
     return {
-        "description": "ObenBlock SHA-256d PoW vectors from reference/obb_pow.py (docs/DESIGN-obenblock.md §4). "
-                       "Targets are 32-byte big-endian hex, ids raw digest hex (Bitcoin displays them reversed), "
-                       "work decimal strings.",
+        "description": "ObenBlock kHeavyHash PoW vectors from reference/obb_pow.py (docs/DESIGN-obenblock.md §4). "
+                       "Headers are 88 bytes; block_id is SHA-256d(header), pow_hash is "
+                       "kHeavyHash(pre_pow_hash, time, nonce), the value compared with the target. "
+                       "Targets are 32-byte big-endian hex, ids and hashes raw digest hex (ids are displayed "
+                       "reversed), work decimal strings, time and nonce u64 integers.",
         "constants": {
-            "pow_limit_bits": o.POW_LIMIT_BITS, "regtest_pow_limit_bits": o.REGTEST_POW_LIMIT_BITS,
+            "pow_header_len": o.POW_HEADER_LEN, "prepow_tag": o.PREPOW_TAG.decode(),
+            "parents_tag": o.PARENTS_TAG.decode(), "pow_limit_bits": o.POW_LIMIT_BITS, "regtest_pow_limit_bits": o.REGTEST_POW_LIMIT_BITS,
             "launch_hashrate_hps": str(o.LAUNCH_HASHRATE_HPS), "launch_bits": o.LAUNCH_BITS,
             "block_version": o.BLOCK_VERSION, "bip320_mask": o.BIP320_VERSION_MASK,
             "max_parents": o.MAX_PARENTS, "slow_start_blocks": o.SLOW_START_BLOCKS,
@@ -152,7 +180,7 @@ def generate():
             "slow_start_withheld_sat": sum(FULL_SUBSIDY - o.slow_start_subsidy(FULL_SUBSIDY, h)
                                            for h in range(1, o.SLOW_START_BLOCKS)),
         },
-        "bitcoin_headers": bitcoin_headers(),
+        "kheavyhash": kheavyhash_cases(),
         "parents": parent_cases(),
         "work": work_cases(),
         "target_for_hashes": launch_cases(),

@@ -1,10 +1,17 @@
 # ObenBlock mainnet launch
 
-Status: launch documentation for release 0.2.0. Every value marked
+Status: launch documentation for the kHeavyHash relaunch (the release
+number is set at launch; docs/RELEASE-NOTES-0.2.0.md describes the
+abandoned SHA-256d chain). Every value marked
 `[AT LAUNCH: …]` is not known yet. It is published when the mainnet genesis
 is mined (docs/OBENBLOCK-GENESIS.md, "Launch: mining the mainnet genesis").
 Until those values appear in the release notes, in this repository and on
 obenblock.xyz, there is no ObenBlock network to join.
+
+This is the relaunch on kHeavyHash ([OBIP-14](obip/obip-0014.md)) with a
+new genesis. The SHA-256d chain mined on 2026-10-19 (genesis
+`000000002f515b31…`) is abandoned; a node that reports that genesis id is
+not on ObenBlock.
 
 Search this file for `AT LAUNCH` to find every placeholder.
 
@@ -17,7 +24,7 @@ has a clean genesis. The GnB chain is not changed by it
 | Item | At launch |
 | --- | --- |
 | Networks | mainnet only. There is no public testnet. Regtest is for local development (DESIGN-obenblock.md §1). |
-| Proof of work | SHA-256d on Bitcoin's 80-byte header layout. Stock Bitcoin ASICs can mine it (DESIGN-obenblock.md §4.1, docs/OBENBLOCK-MINING.md). There is no merged mining. |
+| Proof of work | kHeavyHash, bit-exact with Kaspa's, over an 88-byte header (DESIGN-obenblock.md §4.1, docs/OBENBLOCK-MINING.md). Kaspa-class kHeavyHash ASICs compute the function, but no ASIC has been tested and there is no stratum server yet (docs/MINING-ASIC.md). Bitcoin ASICs cannot mine it. There is no merged mining. |
 | Block time | 30 s target, ASERT with a 2 h half-life, plus stall relief (DESIGN-obenblock.md §4.2, §5.1). |
 | Finality | none for the first 3,599 blocks. From height 3,600: PoCI (§5 below). |
 | Supply cap | 12,500,000 OBB: 9.0M mined, 1.0M Bloch carry-over, 1.25M team (locked), 1.25M founder (locked) (DESIGN-obenblock.md §3, docs/MONETARY-POLICY.md). |
@@ -30,8 +37,10 @@ What does **not** launch:
 
 - a Bloch sidechain or bridge;
 - automatic use of Bloch anchors. Anchors are advisory only (§6);
-- pools with share accounting run by the project. The node's built-in
-  Stratum servers mine solo (docs/MINING-ASIC.md).
+- a stratum server or a pool. The node's Bitcoin-dialect Stratum servers
+  were removed; a Kaspa-dialect bridge for kHeavyHash ASICs is a draft
+  (OBIP-15) and not implemented. Mining goes through `getblocktemplate`
+  header jobs and `submitblock` (docs/MINING-ASIC.md, docs/STRATUM.md).
 
 ## 2. Network identity
 
@@ -48,10 +57,10 @@ These values are compiled into the release
 | P2P protocol id | `/obenblock/pq/1.0.0` | |
 | Built-in DNS seed | `seed.obenblock.xyz` `[AT LAUNCH: DNS records published]` | none |
 | Seed peers | `[AT LAUNCH: list of /ip4/<host>/tcp/18110 multiaddrs]` | |
-| Genesis block id (display order) | `[AT LAUNCH: GENESIS_HASH]` | `6918ae0c…0117163d` |
+| Genesis block id (display order) | `[AT LAUNCH: GENESIS_HASH]` | `eb3ffb60…d563277b` |
 | Genesis timestamp | `[AT LAUNCH: LAUNCH_TIME, Unix seconds and UTC]` | 1,792,281,600 |
 | Genesis header bits | `0x1d00ffff` | `0x207fffff` |
-| ASERT anchor bits | `0x19009d69` (1 EH/s at 30 s blocks) | `0x207fffff` |
+| ASERT anchor bits | `0x1b0961eb` (1 TH/s of kHeavyHash at 30 s blocks) | `0x207fffff` |
 | Release | `[AT LAUNCH: release tag, tarball name and SHA256SUMS]` | |
 
 Addresses made by GnB (`gnb1q…`, `gnb1m…`) and the `bloch1q…` form are
@@ -118,11 +127,12 @@ Useful flags (node/src/main.rs):
 | `--dns-seed <host>` | another DNS seed; `--no-default-dns-seed` skips `seed.obenblock.xyz` |
 | `--archive` | keep every block body |
 | `--rpc-api-key-file <file>` | API key for privileged RPC methods (`getblocktemplate`, `submitblock`) |
-| `--mine --miner-address obb1… --mine-threads N` | built-in CPU miner. On mainnet it is a lottery (docs/MINING-ASIC.md §7). |
-| `--stratum`, `--stratum-v2` | built-in Stratum servers for ASICs (docs/MINING-ASIC.md) |
+| `--mine --miner-address obb1… --mine-threads N` | built-in CPU miner, meant for regtest and development. On mainnet it is a lottery (docs/MINING-ASIC.md §8). |
 | `--witness-key`, `--witness-password-file`, `--witness-payout` | run a PoWit witness (docs/RUNNING.md) |
 | `--finalitycheckpoint HASH:HEIGHT` | treat a block you read from nodes you trust as final (weak subjectivity) |
 | `--bloch-rpc <url>` | compare finality with the anchors on your own Bloch node; advisory only (docs/OBB-ANCHOR.md) |
+
+There are no `--stratum*` flags any more (docs/STRATUM.md).
 
 Open P2P port 18110/tcp. Keep RPC on 127.0.0.1. `--rpc-public` exposes it
 to the internet.
@@ -146,11 +156,14 @@ The genesis id is the first thing to check. A node that starts with another
 genesis is on another chain. Compare the id from at least three
 independent sources, and do not rely on one website alone.
 
-Byte order matters. The id is SHA-256d of the 80-byte header:
+Byte order matters. The id is SHA-256d of the 88-byte header. It is not
+the proof-of-work hash (that is kHeavyHash, DESIGN-obenblock.md §4.1), so
+it does not start with zeros in either order and the two forms are easy to
+confuse:
 
-- **Display order** starts with zeros (`00000000…`). Release notes,
+- **Display order** is the digest reversed. Release notes,
   docs/OBENBLOCK-GENESIS.md, the site and the launch kit print this form.
-- **Raw order** is the same 32 bytes reversed. `getblockhash 0` returns
+- **Raw order** is the digest as computed. `getblockhash 0` returns
   this form (`node/src/rpc/mod.rs`, `hex::encode` of the stored id), and so
   does the `RELEASE` file's `genesis=` line.
 
@@ -188,19 +201,22 @@ Sources to compare:
 
 Check two more things while you are at it:
 
-- the id meets the genesis bits `0x1d00ffff`: in display order it starts
-  with at least eight zero hex digits;
+- the genesis proof of work: `kHeavyHash(pre_pow_hash, time, nonce)` of
+  the genesis header meets the genesis bits `0x1d00ffff`. The id itself
+  shows nothing about the work; `python3 reference/obb_genesis.py --check`
+  verifies the proof, and so does the node on first start;
 - the genesis timestamp equals the published launch time
   `[AT LAUNCH: LAUNCH_TIME]`. Block 1 cannot be older than it.
 
 If the sources disagree, do not mine and do not accept payments. Report it
 (§8).
 
-For comparison only, the launch rehearsal (not the mainnet genesis) at
-timestamp 1,792,281,600 gave
-`00000000721a9cb402747bea3f34d0ecc7095952173a5606cd50711230c74d6d`
-(docs/OBENBLOCK-GENESIS.md, "Example run"). A node that reports this id is
-running a rehearsal build.
+Two ids that are **not** this chain's genesis, both from the abandoned
+SHA-256d chain: its mainnet genesis
+`000000002f515b31fd21a057705d081567616836b529439184ce2196d756dda0` and its
+launch rehearsal
+`00000000721a9cb402747bea3f34d0ecc7095952173a5606cd50711230c74d6d`. A node
+that reports either runs an old build.
 
 ## 5. How finality works at launch
 
@@ -227,8 +243,8 @@ Before height 3,600:
   for many confirmations, or for height 3,600 and finality.
 
 The 3,600 blocks take about 30 h if blocks keep the 30 s schedule. If the
-hashrate at launch is far below 1 EH/s, the first blocks are slower
-(docs/MINING-ASIC.md §5), and height 3,600 comes later.
+hashrate at launch is far below 1 TH/s of kHeavyHash, the first blocks
+are slower (docs/MINING-ASIC.md §8), and height 3,600 comes later.
 
 ### 5.2 From height 3,600: PoCI
 
@@ -274,8 +290,8 @@ PoWit (docs/DESIGN-obenblock-poci.md):
 - **Finality needs witnesses.** `C_4` is made from the witness-share work
   in the first epochs. An empty configuration never reaches a quorum
   (DESIGN-obenblock-poci.md §3). Witness shares are mined by nodes that run
-  with `--witness-key`. They are not mined by the Stratum servers, and
-  stock Stratum V1 firmware cannot mine them (docs/MINING-ASIC.md §8). If
+  with `--witness-key`. Nothing hands witness-share jobs to ASICs today
+  (docs/MINING-ASIC.md §9). If
   too little share work is in the configuration, finality starts late or
   waits for a coordinated release.
 - **Credit at finality.** Wallets and exchanges should credit deposits at
@@ -296,8 +312,10 @@ the anchors are **advisory only**:
 
 ## 7. Mining
 
-See docs/MINING-ASIC.md for ASICs, MiningRigRentals, the Stratum
-endpoints, difficulty and first-block timing.
+See docs/MINING-ASIC.md for the hardware class (Kaspa-class kHeavyHash
+ASICs), what works today and what is missing, difficulty and first-block
+timing, and docs/OBENBLOCK-MINING.md for the `getblocktemplate` and
+`submitblock` interface.
 
 ## 8. Reporting a problem
 

@@ -664,7 +664,7 @@ pub fn verdict_for_accept_error(err: &str) -> GossipVerdict {
         "invalid height",
         "invalid difficulty",
         "consensus rejection: invalid GnB-SMH proof of work",
-        "consensus rejection: invalid SHA-256d proof of work",
+        "consensus rejection: invalid kHeavyHash proof of work",
         "consensus rejection: non-genesis block without parents",
         "timestamp rejected: timestamp before parent",
         "coinbase rejected",
@@ -748,7 +748,7 @@ pub enum BlockFault {
 /// depends on the parents).
 pub fn accept_error_fault(err: &str) -> BlockFault {
     if err.starts_with("consensus rejection: invalid GnB-SMH proof of work")
-        || err.starts_with("consensus rejection: invalid SHA-256d proof of work")
+        || err.starts_with("consensus rejection: invalid kHeavyHash proof of work")
     {
         BlockFault::ContextFree
     } else {
@@ -2890,8 +2890,16 @@ impl BlockIngress {
             }
             (tip_h, tip_ts, missing, lb)
         };
+        // kHeavyHash (ObenBlock): the proof is a function of the header alone
+        // and costs about as much as hashing a small body, so it is judged
+        // FIRST. Unproven bytes never reach the Merkle and structure checks
+        // (audit round 6, V-1: a peer could make the node hash 2 MiB bodies
+        // for free). GnB-SMH (64 MiB per evaluation) keeps its order below.
+        if core::pow_scheme::node_kheavy_params().is_some() && !block.validate_pow() {
+            return Gated::Done(BlockOutcome::Invalid("invalid kHeavyHash proof of work".into()));
+        }
         // Cheap structural validation (merkle, coinbase format, duplicates,
-        // dust, size, parent count) — NO PoW yet.
+        // dust, size, parent count). Under GnB-SMH: NO PoW yet.
         if let Err(reason) = block.validate_structure_without_pow() {
             return Gated::Done(BlockOutcome::Invalid(reason.to_string()));
         }
@@ -2980,7 +2988,11 @@ impl BlockIngress {
                     PowCheck::Invalid => {
                         return Gated::Done(BlockOutcome::Processed {
                             admission,
-                            result: Err("consensus rejection: invalid GnB-SMH proof of work".into()),
+                            result: Err(if core::pow_scheme::node_kheavy_params().is_some() {
+                                "consensus rejection: invalid kHeavyHash proof of work".into()
+                            } else {
+                                "consensus rejection: invalid GnB-SMH proof of work".into()
+                            }),
                             drained: Vec::new(),
                             missing_bodies: Vec::new(),
                         });
@@ -4220,7 +4232,7 @@ mod tests {
 
     fn share_frame(nonce: u64) -> ([u8; 32], u8, Vec<u8>) {
         let s = core::witness_share::WitnessShare {
-            attested: [7; 32], witness: [9; 20], payout: vec![0x51], bits: core::POW_LIMIT_BITS, nonce, sha256d: None,
+            attested: [7; 32], witness: [9; 20], payout: vec![0x51], bits: core::POW_LIMIT_BITS, nonce, kheavy: None,
         };
         crate::powit::share_item(&s)
     }

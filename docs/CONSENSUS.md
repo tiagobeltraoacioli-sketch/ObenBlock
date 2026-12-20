@@ -1,9 +1,13 @@
 # ObenBlock consensus
 
-This document specifies the rules the code implements today, which are still
-GnB's: the GnB-SMH proof of work, the `gnb` chain ids and the GnB genesis.
-The ObenBlock relaunch replaces those parts as specified in
-[DESIGN-obenblock.md](DESIGN-obenblock.md); that is not implemented yet.
+This document specifies the rules the code implements. Most sections
+describe GnB's rules: the GnB-SMH proof of work, the `gnb` chain ids and the
+GnB genesis. The same code base selects ObenBlock (`--chain obenblock`),
+which replaces those parts as specified in
+[DESIGN-obenblock.md](DESIGN-obenblock.md): the sections and notes marked
+"ObenBlock" below give its rules (kHeavyHash proof of work over an 88-byte
+header, [OBIP-14](obip/obip-0014.md); its own genesis; PoWit and liveness
+from height 0).
 
 ## Block header and proof of work
 
@@ -27,6 +31,36 @@ cached, so a block's proof is evaluated once per node. From the PoWit height
 target lowered by `POW_V3_DIFFICULTY_SHIFT` (2) and re-encoded with
 `target_to_bits` (`core::adjust_bits_for_algo`); see "Chain work" for the
 matching work normalisation and docs/DESIGN-pow-powit.md.
+
+> **ObenBlock** (`core::pow_scheme`, `gnb_smh::obb_pow`,
+> `gnb_smh::kheavyhash`; docs/DESIGN-obenblock.md §4; reference
+> `reference/obb_pow.py`, `reference/kheavyhash.py`, vectors
+> `reference/obb_pow_vectors.json`). Under the kHeavyHash scheme, bound to
+> the ObenBlock chain ids, the header and its hashes are:
+>
+> ```text
+> header       = version u32le | parents_commitment | merkle_root | time u64le | bits u32le | nonce u64le     88 bytes
+> parents_commitment = sha256d("OBB-PARENTS-v1" | n u32le | parent_0 | … | parent_{n-1})
+> block_hash   = sha256d(header)
+> pre_pow_hash = sha256d("OBB-PREPOW-v1" | version u32le | parents_commitment | merkle_root | bits u32le)
+> pow          = kHeavyHash(pre_pow_hash, time, nonce)          // Kaspa's function, bit for bit
+> valid       <=> le256(pow) <= target(bits),  1 <= target
+> work         = floor(2^256 / (target + 1))                     // no GnB-SMH shift
+> ```
+>
+> The block id is not the proof-of-work hash. `validate_pow`
+> (`check_kheavyhash_pow`) also requires: every bit of `version` outside
+> the BIP 320 mask `0x1FFFE000` equal to the block version `0x20000000`;
+> the parent list sorted strictly ascending, at most `MAX_PARENTS`;
+> canonical `bits` at or below the scheme's pow limit (`0x1d00ffff`
+> mainnet, `0x207fffff` regtest). `time` and `nonce` are full u64 fields
+> (the u32 range rules of the earlier SHA-256d header are gone). Expected
+> bits are ASERT (30 s, half-life 2 h) anchored at the genesis block with
+> the launch bits (mainnet `0x1b0961eb`, 1 TH/s; block work
+> 30,000,022,888,137), clamped to the pow limit, then stall relief
+> ("Liveness (ObenBlock)"). kHeavyHash is checked against 32 vectors
+> generated from rusty-kaspa's code
+> (`crates/gnb-smh/tests/vectors/kheavyhash_kaspa.json`).
 
 `bits` is the Bitcoin compact encoding. Malformed encodings never validate.
 The easiest allowed target is `POW_LIMIT_BITS = 0x2100ffff` below the
@@ -149,16 +183,17 @@ obtain from a future timestamp to about 6%.
 > seed. The rest of this section describes GnB's two networks.
 >
 > **ObenBlock genesis** (docs/OBENBLOCK-GENESIS.md; `core::genesis`). Each
-> ObenBlock network has its own genesis: an 80-byte SHA-256d header at the
+> ObenBlock network has its own genesis: an 88-byte kHeavyHash header at the
 > network's pow limit, whose coinbase starts with the height-0 coinbase
 > commitment and whose Merkle field is the v2 body root. The ASERT anchor
-> is the genesis (mainnet: launch bits `0x19009d69`). The genesis ledger is
+> is the genesis (mainnet: launch bits `0x1b0961eb`). The genesis ledger is
 > GnB's: the same carryover conversion to the same key hashes and the same
-> locked tranches. The chain id binds the SHA-256d scheme. PoWit applies
+> locked tranches. The chain id binds the kHeavyHash scheme. PoWit applies
 > from height 0 (no `--powit-height`), witnesses are committed from height
 > 1, and the subsidy has a 5,760-block slow start. The mainnet genesis
-> timestamp, version and nonce are mined at launch; until then a node
-> refuses to start ObenBlock mainnet.
+> timestamp and nonce are set at launch; until then a node
+> refuses to start ObenBlock mainnet. (The SHA-256d genesis mined on
+> 2026-10-19, `000000002f515b31…`, belongs to the abandoned SHA-256d chain.)
 
 Mainnet and testnet share the genesis block (`core::genesis_block()`, the
 same id `a63fd2c1…`), so they also share the ASERT anchor (the genesis time
@@ -2237,13 +2272,15 @@ bytes at/after the activation (80-byte prefix) and 874 bytes before it (no
 prefix), both on the wire measure. A coinbase within both fields never
 pushes a block built from the template over `max_block_size`.
 
-Under the SHA-256d scheme (ObenBlock) the built-in miner searches the
-32-bit nonce of the 80-byte header, templates carry their parents sorted
-ascending and version `0x20000000`, `merkle_rule` is `bitcoin-sha256d`
-(Bitcoin's tree, "Header Merkle root and body commitment (ObenBlock)"),
-`coinbase_merkle_branch` is Bitcoin's branch, and `getblocktemplate` adds a
-`sha256d` object (header fields, the ntime window, header jobs with the
-Stratum V1 `mining.notify` fields); see docs/OBENBLOCK-MINING.md.
+Under the kHeavyHash scheme (ObenBlock) the built-in miner searches the
+64-bit nonce of the 88-byte header, templates carry their parents sorted
+ascending and version `0x20000000`, `pow` is `kheavyhash`, `merkle_rule` is
+`bitcoin-sha256d` (Bitcoin's tree, "Header Merkle root and body commitment
+(ObenBlock)"), `coinbase_merkle_branch` is Bitcoin's branch, and
+`getblocktemplate` adds a `kheavyhash` object (header fields, the time
+window, header jobs with their `pre_pow_hash`). `submitblock` takes an
+optional solution `{"version", "time", "nonce"[, "extranonce"]}`. See
+docs/OBENBLOCK-MINING.md.
 
 ## Block rules at the hardening activation
 
@@ -2342,7 +2379,7 @@ with the last node of an odd level paired with itself
 (`Transaction::merkle_root`, unchanged). There the duplicate-transaction rule
 is what rejects a mutated list.
 
-On ObenBlock (the SHA-256d scheme) this tagged tree is NOT used: the header
+On ObenBlock (the kHeavyHash scheme) this tagged tree is NOT used: the header
 root is Bitcoin's tree with Bitcoin Core's mutation check at every height,
 and the coinbase commitment's last field is the body commitment; see
 "Header Merkle root and body commitment (ObenBlock)". Everything in this
@@ -2943,13 +2980,16 @@ covers the scenario.
 
 ## Header Merkle root and body commitment (ObenBlock)
 
-Applies only under the SHA-256d proof-of-work scheme (`core::pow_scheme`,
-the ObenBlock chain ids), at every height including the genesis. GnB keeps
-"Header Merkle root (VAL-10)" and the coinbase commitment above byte for
-byte. Reason (DESIGN-obenblock.md §4.1): stock Stratum V1 firmware rebuilds
-`merkle_root` itself whenever it rolls extranonce2, as
-`SHA-256d(coinb1 ‖ extranonce1 ‖ extranonce2 ‖ coinb2)` folded up the job's
-merkle branch, so the header root must be exactly that computation.
+Applies only under ObenBlock's proof-of-work scheme (`core::pow_scheme`,
+the ObenBlock chain ids; kHeavyHash), at every height including the
+genesis. GnB keeps "Header Merkle root (VAL-10)" and the coinbase
+commitment above byte for byte. The rule dates from the SHA-256d header of
+the first ObenBlock chain, where stock Stratum V1 firmware had to rebuild
+`merkle_root` itself; it is unchanged under kHeavyHash. A pool now does
+that computation when it gives a worker its own extranonce:
+`SHA-256d(coinb1 ‖ extranonce ‖ coinb2)` folded up the job's merkle branch
+gives the root that enters the worker's `pre_pow_hash`
+(docs/OBENBLOCK-MINING.md §3.2, §3.3).
 
 **Transaction id.** Unchanged: `txid(tx) = SHA-256d(to_wire_bytes(tx,
 include_script_sig = is_coinbase(tx)))`. For a coinbase that is the whole
@@ -3005,12 +3045,12 @@ unchanged.
 
 The commitment is in the coinbase `script_sig`, which the coinbase txid
 covers, so the block id commits to every byte of the block's wire
-encoding: id → 80-byte header → `merkle_root` → coinbase txid → commitment →
+encoding: id → 88-byte header → `merkle_root` → coinbase txid → commitment →
 witnesses, shielded and PoWit sections (the uncommitted `blue_score` and the
 `height`, which `accept_block` binds to the parents, aside). The commitment
 is mandatory for every block from height 1 (the ObenBlock hardening
 activation is 0, and `block_rules::rules_apply` applies it under the
-SHA-256d scheme whatever a test override says). The genesis carries the
+kHeavyHash scheme whatever a test override says). The genesis carries the
 commitment of height 0 and its header root is its coinbase txid.
 
 A copy of a block id whose witnesses or sections were altered fails the
@@ -3060,10 +3100,11 @@ bits     = base_bits                                         if steps = 0
 ```
 
 `pow_limit` is the pow limit of the chain's proof-of-work scheme: on
-ObenBlock the SHA-256d limit (`0x1d00ffff` mainnet, `0x207fffff` regtest),
-never GnB's ASERT limit (`liveness::scheme_pow_limit_at`). From the 1 EH/s
-launch bits a block more than about 16.5 hours late therefore carries exactly
-`0x1d00ffff`, which the SHA-256d PoW check accepts.
+ObenBlock the kHeavyHash scheme's limit (`0x1d00ffff` mainnet, `0x207fffff`
+regtest), never GnB's ASERT limit (`liveness::scheme_pow_limit_at`). From
+the 1 TH/s launch bits (`0x1b0961eb`) a block more than about 6.5 hours late
+therefore carries exactly `0x1d00ffff`, which the proof-of-work check
+accepts.
 
 `2^x` uses ASERT's 16.16 fixed point and cubic, so 30 steps are exactly one
 doubling. The relief never makes a block harder, and with no step the bits
@@ -3212,11 +3253,12 @@ and refuses to run if a non-empty state's tip differs from the UTXO tip.
 Applying a block costs O(outputs × 32 + nullifiers): the tree is incremental,
 and nothing is cloned.
 
-## Witness shares on SHA-256d (ObenBlock)
+## Witness shares on kHeavyHash (ObenBlock)
 
-Under the SHA-256d proof-of-work scheme (`core::pow_scheme`, ObenBlock,
-docs/DESIGN-obenblock.md §6) a witness share is an 80-byte SHA-256d header
-(`core::witness_share::sha256d`; normative reference `reference/obb_shares.py`,
+Under the kHeavyHash proof-of-work scheme (`core::pow_scheme`, ObenBlock,
+docs/DESIGN-obenblock.md §6) a witness share is a kHeavyHash proof over a
+share pre-pow hash, a time and a 64-bit nonce, the three inputs of a block
+proof (`core::witness_share::kheavy`; normative reference `reference/obb_shares.py`,
 vectors `reference/obb_shares_vectors.json`). GnB's GnB-SMH shares, their wire
 encoding and their id are unchanged.
 
@@ -3226,28 +3268,33 @@ idx_k          = u64le(sha256d("OBB-WSHARE-v1/idx" | attested | sha256d(payout)
                                | job_nonce u64le | k u8)[0..8]) mod n_chunks    k = 0..7
 job_commitment = sha256d("OBB-WSHARE-v1/job" | attested | witness | sha256d(payout)
                          | job_nonce u64le | chunk[idx_0] | … | chunk[idx_7])
-share_header   = version u32le | attested | job_commitment | time u32le | bits u32le | nonce u32le
-valid         <=> le256(sha256d(share_header)) <= min(target(bits) × 16, 2^256 - 1)
+share_pre_pow  = sha256d("OBB-WSHARE-v1/pre" | version u32le | attested | job_commitment | bits u32le)
+valid         <=> le256(kHeavyHash(share_pre_pow, time, nonce)) <= min(target(bits) × 16, 2^256 - 1)
 work           = floor(2^256 / (share_target + 1))
 share_id       = sha256d("OBB-WSHARE-v1/id" | attested | witness | sha256d(payout) | bits u32le
-                         | job_nonce u64le | version u32le | time u32le | nonce u32le)
+                         | job_nonce u64le | version u32le | time u32le | nonce u64le)
 ```
 
 The share's `nonce` field is `job_nonce`. Wire: GnB's encoding followed by
-`version u32le | time u32le | nonce u32le`; a node decodes the trailing
-fields exactly when it runs the SHA-256d scheme. A share is valid against
+`version u32le | time u32le | nonce u64le`; a node decodes the trailing
+fields exactly when it runs the kHeavyHash scheme. A share is valid against
 its attested block `B` iff, in this order: the payout is at most 128 bytes;
-it carries the SHA-256d fields (a GnB-SMH share on this chain, or a SHA-256d
-share on GnB, is `WrongScheme`); `attested` is `B`'s SHA-256d id; `bits`
-equals `B`'s; `version` passes BIP 320 against the block version
-(`0x20000000`); `time` equals `B`'s timestamp; the target is nonzero; the
-header meets the share target. The window, slots, rewards and block rules
+it carries the kHeavyHash fields (a GnB-SMH share on this chain, or a
+kHeavyHash share on GnB, is `WrongScheme`); `attested` is `B`'s block id
+(SHA-256d of its header); `bits` equals `B`'s; `version` equals the block
+version (`0x20000000`) exactly, with no free bits; the nonce is at most
+2^48 − 1 (`NonceRange`); `time` equals `B`'s timestamp; the target is
+nonzero; the proof meets the share target. The pre-pow tag differs from a
+block's (`OBB-PREPOW-v1`), so a share proof is never a block proof. The window, slots, rewards and block rules
 are GnB's ("Witness shares" in docs/DESIGN-witness-shares.md).
 
-`time` is pinned to the attested block: a free `time` would give every job
-2^32 more attempts, so one job (one set of eight chunks) would feed an ASIC
-indefinitely and custody would no longer be checked per job. An ASIC still
-rolls the nonce and the BIP 320 bits, 2^48 attempts per job.
+Three rules keep one job (one set of eight chunks) at 2^48 attempts, so
+that custody is checked per job. `time` is pinned to the attested block: a
+free `time` would multiply every job's attempts by the size of its range.
+`version` has no free bits: a miner working from a pre-pow hash cannot roll
+them, and a software miner must not get 2^16 extra jobs from one set of
+chunks. The nonce is limited to 2^48 − 1: a pool gives a Kaspa-protocol
+miner a two-byte zero extranonce and the miner rolls the other six bytes.
 
 Witness weight on ObenBlock is the share work above over a window of
 `OBB_WINDOW_EPOCHS` = 112 epochs (28 days of 6-hour epochs;

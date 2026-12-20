@@ -10,19 +10,22 @@
 #                           /etc/obenblock and the ufw rules; /opt/obenblock
 #                           and the chain data are moved aside to
 #                           *.removed-<UTC time>, never deleted (the
-#                           witness key and the Stratum V2 authority key
-#                           are inside /var/lib/obenblock)
+#                           witness key is inside /var/lib/obenblock)
 #
 # Only obenblock-* units and obenblock paths. GnB's gnb-node and the bloch-*
 # units are never named here.
 set -euo pipefail
 die() { echo "rollback.sh: $*" >&2; exit 2; }
 [ "$(id -u)" -eq 0 ] || die "run with sudo"
-UNITS="obenblock-cpu-miner.service obenblock-stratum.service obenblock-explorer-api.service obenblock-explorer-firewall-reapply.timer obenblock-explorer-firewall-reapply.service obenblock-explorer-firewall.service obenblock-node.service"
+UNITS="obenblock-explorer-api.service obenblock-explorer-firewall-reapply.timer obenblock-explorer-firewall-reapply.service obenblock-explorer-firewall.service obenblock-node.service"
+# Units of an older release of this kit (the SHA-256d CPU miner through the
+# node's Stratum V1, the external job server). No release installs them any
+# more; stop and remove still clear one that install.sh has not retired yet.
+RETIRED_UNITS="obenblock-cpu-miner.service obenblock-stratum.service"
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 
 stop_all() {
-  for u in $UNITS; do
+  for u in $RETIRED_UNITS $UNITS; do
     if systemctl list-unit-files "$u" >/dev/null 2>&1 && systemctl cat "$u" >/dev/null 2>&1; then
       systemctl disable --now "$u" >/dev/null 2>&1 || true
       echo "$u: $(systemctl is-active "$u" 2>/dev/null || true)"
@@ -54,7 +57,7 @@ case ${1:-} in
     done
     systemctl daemon-reload
     restarted=""
-    for u in obenblock-node.service obenblock-cpu-miner.service obenblock-explorer-api.service obenblock-stratum.service; do
+    for u in obenblock-node.service obenblock-explorer-api.service; do
       if systemctl is-enabled --quiet "$u" 2>/dev/null; then
         systemctl reset-failed "$u" 2>/dev/null || true
         systemctl restart "$u"
@@ -66,7 +69,7 @@ case ${1:-} in
     ;;
   remove)
     stop_all
-    for u in $UNITS; do rm -f "/etc/systemd/system/$u"; done
+    for u in $RETIRED_UNITS $UNITS; do rm -f "/etc/systemd/system/$u"; done
     rm -rf /etc/systemd/system/obenblock-explorer-api.service.d /etc/systemd/system/obenblock-node.service.d
     if [ -s /etc/obenblock/tls/cert-name ] && command -v certbot >/dev/null; then
       certbot delete --non-interactive --cert-name "$(head -1 /etc/obenblock/tls/cert-name)" >/dev/null 2>&1 || true

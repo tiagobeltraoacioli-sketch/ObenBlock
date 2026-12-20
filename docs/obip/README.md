@@ -8,7 +8,7 @@ What ObenBlock is today is the **base specification**, not a set of OBIPs.
 It is implemented on branches and written in:
 
 - `docs/DESIGN-obenblock.md`: chain identity and `obb` addresses (§2),
-  genesis (§3), SHA-256d proof of work (§4), stall relief (§5.1), witness
+  genesis (§3), kHeavyHash proof of work (§4, OBIP-14), stall relief (§5.1), witness
   shares and the long window (§6.1, §6.2), growth cap on W (§6.3), advisory
   Bloch anchors (§8, phase 1);
 - `docs/DESIGN-obenblock-poci.md`: PoCI strict finality, frozen
@@ -28,8 +28,8 @@ safe finality" (2026-10-18), with its P1/P2 items and references R1–R18.
 `docs/research/obenblock-partition-sim.md` on branch
 `obenblock/o11b-partition-sim`.
 
-Every OBIP except OBIP-1 is a Draft. None has a reference implementation or
-test vectors yet. Parameters marked `OPEN` are undecided. Nothing here claims
+Every OBIP except OBIP-1 and OBIP-14 is a Draft. Only OBIP-14 has a
+reference implementation and test vectors. Parameters marked `OPEN` are undecided. Nothing here claims
 that a research question is solved.
 
 ## Index
@@ -49,6 +49,10 @@ that a research question is solved.
 | [11](obip-0011.md) | API/RPC | Operator-diversity metrics | Standards Track | Draft | none | default signals and privacy defaults; metric naming |
 | [12](obip-0012.md) | Consensus (hard fork) | Committee-based fast finality | Informational | Draft | none | formal model of a fork-choice option with PoCI; PQ sortition; measured bandwidth (with OBIP-2, OBIP-5) |
 | [13](obip-0013.md) | Consensus (hard fork) | Settlement layer with forced exits | Informational | Draft | 10 | OBIP-10 proof system chosen with an L1 verification cost bound; an L1 bridge primitive OBIP |
+| [14](obip-0014.md) | Consensus (hard fork) | kHeavyHash proof of work and relaunch genesis | Standards Track | Final | none | none (in the base from the new genesis) |
+| [15](obip-0015.md) | Applications | kHeavyHash stratum bridge | Standards Track | Draft | 14 | port of `tools/obenblock-stratum`; tests on two ASIC firmware families |
+| [16](obip-0016.md) | Consensus (hard fork) | Merge-set transaction acceptance and rewards | Standards Track | Draft | none | reference model; emission audit restated; UTXO commitment; OBIP-17 unit of height |
+| [17](obip-0017.md) | Consensus (hard fork) | Difficulty from DAG block production and tip-bound stall relief | Standards Track | Draft | none | reference model and simulator runs (widening DAG, relief flood); policy part needs none |
 
 "Requires" lists technical dependencies only. OBIP-1 applies to all and is
 not listed.
@@ -67,6 +71,9 @@ OBIP-5  ──> OBIP-6 (capacity), OBIP-12 (carriage)
 OBIP-9, OBIP-10 ──> OBIP-13             (OBIP-10 Requires; DA for off-L1 data)
 ```
 
+0. **OBIP-15** before anything else: without it no ASIC can mine the
+   chain OBIP-14 defines. Then the policy part of **OBIP-17** (§3), which
+   needs no fork.
 1. **OBIP-11** (API/RPC, no consensus effect). Cheap, and it gives the
    numbers (weight per effective operator) that the floor of OBIP-8 and every
    assumption of "less than a third Byzantine" need.

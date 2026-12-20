@@ -1,5 +1,7 @@
-# Alert rules for prometheus.yml (series of node/src/metrics/mod.rs and
-# tools/obenblock-stratum/src/metrics.rs). The cross-host checks (split
+# Alert rules for prometheus.yml (series of node/src/metrics/mod.rs). No rule
+# reads a Stratum series: the node has no Stratum server (kHeavyHash) and no
+# job server runs, so "no stratum worker" or "stratum down" would page on
+# the normal state. The cross-host checks (split
 # tips, diverging finality or Bloch anchors) need block hashes, which are
 # not metrics: obbmon.py status does those.
 groups:
@@ -50,14 +52,3 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: "{{ $labels.host }}: node metrics not answering (node down, --metrics off, or tunnel down)"
-      - alert: ObenBlockStratumBlocksRejected
-        expr: increase(obb_stratum_blocks_rejected_total[1h]) > 0
-        labels: {severity: warning}
-        annotations:
-          summary: "{{ $labels.host }}: the node refused blocks submitted by the stratum proxy"
-      - alert: ObenBlockStratumNoWorkers
-        expr: obb_stratum_workers_authorized == 0
-        for: 10m
-        labels: {severity: warning}
-        annotations:
-          summary: "{{ $labels.host }}: no authorized stratum worker for 10 minutes"

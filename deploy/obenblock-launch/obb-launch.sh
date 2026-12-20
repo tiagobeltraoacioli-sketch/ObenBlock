@@ -22,20 +22,19 @@
 #                                        Let's Encrypt certificate for the
 #                                        host's EXPLORER_NAMES entry (or its
 #                                        sslip.io name), API start
-#   obb-launch.sh start [host ...]       start the nodes (first host first),
-#                                        then the CPU miner, the explorer API
-#                                        and the optional proxy; print each
-#                                        Stratum V2 authority key
-#   obb-launch.sh verify [host ...]      status, peers, tip, finality, stratum
-#                                        V1/V2, miner threads, exactly one
-#                                        node and one miner per host
+#   obb-launch.sh start [host ...]       start the nodes (first host first;
+#                                        each mines with its own --mine), then
+#                                        the explorer API
+#   obb-launch.sh verify [host ...]      status, peers, tip, finality, the
+#                                        node's miner threads, exactly one
+#                                        node per host
 #   obb-launch.sh site [--rehearsal]     after verify: fill the obenblock.xyz
 #                                        launch placeholders in a copy of the
 #                                        site (state/site-deploy) and print
 #                                        the wrangler commands (never runs them)
-#   obb-launch.sh backup-keys [host ...] copy each host's witness key, vote
-#                                        record and Stratum V2 authority key
-#                                        to state/secrets/keys-<host>.tgz
+#   obb-launch.sh backup-keys [host ...] copy each host's witness key and
+#                                        vote record to
+#                                        state/secrets/keys-<host>.tgz
 #   obb-launch.sh explorer-auth hmac|hmac+static [host ...]
 #                                        the explorer API's request auth
 #                                        (hmac+static at launch, then hmac)
@@ -47,16 +46,23 @@
 #
 # Configuration: kit.conf next to this script (kit.conf.example). The steps
 # and what to check after each are in LAUNCH-RUNBOOK.md. Nothing here touches
-# GnB's gnb-node or any bloch-* unit.
+# GnB's gnb-node or any bloch-* unit. No Stratum endpoint is started, checked
+# or published: the proof of work is kHeavyHash and the Kaspa-dialect bridge
+# (docs/obip/obip-0015.md) is not shipped; mining is the node's --mine and
+# getblocktemplate / submitblock on the RPC.
 set -euo pipefail
 KIT_DIR=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=lib/common.sh
 . "$KIT_DIR/lib/common.sh"
 
 REHEARSAL_TS=1792281600
-# reference/obb_genesis_vectors.json mainnet.rehearsal (Bitcoin's header
-# Merkle root and the ObenBlock body commitment, obenblock/asic-merkle).
-REHEARSAL_GENESIS=00000000f9db8f81e92e293fae6032d359f731c1c7afebcaca1b75f47bfc32bc
+# The block id (display order) of the rehearsal genesis at REHEARSAL_TS, as
+# reference/obb_genesis_vectors.json mainnet.rehearsal records it. Empty: no
+# kHeavyHash rehearsal is recorded yet (reference/obb_genesis.py
+# MAINNET_REHEARSAL is None; the id of the abandoned SHA-256d chain,
+# 00000000f9db8f81…, no longer applies), so the step prints the id it mined
+# and compares nothing. Paste the id here once the reference records it.
+REHEARSAL_GENESIS=""
 
 GENESIS_FILES="crates/gnb-crypto/src/core/genesis.rs reference/obb_genesis.py reference/obb_genesis_vectors.json docs/OBENBLOCK-GENESIS.md"
 
@@ -83,21 +89,21 @@ step_preflight() {
   kit_src_check
   kit_log "source: $SRC_DIR ($(git -C "$SRC_DIR" rev-parse --short=12 HEAD 2>/dev/null || echo 'not a git checkout'))"
   kit_log "genesis in source: $(python3 -I "$KIT_DIR/lib/apply_genesis.py" status "$SRC_DIR")"
-  [ -f "$SRC_DIR/tools/obenblock-stratum/Cargo.toml" ] || kit_die "$SRC_DIR has no tools/obenblock-stratum (the CPU miner)"
-  grep -q 'stratum_v2' "$SRC_DIR/node/src/main.rs" || kit_die "$SRC_DIR has no built-in stratum servers (obenblock/stratum-node)"
+  [ -f "$SRC_DIR/node/src/mining/kheavy.rs" ] || kit_die "$SRC_DIR is not the kHeavyHash source (no node/src/mining/kheavy.rs)"
+  [ ! -d "$SRC_DIR/node/src/stratum" ] || kit_die "$SRC_DIR still has the node's SHA-256d Stratum servers (node/src/stratum): not the kHeavyHash source"
   kit_check_address "$OWNER_ADDRESS" mainnet
   kit_log "owner: $OWNER_ADDRESS${OWNER_ADDRESS_GNB:+ (GnB form $OWNER_ADDRESS_GNB)}"
   [ -f "$SSH_KEY" ] || kit_die "SSH key $SSH_KEY not found"
   for h in $HOSTS; do
     kit_log "== $h"
     kit_run "$h" 'echo "host=$(hostname) nproc=$(nproc) mem_gb=$(free -g | awk "/^Mem:/{print \$2}") disk_free=$(df -h / | awk "NR==2{print \$4}")"
-echo "cpu: $(lscpu | sed -n "s/^Model name: *//p") avx2=$(grep -c -m1 " avx2 " /proc/cpuinfo) avx512f=$(grep -c -m1 " avx512f " /proc/cpuinfo) sha_ni=$(grep -c -m1 " sha_ni " /proc/cpuinfo)"
+echo "cpu: $(lscpu | sed -n "s/^Model name: *//p")"
 sudo -n true 2>/dev/null && echo "sudo=passwordless" || { sudo -v && echo "sudo=password-ok"; }
 echo "gnb-node=$(systemctl is-active gnb-node 2>/dev/null) enabled=$(systemctl is-enabled gnb-node 2>/dev/null)"
 echo "bloch-active-units=$(systemctl list-units --type=service --state=active --no-legend "bloch-*" 2>/dev/null | wc -l)"
 echo "obenblock-node=$(systemctl is-active obenblock-node 2>/dev/null)"
 echo "gnb-processes=$(pgrep -c -x gnb || true) obenblock-processes=$(pgrep -c -x obenblock || true)"
-for p in 80 18110 18210 18310 3333 3334 3335 2087; do o=$(sudo ss -ltnpH "sport = :$p" | head -1); [ -n "$o" ] && echo "port $p in use: $o"; done
+for p in 80 18110 18210 18310 2087; do o=$(sudo ss -ltnpH "sport = :$p" | head -1); [ -n "$o" ] && echo "port $p in use: $o"; done
 echo "ufw: $(sudo ufw status | head -1)"
 command -v python3 >/dev/null && echo "python3=$(python3 --version 2>&1)" || echo "python3=MISSING"
 ls -d /opt/obenblock /var/lib/obenblock /etc/obenblock 2>/dev/null | sed "s/^/existing: /" || true' | tr -d '\r'
@@ -167,8 +173,12 @@ step_genesis() {
   echo "GENESIS BLOCK ID (display order): $GENESIS_HASH"
   echo "GENESIS BLOCK ID (raw, getblockhash 0): $GENESIS_HASH_RAW"
   if [ $rehearsal -eq 1 ]; then
-    [ "$GENESIS_HASH" = "$REHEARSAL_GENESIS" ] || kit_die "the rehearsal genesis differs from the documented $REHEARSAL_GENESIS"
-    echo "rehearsal genesis reproduced (reference/obb_genesis_vectors.json mainnet.rehearsal)"
+    if [ -n "$REHEARSAL_GENESIS" ]; then
+      [ "$GENESIS_HASH" = "$REHEARSAL_GENESIS" ] || kit_die "the rehearsal genesis differs from the documented $REHEARSAL_GENESIS"
+      echo "rehearsal genesis reproduced (reference/obb_genesis_vectors.json mainnet.rehearsal)"
+    else
+      echo "rehearsal genesis mined and checked by the genesis tests; no documented kHeavyHash rehearsal id to compare it with yet (REHEARSAL_GENESIS is empty)"
+    fi
   else
     echo
     echo "Written into $src (not committed). Review, then commit:"
@@ -233,7 +243,7 @@ step_deploy() {
     kit_run "$h" "rm -rf /tmp/obenblock-kit && mkdir -m 700 /tmp/obenblock-kit"
     kit_put "$h" "$tarball" "/tmp/obenblock-kit/"
     kit_put "$h" "$key" "/tmp/obenblock-kit/explorer-api.key"
-    kit_run "$h" "cd /tmp/obenblock-kit && tar -xzf $name.tar.gz && sudo bash $name/host/install.sh --release /tmp/obenblock-kit/$name --owner $OWNER_ADDRESS --peers '$(kit_peers_for "$h")' --miner-label $(kit_miner_label "$h") --miner-threads $MINER_THREADS --stratum-v1-port $STRATUM_V1_PORT --stratum-v2-port $STRATUM_V2_PORT --witness $WITNESS --share-threads $WITNESS_SHARE_THREADS --node-mine $NODE_MINE --stratum-proxy $STRATUM_PROXY --stratum-proxy-port $STRATUM_PROXY_PORT --explorer $EXPLORER_TLS --explorer-port $EXPLORER_PORT --explorer-key /tmp/obenblock-kit/explorer-api.key --explorer-auth ${EXPLORER_AUTH:-hmac+static} --dns-seed $DNS_SEED; rc=\$?; rm -f /tmp/obenblock-kit/explorer-api.key; exit \$rc" | tr -d '\r'
+    kit_run "$h" "cd /tmp/obenblock-kit && tar -xzf $name.tar.gz && sudo bash $name/host/install.sh --release /tmp/obenblock-kit/$name --owner $OWNER_ADDRESS --peers '$(kit_peers_for "$h")' --node-mine $NODE_MINE --miner-threads $MINER_THREADS --witness $WITNESS --share-threads $WITNESS_SHARE_THREADS --explorer $EXPLORER_TLS --explorer-port $EXPLORER_PORT --explorer-key /tmp/obenblock-kit/explorer-api.key --explorer-auth ${EXPLORER_AUTH:-hmac+static} --dns-seed $DNS_SEED; rc=\$?; rm -f /tmp/obenblock-kit/explorer-api.key; exit \$rc" | tr -d '\r'
     # An upgrade or a new env file takes effect only on a restart: the units
     # that run are restarted on the new release, node first (one host at a
     # time, so the other two keep the network up). Before the launch nothing
@@ -242,10 +252,9 @@ step_deploy() {
 if systemctl is-active --quiet obenblock-node; then
   sudo systemctl restart obenblock-node
   for i in $(seq 1 60); do curl -s -m 2 -H content-type:application/json -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getblockcount\",\"params\":[]}" http://127.0.0.1:18210/ >/dev/null && break; sleep 2; done
-  for u in obenblock-cpu-miner obenblock-explorer-api obenblock-stratum; do
-    if systemctl is-active --quiet $u || systemctl is-failed --quiet $u; then sudo systemctl restart $u; fi
-  done
-  echo "restarted on $(readlink /opt/obenblock/current): node $(systemctl is-active obenblock-node), miner $(systemctl is-active obenblock-cpu-miner)"
+  u=obenblock-explorer-api
+  if systemctl is-active --quiet $u || systemctl is-failed --quiet $u; then sudo systemctl restart $u; fi
+  echo "restarted on $(readlink /opt/obenblock/current): node $(systemctl is-active obenblock-node), explorer API $(systemctl is-active obenblock-explorer-api)"
 else
   echo "obenblock-node not running: nothing restarted (start step)"
 fi' | tr -d '\r'
@@ -280,7 +289,7 @@ step_explorer_tls() {
 }
 
 step_start() {
-  local h first=1 out k
+  local h first=1 out
   kit_select_hosts "$@"
   for h in $SEL; do
     kit_log "== start obenblock-node on $h"
@@ -291,20 +300,9 @@ if [ "$n" -gt 0 ] && ! systemctl is-active --quiet obenblock-node; then echo "re
 sudo systemctl start obenblock-node
 for i in $(seq 1 60); do curl -s -m 2 -H content-type:application/json -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getblockcount\",\"params\":[]}" http://127.0.0.1:18210/ >/dev/null && break; sleep 2; done
 echo "obenblock-node $(systemctl is-active obenblock-node)"
-for i in $(seq 1 30); do sudo test -s /var/lib/obenblock/stratum-v2-authority.json && break; sleep 1; done
-sudo python3 -I -c "import json; k = json.load(open(\"/var/lib/obenblock/stratum-v2-authority.json\")); print(\"STRATUM_V2_KEY\", k[\"public_b58\"], k[\"fingerprint_hex\"])" || echo "STRATUM_V2_KEY missing"
-if systemctl is-enabled --quiet obenblock-cpu-miner 2>/dev/null; then sudo systemctl start obenblock-cpu-miner; sleep 3; echo "obenblock-cpu-miner $(systemctl is-active obenblock-cpu-miner)"; fi
+sudo grep -q "^OBB_NODE_MINE=on$" /etc/obenblock/obenblock.env && echo "miner: the node mines (--mine, $(sudo sed -n "s/^OBB_MINE_THREADS=//p" /etc/obenblock/obenblock.env) threads)" || echo "miner: OFF on this host (OBB_NODE_MINE)"
 if systemctl is-enabled --quiet obenblock-explorer-api 2>/dev/null; then sudo systemctl start obenblock-explorer-api; echo "explorer-api $(systemctl is-active obenblock-explorer-api)"; fi
-if systemctl is-enabled --quiet obenblock-stratum 2>/dev/null; then sudo systemctl start obenblock-stratum || true; sleep 2; echo "stratum-proxy $(systemctl is-active obenblock-stratum)"; fi
 echo "obenblock processes: $(pgrep -c -x obenblock)"' | tr -d '\r' | tee "$out"
-    k=$(sed -n 's/^STRATUM_V2_KEY \([1-9A-HJ-NP-Za-km-z]*\) .*/\1/p' "$out" | tail -1)
-    if [ -n "$k" ]; then
-      printf '%s\n' "$k" > "$STATE_DIR/stratum-v2-$h.key"
-      echo "STRATUM V2 on $h: stratum2+tcp://$h:$STRATUM_V2_PORT/$k"
-    else
-      kit_log "WARNING: no Stratum V2 authority key read on $h (verify reports it once the node wrote it)"
-    fi
-    echo "STRATUM V1 on $h: stratum+tcp://$h:$STRATUM_V1_PORT"
     if [ $first -eq 1 ]; then first=0; sleep 5; fi
   done
 }
@@ -325,14 +323,11 @@ step_verify() {
     --miner-threads "$MINER_THREADS" --node-mine "$NODE_MINE" --witness "$WITNESS" "${files[@]}" \
     > "$STATE_DIR/logs/verify-last.txt" || rc=$?
   cat "$STATE_DIR/logs/verify-last.txt"
-  # The V2 authority keys the nodes report, kept for the runbook and the site step.
-  sed -n 's/^STRATUM \([0-9.]*\) .* key=\([1-9A-HJ-NP-Za-km-z]\{40,\}\)$/\1 \2/p' "$STATE_DIR/logs/verify-last.txt" |
-    while read -r h k; do printf '%s\n' "$k" > "$STATE_DIR/stratum-v2-$h.key"; done
   return $rc
 }
 
 step_site() {
-  local rehearsal=0 tag=mainnet a h k stratum="" tarball sha rel out origins=""
+  local rehearsal=0 tag=mainnet a h tarball sha rel out origins=""
   for a in "$@"; do
     case $a in --rehearsal) rehearsal=1; tag=rehearsal ;; *) kit_die "site: unknown option $a" ;; esac
   done
@@ -343,14 +338,6 @@ step_site() {
     grep -q '^RESULT OK' "$STATE_DIR/logs/verify-last.txt" 2>/dev/null \
       || kit_die "the last verify was not RESULT OK: run ./obb-launch.sh verify first"
   fi
-  for h in $HOSTS; do
-    k=$(cat "$STATE_DIR/stratum-v2-$h.key" 2>/dev/null || true)
-    if [ -z "$k" ] && [ $rehearsal -eq 1 ]; then
-      k=9bRehearsa1KeyNotARea1KeyNotARea1KeyNotARea1Key111
-    fi
-    [ -n "$k" ] || kit_die "no Stratum V2 key for $h in $STATE_DIR: run start or verify first"
-    stratum="${stratum:+$stratum }$h=$k"
-  done
   tarball=$(latest_release) || exit 2
   sha=$(awk '{print $1}' "$tarball.sha256")
   rel=$(basename "$tarball" .tar.gz); rel=${rel#obenblock-release-}
@@ -363,8 +350,7 @@ step_site() {
   cp "$SRC_DIR/wrangler.toml" "$out/"
   cp "$SRC_DIR/scripts/site-launch-fill.mjs" "$out/scripts/"
   python3 -I "$KIT_DIR/lib/site_launch.py" --site "$out/site" --genesis-hash "$GENESIS_HASH" \
-    --launch-ts "$GENESIS_TIMESTAMP" --seeds "$HOSTS" --stratum "$stratum" \
-    --v1-port "$STRATUM_V1_PORT" --v2-port "$STRATUM_V2_PORT" --release "$rel" --release-sha256 "$sha" \
+    --launch-ts "$GENESIS_TIMESTAMP" --seeds "$HOSTS" --release "$rel" --release-sha256 "$sha" \
     ${RELEASE_URL:+--release-url "$RELEASE_URL"} --dns-seed "$DNS_SEED" --out "$out/launch.json"
   cp "$out/launch.json" "$STATE_DIR/launch-$tag.json"
   # The Worker's variables in the copied wrangler.toml: the origins of this
@@ -437,7 +423,7 @@ step_backup_keys() {
     dst="$STATE_DIR/secrets/keys-$h-$(date -u +%Y%m%dT%H%M%SZ).tgz"
     kit_log "== keys of $h -> $dst"
     kit_run "$h" 'set -e; rm -rf /tmp/obenblock-keys; mkdir -m 700 /tmp/obenblock-keys
-sudo tar -C /var/lib/obenblock -czf /tmp/obenblock-keys/keys.tgz $(sudo sh -c "cd /var/lib/obenblock && ls -d witness stratum-v2-authority.json powit-votes-*.json 2>/dev/null")
+sudo tar -C /var/lib/obenblock -czf /tmp/obenblock-keys/keys.tgz $(sudo sh -c "cd /var/lib/obenblock && ls -d witness powit-votes-*.json 2>/dev/null")
 sudo chown "$(id -u)" /tmp/obenblock-keys/keys.tgz; ls -l /tmp/obenblock-keys/keys.tgz' | tr -d '\r'
     (umask 077; kit_get "$h" /tmp/obenblock-keys/keys.tgz "$dst")
     kit_run "$h" 'rm -rf /tmp/obenblock-keys' | tr -d '\r'
@@ -451,7 +437,7 @@ step_logs() {
   local h=${1:?logs <host> [lines] [unit]} n=${2:-100} u=${3:-obenblock-node}
   kit_is_known_host "$h" || kit_die "$h is not in HOSTS"
   case $n in *[!0-9]*) kit_die "lines must be a number" ;; esac
-  case $u in obenblock-node|obenblock-cpu-miner|obenblock-explorer-api|obenblock-stratum) ;; *) kit_die "unit must be one of the kit's obenblock-* units" ;; esac
+  case $u in obenblock-node|obenblock-explorer-api) ;; *) kit_die "unit must be one of the kit's obenblock-* units" ;; esac
   kit_run "$h" "sudo journalctl -u $u -n $n --no-pager" | tr -d '\r'
 }
 

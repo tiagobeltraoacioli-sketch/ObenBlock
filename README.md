@@ -3,23 +3,42 @@
 ObenBlock (ticker **OBB**, [obenblock.xyz](https://obenblock.xyz)) is a
 post-quantum proof-of-work BlockDAG. It relaunches the GnB code base as a new
 chain. Its genesis carries over none of the GnB chain's history. It pays the
-Bloch carry-over to the same keys as GnB's genesis did. Blocks are mined with **SHA-256d** on a
-Bitcoin-ASIC compatible header. Finality comes from **PoWit** witness votes
+Bloch carry-over to the same keys as GnB's genesis did. Blocks are mined with
+**kHeavyHash**, bit-exact with Kaspa's function, so that Kaspa-class
+kHeavyHash ASICs can compute the proof. Finality comes from **PoWit** witness votes
 weighted by share work. Transactions carry hybrid post-quantum signatures.
 Finalized checkpoints are anchored in **Bloch**, in both directions. The
 design is [docs/DESIGN-obenblock.md](docs/DESIGN-obenblock.md). The GnB chain
 itself is not changed by the relaunch.
 
-**Status: the relaunch is in progress.** The code in this repository still
-runs GnB: the GnB-SMH proof of work, the `gnb` chain ids and `gnb1…`
-addresses, amounts in GNB, and the GnB genesis with its Bloch carryover. The
-SHA-256d proof of work (package O3), the ObenBlock genesis and identity (O6)
-and the renamed binaries and texts (O7) have not landed yet. There is no
-ObenBlock network yet. Pre-release; not externally audited.
+**Status: the relaunch is in progress.** This code base runs two chains.
+Without `--chain` it runs GnB: the GnB-SMH proof of work, the `gnb` chain
+ids and `gnb1…` addresses, amounts in GNB, and the GnB genesis with its
+Bloch carryover. With `--chain obenblock` it runs ObenBlock: the kHeavyHash
+proof of work, the `obb` identity and ObenBlock's own genesis. The binaries
+are still named `gnb`, `gnb-cli` and `gnb-wallet` (package O7).
 
-| | ObenBlock (design) | This code today (GnB) |
+ObenBlock relaunches from a **new genesis** with kHeavyHash
+([OBIP-14](docs/obip/obip-0014.md)). An earlier chain with Bitcoin's
+SHA-256d as its proof of work was mined on 2026-10-19 (genesis
+`000000002f515b31…`); it is abandoned. The supply policy is unchanged. The
+mainnet genesis of the relaunch is set at launch
+([docs/OBENBLOCK-GENESIS.md](docs/OBENBLOCK-GENESIS.md)); until then the
+node refuses to start ObenBlock mainnet and there is no ObenBlock network
+to join. Regtest works.
+
+Mining status: `getblocktemplate` header jobs with `submitblock`, and the
+built-in CPU miner on regtest. There is no stratum server: the node's
+Bitcoin-dialect Stratum V1/V2 servers were removed, and a Kaspa-dialect
+bridge for kHeavyHash ASICs is a draft
+([OBIP-15](docs/obip/obip-0015.md)), not code. No real ASIC has been tested;
+compatibility is established at the hash-function level only
+([docs/MINING-ASIC.md](docs/MINING-ASIC.md)). Pre-release; not externally
+audited.
+
+| | ObenBlock (`--chain obenblock`) | GnB (the default chain) |
 | --- | --- | --- |
-| Proof of work | SHA-256d on Bitcoin's 80-byte header layout, mineable by unmodified SHA-256d ASICs (32-bit nonce, BIP 320 version rolling, coinbase extranonce); no merged mining | GnB-SMH, a sequential memory-hard function over SHAKE-256 |
+| Proof of work | kHeavyHash, bit-exact with Kaspa's, over `(pre_pow_hash, time, 64-bit nonce)` of an 88-byte header; the block id is SHA-256d of the header. The function Kaspa-class ASICs compute (not tested on hardware); no merged mining | GnB-SMH, a sequential memory-hard function over SHAKE-256 |
 | Finality | PoWit: witness votes weighted by share work only, over a 28-day window, active from genesis | PoWit with GnB's parameters (7-day window), from mainnet height 10,000 |
 | Consensus | GhostDAG BlockDAG (k = 10), 30-second blocks | The same |
 | Difficulty | ASERT anchored at genesis, 2-hour half-life, plus stall relief when hashrate leaves | ASERT anchored at genesis, 2-hour half-life, computed per block from its parents |
@@ -34,7 +53,7 @@ ObenBlock network yet. Pre-release; not externally audited.
 
 | Path | What it is |
 | --- | --- |
-| `crates/gnb-smh` | The current proof of work (GnB-SMH v1, which the relaunch replaces with SHA-256d), compact targets, ASERT. Includes the normative Python reference and test vectors |
+| `crates/gnb-smh` | Proof of work: GnB-SMH (GnB) and kHeavyHash with the 88-byte ObenBlock header (`kheavyhash.rs`, `obb_pow.rs`), compact targets, ASERT, stall relief. Includes the normative Python reference and test vectors of GnB-SMH; ObenBlock's references are in `reference/` (`obb_pow.py`, `kheavyhash.py`) |
 | `crates/gnb-crypto` | Consensus types (blocks, transactions, genesis, carryover, monetary policy), signatures, wallet |
 | `crates/coherence-core` | Shielded-pool primitives carried in the block format |
 | `node` | The full node and its tools; binaries `gnb`, `gnb-cli`, `gnb-wallet`, `gnb-mine-genesis` (names unchanged until package O7) |
@@ -86,8 +105,11 @@ gunzip -k genesis/bloch-g3-carryover.tsv.gz
 
 The first boot verifies the snapshot against the consensus constants and
 writes the converted ledger before block 0. See [docs/RUNNING.md](docs/RUNNING.md).
-This runs the code as it is today, on the GnB network. ObenBlock's genesis,
-ports and binary names come with packages O6 and O7.
+This runs the GnB network. For ObenBlock add `--chain obenblock` (and
+`--regtest` for a local chain); mainnet starts only once its genesis is set
+at launch ([docs/LAUNCH.md](docs/LAUNCH.md),
+[docs/OBENBLOCK-MINING.md](docs/OBENBLOCK-MINING.md)). The renamed binaries
+come with package O7.
 
 ## Web wallet
 
@@ -105,8 +127,9 @@ ObenBlock keeps GnB's block format, GhostDAG, transaction and spend-policy
 model, signature suites, wallet key derivation, keystores and network stack.
 The relaunch changes ([docs/DESIGN-obenblock.md](docs/DESIGN-obenblock.md)):
 
-- **Proof of work:** SHA-256d on Bitcoin's 80-byte header layout instead of
-  GnB-SMH.
+- **Proof of work:** kHeavyHash (Kaspa's function, bit-exact) over an
+  88-byte header instead of GnB-SMH. SHA-256d remains the hash of the block
+  id, the parents commitment, the txids and the transaction Merkle tree.
 - **Network identity:** chain ids `0x4F420001` (mainnet) and `0x4F420002`
   (regtest), P2P protocol `/obenblock/pq/1.0.0`, ports 18110 (P2P) and 18210
   (RPC), so one host can run both chains. No transaction, attestation or
@@ -124,8 +147,7 @@ The relaunch changes ([docs/DESIGN-obenblock.md](docs/DESIGN-obenblock.md)):
   leak, so finality resumes when witness weight disappears.
 
 Domain-separation tags such as `GNB-TXSIG-v3` stay as they are: they are
-protocol constants, and the chain id already keeps the chains apart. None of
-these changes is implemented yet.
+protocol constants, and the chain id already keeps the chains apart.
 
 ## GnB's relationship to Bloch
 

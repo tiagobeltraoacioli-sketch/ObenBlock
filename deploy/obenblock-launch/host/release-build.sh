@@ -3,15 +3,16 @@
 #
 #   release-build.sh <src-dir> <out-dir> <source-label> [--allow-placeholder]
 #
-# Builds the node (with the built-in Stratum V1/V2 servers), CLI, wallet and
-# genesis tool (release profile), obenblock-cpu-miner and obenblock-stratum
-# (tools/obenblock-stratum), and assembles
-#   <out-dir>/obenblock-release-<id>/   binaries, launchers, units, host
+# Builds the node, CLI, wallet and genesis tool (release profile) and
+# assembles
+#   <out-dir>/obenblock-release-<id>/   binaries, launcher, units, host
 #                                       scripts, explorer API, carryover
 #                                       snapshot, RELEASE, SHA256SUMS
 #   <out-dir>/obenblock-release-<id>.tar.gz (+ .sha256)
-# The CPU miner is obenblock-cpu-miner, run as its own unit through the
-# node's V1 server (the node's --mine stays available, off). A mainnet
+# The CPU miner is the node's own --mine. No Stratum software is built: the
+# node has no Stratum server, and tools/obenblock-stratum (a Bitcoin-dialect
+# SHA-256d job server and CPU miner) cannot mine kHeavyHash; the
+# Kaspa-dialect bridge is a draft (docs/obip/obip-0015.md). A mainnet
 # release needs the mined genesis in the source; --allow-placeholder builds
 # one without it (marked genesis=none; install.sh refuses it on mainnet).
 set -euo pipefail
@@ -43,18 +44,11 @@ echo "== build wallet (gnb-crypto/wallet-cli)"
 cargo build -q --release --locked -p gnb --bin gnb-wallet --features gnb-crypto/wallet-cli
 install -m 755 target/release/gnb-wallet "$STAGE/"
 
-# tools/obenblock-stratum is its own cargo workspace (with its own
-# Cargo.lock): obenblock-cpu-miner (the CPU miner unit on every host) and
-# obenblock-stratum (the optional external job server).
-STRATUM_SRC=tools/obenblock-stratum
-[ -f "$STRATUM_SRC/Cargo.toml" ] || die "no $STRATUM_SRC in this source: the release needs obenblock-cpu-miner (merge obenblock/stratum)"
-echo "== build obenblock-cpu-miner and obenblock-stratum ($STRATUM_SRC)"
-cargo build -q --release --locked --manifest-path "$STRATUM_SRC/Cargo.toml" --bin obenblock-cpu-miner --bin obenblock-stratum
-STRATUM_DIR=$STRATUM_SRC/target/release
-for b in obenblock-cpu-miner obenblock-stratum; do
-  [ -x "$STRATUM_DIR/$b" ] || die "the stratum build produced no $STRATUM_DIR/$b"
-done
-"$STRATUM_DIR/obenblock-cpu-miner" --bench 1 -t 1 > "$STAGE/miner-bench.txt" 2>&1 || true
+# The node this kit launches takes no --stratum flag; one that still does is
+# a build of the abandoned SHA-256d chain.
+if "$STAGE/gnb" --help 2>&1 | grep -q -- '--stratum'; then
+  die "the node built from $SRC still has --stratum flags: not the kHeavyHash source"
+fi
 
 BASE_ID="$LABEL-$( [ "$GENESIS_DISPLAY" = none ] && echo nogenesis || echo "g${GENESIS_DISPLAY:56:8}")"
 # Assembled under a temporary name; the id gets a digest of the contents
@@ -67,8 +61,7 @@ install -m 755 "$STAGE/gnb" "$REL/obenblock"
 install -m 755 "$STAGE/gnb-cli" "$REL/obenblock-cli"
 install -m 755 "$STAGE/gnb-wallet" "$REL/obenblock-wallet"
 install -m 755 "$STAGE/gnb-mine-genesis" "$REL/obenblock-mine-genesis"
-install -m 755 "$STRATUM_DIR/obenblock-cpu-miner" "$STRATUM_DIR/obenblock-stratum" "$REL/"
-install -m 755 "$KIT/host/obenblock-launch" "$KIT/host/obenblock-miner-launch" "$KIT/host/obenblock-stratum-launch" "$REL/"
+install -m 755 "$KIT/host/obenblock-launch" "$REL/"
 install -m 644 "$KIT"/host/*.service "$REL/units/"
 install -m 755 "$KIT/host/install.sh" "$KIT/host/rollback.sh" "$KIT/host/explorer-tls.sh" "$KIT/host/status.py" "$REL/host/"
 install -m 644 "$KIT/lib/apply_genesis.py" "$REL/lib/"
@@ -95,8 +88,9 @@ REL=$FINAL
   echo "genesis=$GENESIS_RAW"
   echo "genesis_display=$GENESIS_DISPLAY"
   echo "genesis_timestamp=$GENESIS_TS"
-  echo "stratum=built-in V1 + V2 (obenblock --stratum --stratum-v2); external obenblock-stratum optional"
-  echo "cpu_miner=obenblock-cpu-miner (on the build host: $(sed -n 's/^\[miner\] kernels (MH\/s, one thread): //p' "$STAGE/miner-bench.txt" | head -1))"
+  echo "pow=kheavyhash"
+  echo "mining=the node's --mine (CPU); getblocktemplate + submitblock on the RPC (solo, pools)"
+  echo "stratum=none (kHeavyHash bridge not shipped: docs/obip/obip-0015.md)"
   echo "node_version=$version"
   echo "rustc=$(rustc --version)"
   echo "built=$(date -u +%Y-%m-%dT%H:%M:%SZ) on $(hostname)"

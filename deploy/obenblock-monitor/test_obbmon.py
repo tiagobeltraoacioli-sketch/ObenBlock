@@ -8,13 +8,16 @@ have the shapes of the node's handlers (getnetworkinfo/getdaginfo/... in
 node/src/rpc/mod.rs, getpowitinfo/getfinalityinfo in node/src/powit.rs,
 the Bloch anchor in node/src/anchoring.rs, getselectedchain in
 node/src/rpc/explorer.rs); the values are synthetic. The other files are
-raw `ps`, Prometheus, journal and /proc/meminfo text in the formats the
+raw `ps`, Prometheus and /proc/meminfo text in the formats the
 probe reads. Every scenario below derives from them.
 """
+import contextlib
 import copy
 import importlib.util
+import io
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -69,6 +72,11 @@ def host(name, tip_shift=0, fork_from=None, fork_tag="d0"):
     return d
 
 
+def src_text(*parts):
+    with open(os.path.join(HERE, *parts)) as fh:
+        return fh.read()
+
+
 def summaries(*docs, now=NOW, cfg=None):
     return [obbmon.summarize(d["host"], d, cfg, now) for d in docs]
 
@@ -85,31 +93,29 @@ class ProbeParsers(unittest.TestCase):
         self.assertEqual((r["etime"], r["etimes"], r["pcpu"], r["rss_kb"]), ("1-02:03:04", 93784, 187.5, 1843200))
         self.assertIn("--mine-threads 27", r["args"])
 
-    def test_prometheus_stratum_proxy(self):
-        m = probe.parse_prometheus(text("stratum.prom"))
-        self.assertEqual(m["obb_stratum_workers_active"], 2)
-        self.assertEqual(m["obb_stratum_blocks_rejected_total"], 1)
-        self.assertEqual(m["obb_stratum_pplns_window_weight"], 1.5e9)
-        self.assertNotIn("# HELP", "".join(m))
+    def test_no_stratum_probe(self):
+        # The node has no Stratum server (kHeavyHash) and the kit installs no
+        # job server or separate CPU miner: nothing of them is probed.
+        self.assertEqual(probe.UNITS, ("obenblock-node", "obenblock-explorer-api"))
+        a = probe.parser().parse_args([])
+        self.assertFalse(hasattr(a, "stratum_metrics"))
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            probe.parser().parse_args(["--stratum-metrics", "127.0.0.1:9333"])
+        self.assertFalse(hasattr(probe, "cpu_miner"))
+        self.assertNotIn("9333", src_text("probe.py"))
+        self.assertEqual(set(BASE["metrics"]), {"node"})
+        self.assertEqual(set(BASE["units"]), set(probe.UNITS))
+        self.assertNotIn("cpu_miner", BASE)
 
     def test_prometheus_node_sums_labels_and_drops_foreign_series(self):
         m = probe.parse_prometheus(text("node.prom"))
         self.assertEqual(m["gnb_rpc_requests_total"], 150)
-        self.assertEqual(m["gnb_stratum_sessions_active"], 2)
+        self.assertNotIn("# HELP", "".join(m))
+        # The node's metrics module still exports its stratum series: zero.
+        self.assertEqual(m["gnb_stratum_sessions_active"], 0)
         self.assertEqual(m["gnb_block_validation_seconds_count"], 1001)
         self.assertEqual(m["gnb_info"], 1)
         self.assertNotIn("process_cpu_seconds_total", m)
-
-    def test_cpu_miner_journal_takes_the_newest_rate(self):
-        r = probe.parse_cpu_miner_journal(text("journal-cpu-miner.txt"))
-        self.assertEqual((r["kind"], r["mhs"], r["accepted"], r["rejected"]), ("rate", 203.9, 7, 1))
-        self.assertAlmostEqual(r["at"], 1792999061.500005)
-
-    def test_cpu_miner_journal_start_line_only(self):
-        lines = text("journal-cpu-miner.txt").splitlines()[:3]
-        r = probe.parse_cpu_miner_journal("\n".join(lines))
-        self.assertEqual((r["kind"], r["mhs"], r["threads"], r["kernel"]), ("start", 196.5, 31, "avx2"))
-        self.assertIsNone(probe.parse_cpu_miner_journal("-- No entries --"))
 
     def test_meminfo(self):
         m = probe.parse_meminfo(text("meminfo.txt"))
@@ -147,13 +153,17 @@ class HostSummary(unittest.TestCase):
         self.assertAlmostEqual(s["poci"]["absent"]["frac"], 1 / 30, places=3)
         self.assertTrue(s["poci"]["certificate"])
         self.assertEqual(s["bloch"]["status"], "consistent")
-        self.assertEqual(s["stratum"]["proxy"]["blocks_found_total"], 37)
+        self.assertNotIn("stratum", s)
         self.assertTrue(s["cpu_mining"]["node_miner"])
         self.assertEqual(s["cpu_mining"]["node_mine_threads"], "27")
         self.assertEqual(s["system"]["disk"][0]["used_pct"], 30.0)
         txt = obbmon.render([s], [], NOW)
         self.assertIn("RESULT OK", txt)
         self.assertIn("120.00 TH/s", txt)
+        self.assertIn("mining   node --mine True threads 27", txt)
+        self.assertNotIn("stratum", txt.lower())
+        self.assertNotIn("cpu-miner", txt)
+        self.assertEqual(BASE["rpc"]["getpowitinfo"]["pow"], "kheavyhash")
 
     def test_unreachable(self):
         s = obbmon.summarize("152", {"transport_error": "exit 255: Permission denied"}, now=NOW)
@@ -226,29 +236,48 @@ class HostSummary(unittest.TestCase):
         self.assertNotIn("poci", s)
         self.assertEqual(s["alerts"], [])
 
-    def test_resources_peers_stratum(self):
+    def test_resources_and_peers(self):
         d = copy.deepcopy(BASE)
         d["system"]["disk"][1]["free"] = 50_000_000_000
         d["system"]["mem"]["MemAvailable"] = d["system"]["mem"]["MemTotal"] // 20
         d["rpc"]["getpeers"] = {"peer_count": 0, "peers": []}
-        d["metrics"]["stratum"]["obb_stratum_blocks_rejected_total"] = 2.0
         d["processes"].append(dict(d["processes"][0], pid=41238))
         s = obbmon.summarize("136", d, now=NOW)
-        self.assertEqual(codes(s["alerts"]), ["DISK_FULL", "MEMORY_LOW", "NODE_DUPLICATE", "NO_PEERS",
-                                              "STRATUM_BLOCKS_REJECTED"])
+        self.assertEqual(codes(s["alerts"]), ["DISK_FULL", "MEMORY_LOW", "NODE_DUPLICATE", "NO_PEERS"])
 
-    def test_node_metrics_builtin_stratum_and_cpu_miner(self):
+    def test_stratum_series_and_units_never_alert(self):
+        # Nothing about Stratum can page: the series the node still exports
+        # are zero, and a probe of the SHA-256d era (proxy metrics, a stopped
+        # or failed job server, a silent CPU miner unit) raises nothing.
         d = copy.deepcopy(BASE)
         d["metrics"]["node"] = probe.parse_prometheus(text("node.prom"))
-        d["cpu_miner"] = probe.parse_cpu_miner_journal(text("journal-cpu-miner.txt"))
-        d["units"]["obenblock-cpu-miner"] = "active"
-        s = obbmon.summarize("209", d, now=1792999061 + 60)
-        self.assertEqual(s["stratum"]["builtin"]["sessions_active"], 2)
-        self.assertEqual(s["cpu_mining"]["cpu_miner_mhs"], 203.9)
-        self.assertNotIn("CPU_MINER_SILENT", codes(s["alerts"]))
-        s = obbmon.summarize("209", d, now=1792999061 + 900)
-        self.assertIn("CPU_MINER_SILENT", codes(s["alerts"]))
-        self.assertIn("203.9 MH/s", obbmon.render([s], [], NOW))
+        s = obbmon.summarize("209", d, now=NOW)
+        self.assertEqual(s["alerts"], [])
+        self.assertNotIn("stratum", s)
+        self.assertFalse([k for k in s["node_metrics"] if "stratum" in k])
+        self.assertEqual(set(s["cpu_mining"]), {"node_miner", "node_mine_threads", "node_pcpu"})
+        d["metrics"]["stratum"] = {"obb_stratum_blocks_rejected_total": 2.0, "obb_stratum_rpc_failures_total": 9.0,
+                                   "obb_stratum_workers_authorized": 0.0}
+        d["units"].update({"obenblock-stratum": "failed", "obenblock-cpu-miner": "activating"})
+        d["cpu_miner"] = {"mhs": 203.9, "kind": "rate", "at": NOW - 9000, "accepted": 7, "rejected": 1}
+        s = obbmon.summarize("209", d, now=NOW)
+        self.assertEqual(s["alerts"], [])
+        src = src_text("obbmon.py")
+        for gone in ("STRATUM_BLOCKS_REJECTED", "STRATUM_RPC_FAILURES", "CPU_MINER_SILENT", "obb_stratum_"):
+            self.assertNotIn(gone, src)
+
+    def test_prometheus_files_have_no_stratum_job_or_alert(self):
+        scrape = src_text("prometheus", "prometheus.yml")
+        self.assertEqual(re.findall(r"job_name: (\S+)", scrape), ["obenblock-node"])
+        self.assertNotRegex(scrape, r"9333|19333|29333|39333")
+        rules = src_text("prometheus", "obenblock-alerts.yml")
+        names = re.findall(r"- alert: (\S+)", rules)
+        self.assertIn("ObenBlockStalled", names)
+        self.assertIn("ObenBlockNodeDown", names)
+        self.assertFalse([n for n in names if "Stratum" in n], names)
+        for line in rules.splitlines():
+            if line.strip().startswith("expr:"):
+                self.assertNotIn("stratum", line)
 
 
 class CrossHost(unittest.TestCase):

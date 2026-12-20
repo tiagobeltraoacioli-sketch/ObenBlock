@@ -2,36 +2,36 @@
 """Check the hosts' status lines (host/status.py) against the launch plan.
 
     verify_summary.py [--network mainnet|regtest] [--genesis <raw hex>]
-                      [--miner-threads auto|N] [--node-mine off|on]
+                      [--miner-threads auto|N] [--node-mine on|off]
                       [--witness on|off] [--no-units]
-                      [--miner-hosts <label,...>] [--paced-miner]
+                      [--miner-hosts <label,...>] [--no-hashing-check]
                       [--min-finalized <height>]
                       <label>=<file with status.py output> ...
 
-FAIL (exit 1): not exactly one node process, node or CPU miner unit not
-active, a process running another release than /opt/obenblock/current, RPC
-silent or public, no RPC key, wrong chain id, genesis differs from the
-expected one or between hosts, a CHAIN SPLIT (different block ids at the
-lowest common height, or different finalized checkpoints at one height),
-tips more than 29 blocks apart, a node syncing or behind, a peer list
-without the other kit hosts, built-in Stratum V1 or V2 off or not
-listening, not exactly one CPU miner, the wrong thread count (auto =
-logical CPUs - 2), a miner that is not hashing (CPU time between the two
-samples) or not connected to the V1 server, the node's own --mine on when
-the plan says off, witness duty missing, and after the PoCI launch height a
-witness outside the PoCI configuration in force (getpowitinfo
-poci.signer_weights), with no vote included in the chain, or PoCI not
-active; a finality conflict; with --min-finalized, a finalized height below
-it. Regtest rehearsal options: --miner-hosts names the hosts that run the
-CPU miner (the others must run none), --paced-miner skips the busy-cores
-check (the miner pauses after each block: --block-pause-ms).
-WARN: GnB processes running, explorer not active, V2 authority key not
-readable, a halted PoWit signer, a tip that did not move between the
-samples, node warnings, finalized heights apart, a witness whose last
-included vote is more than an epoch behind, no share work yet in the
-bootstrap epochs.
-For each host it prints `STRATUM <label> v1=<addr> v2=<addr> key=<b58>`
-lines that obb-launch.sh keeps for the runbook and the site step.
+FAIL (exit 1): not exactly one node process, the node unit not active, a
+process running another release than /opt/obenblock/current, RPC silent or
+public, no RPC key, wrong chain id, genesis differs from the expected one or
+between hosts, a CHAIN SPLIT (different block ids at the lowest common
+height, or different finalized checkpoints at one height), tips more than
+29 blocks apart, a node syncing or behind, a peer list without the other
+kit hosts, the node's CPU miner (--mine) off when the plan says on or on
+when it says off, with the wrong thread count (auto = logical CPUs - 2) or
+not hashing (CPU time of the node between the two samples), a unit of the
+abandoned SHA-256d releases still active (obenblock-cpu-miner,
+obenblock-stratum: nothing they talk to exists), witness duty missing, and
+after the PoCI launch height a witness outside the PoCI configuration in
+force (getpowitinfo poci.signer_weights), with no vote included in the
+chain, or PoCI not active; a finality conflict; with --min-finalized, a
+finalized height below it. Regtest rehearsal options: --miner-hosts names
+the hosts whose node mines (the others must not), --no-hashing-check skips
+the busy-cores check (at the regtest pow limit a block takes about two
+hashes: the miner threads mostly wait for the next template).
+WARN: GnB processes running, explorer not active, a halted PoWit signer, a
+tip that did not move between the samples, node warnings, finalized heights
+apart, a witness whose last included vote is more than an epoch behind, no
+share work yet in the bootstrap epochs.
+There is no Stratum check: the node has no Stratum server (kHeavyHash; the
+Kaspa-dialect bridge of docs/obip/obip-0015.md is not shipped).
 Python 3.9 or later, standard library only.
 """
 import argparse
@@ -89,21 +89,21 @@ def main(argv):
     ap.add_argument("--network", default="mainnet", choices=sorted(CHAIN_IDS))
     ap.add_argument("--genesis", default="")
     ap.add_argument("--miner-threads", "--threads", dest="threads", default="auto")
-    ap.add_argument("--node-mine", default="off", choices=("on", "off"))
+    ap.add_argument("--node-mine", default="on", choices=("on", "off"))
     ap.add_argument("--witness", default="on", choices=("on", "off"))
     ap.add_argument("--no-peer-check", action="store_true",
                     help="skip the check that each peer list has the other hosts (labels that are not IPs)")
     ap.add_argument("--no-units", action="store_true")
     ap.add_argument("--miner-hosts", default="",
-                    help="comma-separated labels of the hosts that run the CPU miner (default: every host)")
-    ap.add_argument("--paced-miner", action="store_true",
-                    help="the CPU miners pause after each block (regtest rehearsal): no busy-cores check")
+                    help="comma-separated labels of the hosts whose node mines (default: every host)")
+    ap.add_argument("--no-hashing-check", action="store_true",
+                    help="skip the busy-cores check of the node's miner (regtest rehearsal: blocks take about two hashes)")
     ap.add_argument("--min-finalized", type=int, default=None,
                     help="FAIL when a host's finalized height is below this")
     ap.add_argument("hosts", nargs="+")
     a = ap.parse_args(argv[1:])
 
-    fails, warns, rows, genesis, tips, stratum = [], [], [], {}, {}, []
+    fails, warns, rows, genesis, tips = [], [], [], {}, {}
     hashes, pins = {}, {}
     labels = [item.partition("=")[0] for item in a.hosts]
     n_hosts = len(a.hosts)
@@ -119,12 +119,15 @@ def main(argv):
             fails.append(f"{label}: {len(procs)} node processes running, expected exactly 1")
         units = st.get("units", {})
         if not a.no_units:
-            for unit, must in (("obenblock-node", True), ("obenblock-cpu-miner", True), ("obenblock-explorer-api", False)):
+            for unit, must in (("obenblock-node", True), ("obenblock-explorer-api", False)):
                 u = units.get(unit, {})
                 if u.get("active") != "active":
                     (fails if must else warns).append(f"{label}: {unit} is {u.get('active')}")
                 elif u.get("enabled") != "enabled":
                     warns.append(f"{label}: {unit} is {u.get('enabled')} (not enabled at boot)")
+            for unit, u in (st.get("retired_units") or {}).items():
+                if u.get("active") == "active":
+                    fails.append(f"{label}: {unit} is active: a unit of the SHA-256d releases (run deploy again: install.sh retires it)")
             if units.get("obenblock-explorer-api", {}).get("active") == "active":
                 for u in ("obenblock-explorer-firewall", "obenblock-explorer-firewall-reapply.timer"):
                     if units.get(u, {}).get("active") not in ("active", None):
@@ -140,60 +143,34 @@ def main(argv):
 
         p = procs[0] if len(procs) == 1 else {}
         rel = st.get("release_dir")
-        for what, proc in [("node", p)] + [("cpu miner", m) for m in st.get("miner_processes", [])]:
-            exe = proc.get("exe") if proc else None
-            if rel and exe and not exe.startswith(rel.rstrip("/") + "/"):
-                fails.append(f"{label}: the {what} runs {exe}, not the installed release {rel} (restart it: deploy restarts the units)")
+        exe = p.get("exe") if p else None
+        if rel and exe and not exe.startswith(rel.rstrip("/") + "/"):
+            fails.append(f"{label}: the node runs {exe}, not the installed release {rel} (restart it: deploy restarts the units)")
+        want = max(1, (st.get("nproc") or 3) - 2) if a.threads == "auto" else int(a.threads)
+        mines_here = a.node_mine == "on" and (not a.miner_hosts or label in a.miner_hosts.split(","))
+        m_threads = None
         if p:
-            if not p.get("stratum"):
-                fails.append(f"{label}: the node runs without --stratum (built-in V1)")
-            if not p.get("stratum_v2"):
-                fails.append(f"{label}: the node runs without --stratum-v2")
-            if p.get("mine") and a.node_mine == "off":
-                fails.append(f"{label}: the node runs --mine as well as the CPU miner (the plan: miner unit only)")
-            if not p.get("mine") and a.node_mine == "on":
-                fails.append(f"{label}: the node runs without --mine")
+            if p.get("mine") and not mines_here:
+                fails.append(f"{label}: the node runs --mine, expected no miner on this host")
+            if not p.get("mine") and mines_here:
+                fails.append(f"{label}: the node runs without --mine: nothing mines on this host")
+            if p.get("mine") and mines_here:
+                m_threads = p.get("mine_threads")
+                if str(m_threads) != str(want):
+                    fails.append(f"{label}: miner threads {m_threads} (--mine-threads), expected {want}")
+                elif (not a.no_hashing_check and p.get("cpu_cores_busy") is not None
+                        and p["cpu_cores_busy"] < 0.5 * want):
+                    fails.append(f"{label}: the node used {p['cpu_cores_busy']} cores over the sample, expected about {want}: its miner is not hashing")
             if a.witness == "on" and not p.get("witness"):
                 fails.append(f"{label}: the node runs without the PoWit witness duty (--witness-key)")
             if p.get("rpc_public"):
                 fails.append(f"{label}: the node runs with --rpc-public")
             if not p.get("rpc_key"):
                 fails.append(f"{label}: the node runs without --rpc-api-key-file")
-        listening = st.get("listening", [])
-        v1_port, v2_port = st.get("stratum_ports") or [3333, 3334]
-        for name, port in (("V1", v1_port), ("V2", v2_port)):
-            if not any(x.endswith(f":{port}") for x in listening):
-                fails.append(f"{label}: nothing listens on :{port} (stratum {name})")
-
-        ms = st.get("miner_processes", [])
-        want = max(1, (st.get("nproc") or 3) - 2) if a.threads == "auto" else int(a.threads)
-        miner_here = not a.miner_hosts or label in a.miner_hosts.split(",")
-        if not miner_here:
-            if ms:
-                fails.append(f"{label}: {len(ms)} obenblock-cpu-miner processes, expected none on this host")
-        elif len(ms) != 1:
-            fails.append(f"{label}: {len(ms)} obenblock-cpu-miner processes, expected exactly 1")
-        elif str(ms[0].get("threads")) != str(want):
-            fails.append(f"{label}: CPU miner threads {ms[0].get('threads')}, expected {want}")
-        m_threads = ms[0].get("threads") if len(ms) == 1 else None
-        if (len(ms) == 1 and not a.paced_miner and ms[0].get("cpu_cores_busy") is not None
-                and ms[0]["cpu_cores_busy"] < 0.5 * want):
-            fails.append(f"{label}: CPU miner used {ms[0]['cpu_cores_busy']} cores over the sample, expected about {want}: not hashing")
 
         met = st.get("metrics") or {}
         if met.get("powit_signer_halted", 0) > 0:
             warns.append(f"{label}: PoWit signer HALTED (getpowitinfo.signers; docs/RUNNING.md 'Witness signer protection')")
-        if ms and met and met.get("stratum_sessions_active.v1", 0) < 1:
-            fails.append(f"{label}: no Stratum V1 session open: the CPU miner is not connected to the node")
-        found = {k: v for k, v in met.items() if k.startswith("stratum_blocks_found_total")}
-        shares = {k: v for k, v in met.items() if k.startswith("stratum_shares_submitted_total")}
-        if met:
-            print(f"{label}: stratum blocks " + (", ".join(f"{k.split('.', 1)[-1]}={v:g}" for k, v in sorted(found.items())) or "0")
-                  + "; shares " + (", ".join(f"{k.split('.', 1)[-1]}={v:g}" for k, v in sorted(shares.items())) or "0"))
-        key = (st.get("stratum_v2_key") or {}).get("public_b58")
-        if not key:
-            warns.append(f"{label}: Stratum V2 authority key not readable yet (the node creates it on first start)")
-        stratum.append(f"STRATUM {label} v1={p.get('stratum')} v2={p.get('stratum_v2')} key={key or '-'}")
 
         if not st.get("rpc_ok"):
             fails.append(f"{label}: RPC not answering ({st.get('rpc_error')})")
@@ -263,8 +240,6 @@ def main(argv):
     print("%-18s %5s %7s %5s %8s %9s %12s %s" % ("host", "procs", "miner_t", "peers", "tip", "finalized", "hashrate", "genesis"))
     for r in rows:
         print("%-18s %5s %7s %5s %8s %9s %12s %s" % tuple("-" if x is None else x for x in r))
-    for s in stratum:
-        print(s)
     for w in warns:
         print("WARN", w)
     for f in fails:

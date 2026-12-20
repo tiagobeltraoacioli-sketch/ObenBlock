@@ -2,16 +2,18 @@
 """Read-only probe of one ObenBlock mainnet host.
 
     probe.py [--rpc-port 18210] [--proc-name obenblock] [--data-dir /var/lib/obenblock]
-             [--stratum-metrics 127.0.0.1:9333] [--node-metrics 127.0.0.1:18310]
+             [--node-metrics 127.0.0.1:18310]
              [--chain-window 32] [--rpc-key-file FILE]
 
 Prints one line `OBB-PROBE {json}` with the raw facts of this host; the
 analysis (alerts, cross-host checks, the text report) is obbmon.py's. The
 probe changes nothing: it reads `ps`, /proc, statvfs, `systemctl is-active`,
-the CPU miner's journal (when the caller may read it), the node's loopback
-JSON-RPC (read methods only, no API key needed on loopback) and the loopback
-Prometheus endpoints of the node (`--metrics`, port 18310) and of the stratum
-proxy (OBB_STRATUM_METRICS, port 9333). Standard library only; obbmon.py
+the node's loopback JSON-RPC (read methods only, no API key needed on
+loopback) and the node's loopback Prometheus endpoint (`--metrics`, port
+18310). There is no Stratum probe: the node has no Stratum server (kHeavyHash
+proof of work) and the launch kit installs no job server or separate CPU
+miner; the miner is the node's own `--mine`, read from its command line.
+Standard library only; obbmon.py
 ships this file over SSH inside the command line (`python3 -I -c ...`), so
 it never lands on the host's disk; the systemd timer runs it from disk.
 """
@@ -25,8 +27,7 @@ import time
 import urllib.request
 
 PROBE_VERSION = 1
-UNITS = ("obenblock-node", "obenblock-stratum", "obenblock-cpu-miner", "obenblock-explorer-api")
-CPU_MINER_UNIT = "obenblock-cpu-miner"
+UNITS = ("obenblock-node", "obenblock-explorer-api")
 # The read methods asked of the node, in order. Every one is a read method
 # (none is in auth::WRITE_METHODS or ADMIN_METHODS of node/src/rpc/auth.rs).
 RPC_CALLS = (
@@ -166,42 +167,6 @@ def scrape(addr, paths=("/metrics",)):
     return None
 
 
-# ── CPU miner (obenblock-cpu-miner, tools/obenblock-stratum) ─────────────────
-
-MINER_RATE = re.compile(r"\[miner\] ([0-9.]+) MH/s, shares accepted (\d+) rejected (\d+)")
-MINER_START = re.compile(r"\[miner\] (\d+) threads \(([^)]*)\), about ([0-9.]+) MH/s")
-
-
-def parse_cpu_miner_journal(text):
-    """The newest rate line of `journalctl -o short-unix` output of the CPU
-    miner (it prints one every 30 s), else its start-up estimate. Pure."""
-    best = None
-    for line in text.splitlines():
-        ts = None
-        head = line.split(" ", 1)[0]
-        try:
-            ts = float(head)
-        except ValueError:
-            pass
-        m = MINER_RATE.search(line)
-        if m:
-            best = {"mhs": float(m.group(1)), "accepted": int(m.group(2)), "rejected": int(m.group(3)),
-                    "at": ts, "kind": "rate"}
-            continue
-        m = MINER_START.search(line)
-        if m and (best is None or best["kind"] == "start"):
-            best = {"mhs": float(m.group(3)), "threads": int(m.group(1)), "kernel": m.group(2),
-                    "at": ts, "kind": "start"}
-    return best
-
-
-def cpu_miner():
-    code, out = sh(["journalctl", "-u", CPU_MINER_UNIT, "-n", "60", "--no-pager", "-o", "short-unix"])
-    if code != 0:
-        return None
-    return parse_cpu_miner_journal(out)
-
-
 # ── System ───────────────────────────────────────────────────────────────────
 
 def parse_meminfo(text):
@@ -262,9 +227,7 @@ def probe(a):
         "rpc": collect_rpc(a.rpc_port, read_key(a.rpc_key_file), a.chain_window),
         "metrics": {
             "node": scrape(a.node_metrics, ("/metrics", "/debug/metrics/prometheus")),
-            "stratum": scrape(a.stratum_metrics),
         },
-        "cpu_miner": cpu_miner(),
         "system": system(a.data_dir),
     }
     doc["elapsed_ms"] = int((time.time() - started) * 1000)
@@ -276,7 +239,6 @@ def parser():
     ap.add_argument("--rpc-port", type=int, default=18210)
     ap.add_argument("--proc-name", default="obenblock")
     ap.add_argument("--data-dir", default="/var/lib/obenblock")
-    ap.add_argument("--stratum-metrics", default="127.0.0.1:9333")
     ap.add_argument("--node-metrics", default="127.0.0.1:18310")
     ap.add_argument("--chain-window", type=int, default=32)
     ap.add_argument("--rpc-key-file", default=None, help="X-API-Key file (not needed on loopback for reads)")

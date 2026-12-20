@@ -429,7 +429,10 @@ mod tests {
     }
 }
 
-/// SHA-256d over an 80-byte Bitcoin-ASIC-compatible header (ObenBlock,
-/// docs/DESIGN-obenblock.md §4). Not GnB's proof of work. (Declared at the
+/// kHeavyHash, Kaspa's proof-of-work function (ObenBlock's proof of work).
+pub mod kheavyhash;
+
+/// ObenBlock's 88-byte header, block id and kHeavyHash proof
+/// (docs/DESIGN-obenblock.md §4). Not GnB's proof of work. (Declared at the
 /// end of the file so the line numbers above do not move.)
-pub mod sha256d;
+pub mod obb_pow;

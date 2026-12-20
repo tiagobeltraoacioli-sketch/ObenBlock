@@ -1,19 +1,19 @@
-//! ObenBlock SHA-256d mining (docs/DESIGN-obenblock.md §4, package O3b):
-//! the built-in miner, `getblocktemplate`'s `sha256d` object and header
-//! jobs, a simulated stock Stratum V1 miner (Bitcoin's merkle root from
-//! `mining.notify` alone), the ntime window under stall relief, and the
-//! `submitblock` share solution, driven through the real
-//! template builder and `accept::accept_block` under a process-wide SHA-256d
-//! scheme (regtest pow limit; `test-pow-limit` pins the expected bits to it)
-//! with the hardening and liveness rules from genesis (thread overrides,
-//! as ObenBlock has them) and PoWit from height 1 (every
-//! block after genesis, as on ObenBlock; a genesis at the PoWit height needs
-//! its own stored PoWit state, which belongs to the genesis package).
+//! ObenBlock kHeavyHash mining (docs/DESIGN-obenblock.md §4): the built-in
+//! miner, `getblocktemplate`'s `kheavyhash` object and header jobs, a
+//! simulated pool handing `(pre_pow_hash, time, target)` to a nonce-only
+//! miner (what a kHeavyHash ASIC is given), the time window under stall
+//! relief, and the `submitblock` solution, driven through the real template
+//! builder and `accept::accept_block` under a process-wide kHeavyHash scheme
+//! (regtest pow limit; `test-pow-limit` pins the expected bits to it) with
+//! the hardening and liveness rules from genesis (thread overrides, as
+//! ObenBlock has them) and PoWit from height 1 (every block after genesis,
+//! as on ObenBlock; a genesis at the PoWit height needs its own stored PoWit
+//! state, which belongs to the genesis package).
 //!
-//! Also produces and checks `reference/obb_job_vectors.json`, which
+//! Also checks `reference/obb_job_vectors.json`, which
 //! `reference/obb_job_test.py` recomputes from the job fields alone (the
 //! computation a pool does). Regenerate with
-//! `OBB_JOB_VECTORS_WRITE=1 cargo test --release -p gnb --test obb_sha256d_mining`.
+//! `OBB_JOB_VECTORS_WRITE=1 cargo test --release -p gnb --test obb_kheavyhash_mining`.
 //!
 //! Setting the scheme is irreversible, so these tests run in their own test
 //! process and all set the same scheme.
@@ -23,9 +23,9 @@ use fix_common::*;
 
 use std::sync::OnceLock;
 
-use gnb::core::pow_scheme::{self, check_sha256d_pow, PowScheme, Sha256dParams, OBB_BLOCK_VERSION, OBB_REGTEST_POW_LIMIT_BITS};
+use gnb::core::pow_scheme::{self, check_kheavyhash_pow, PowScheme, KHeavyParams, OBB_BLOCK_VERSION, OBB_REGTEST_POW_LIMIT_BITS};
 use gnb::core::{self, Block, Transaction, TxInput, TxOutput};
-use gnb::mining::sha256d::{self as job, HeaderJob};
+use gnb::mining::kheavy::{self as job, HeaderJob};
 use gnb::template::{self, BlockTemplate};
 use gnb::pow;
 use serde_json::{json, Value};
@@ -33,12 +33,12 @@ use serde_json::{json, Value};
 const VECTORS_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../reference/obb_job_vectors.json");
 
 /// The scheme of this process: ObenBlock regtest, PoWit from height 1.
-fn obb() -> Sha256dParams {
-    static P: OnceLock<Sha256dParams> = OnceLock::new();
+fn obb() -> KHeavyParams {
+    static P: OnceLock<KHeavyParams> = OnceLock::new();
     *P.get_or_init(|| {
-        let p = Sha256dParams::obenblock_regtest(1_800_000_000);
+        let p = KHeavyParams::obenblock_regtest(1_800_000_000);
         core::set_powit_height_override(1).expect("PoWit height settable once");
-        pow_scheme::set_node_pow_scheme(PowScheme::Sha256d(p)).expect("scheme settable once");
+        pow_scheme::set_node_pow_scheme(PowScheme::KHeavyHash(p)).expect("scheme settable once");
         p
     })
 }
@@ -47,18 +47,30 @@ fn regtest_target() -> gnb_smh::difficulty::Target {
     gnb_smh::difficulty::bits_to_target(OBB_REGTEST_POW_LIMIT_BITS)
 }
 
-/// Header-job header with a share's rolled fields.
-fn rolled(header: &[u8; 80], version: u32, time: u32, nonce: u32) -> [u8; 80] {
+type Header = [u8; gnb_smh::obb_pow::POW_HEADER_LEN];
+
+/// Header-job header with a solution's fields.
+fn rolled(header: &Header, version: u32, time: u64, nonce: u64) -> Header {
     let mut h = *header;
     h[0..4].copy_from_slice(&version.to_le_bytes());
-    h[68..72].copy_from_slice(&time.to_le_bytes());
-    h[76..80].copy_from_slice(&nonce.to_le_bytes());
+    h[68..76].copy_from_slice(&time.to_le_bytes());
+    h[80..88].copy_from_slice(&nonce.to_le_bytes());
     h
 }
 
-/// The first nonce from 0 whose rolled header meets `bits`.
-fn solve(header: &[u8; 80], version: u32, time: u32, bits: u32) -> u32 {
-    pow::mine_sha256d_parallel(&rolled(header, version, time, 0), bits, 0, 1 << 20, 1, None).expect("regtest target")
+/// kHeavyHash of an 88-byte header.
+fn pow_hash(h: &Header) -> [u8; 32] {
+    gnb_smh::obb_pow::PowHeader::from_bytes(h).pow_hash().expect("a matrix exists")
+}
+
+fn wins(h: &Header, target: &gnb_smh::difficulty::Target) -> bool {
+    gnb_smh::obb_pow::meets_target(&pow_hash(h), target)
+}
+
+/// The first nonce from 0 whose header meets the regtest target.
+fn solve(header: &Header, version: u32, time: u64) -> u64 {
+    let target = regtest_target();
+    (0u64..1 << 20).find(|&n| wins(&rolled(header, version, time, n), &target)).expect("regtest target")
 }
 
 fn submit(n: &Node, job: &HeaderJob, solution: Value) -> Result<[u8; 32], String> {
@@ -77,7 +89,7 @@ fn built_in_miner_and_header_jobs_produce_accepted_blocks() {
     let fund = ([0x9Eu8; 32], 0u32, out(1_000_000_000, &k.spk));
     let n = node_with(&genesis, std::slice::from_ref(&fund));
     let gh = genesis.block_hash();
-    assert_eq!(gh, genesis.header.sha256d_block_id(), "block id is the SHA-256d id");
+    assert_eq!(gh, genesis.header.obb_block_id(), "the block id is SHA-256d of the header");
 
     // A template with an empty mempool (mined later as a sibling).
     let tmpl_empty = template::build_block_template(&n.dag, &n.store, &n.mempool, template::EXTERNAL_COINBASE_RESERVE).unwrap();
@@ -93,20 +105,21 @@ fn built_in_miner_and_header_jobs_produce_accepted_blocks() {
     assert_eq!(b1.header.version, OBB_BLOCK_VERSION, "the scheme's block version");
     let nonce = pow::mine_header_round(&b1.header, b1.height, 0, 2, None).expect("regtest target");
     b1.header.nonce = nonce;
-    assert_eq!(check_sha256d_pow(&b1.header, &params), Ok(()));
-    let h1 = accept(&n, &b1).expect("self-mined SHA-256d block is accepted");
-    assert_eq!(h1, gnb_smh::sha256d::block_id(&b1.header.sha256d_pow_bytes().unwrap()));
+    assert_eq!(check_kheavyhash_pow(&b1.header, &params), Ok(()));
+    let h1 = accept(&n, &b1).expect("self-mined kHeavyHash block is accepted");
+    assert_eq!(h1, gnb_smh::obb_pow::block_id(&b1.header.obb_header_bytes()));
 
     // A sibling of b1 on genesis, mined from the earlier template.
     let mut b1b = template::assemble_block(&tmpl_empty, tmpl_empty.miner_coinbase(vec![0xC2; 20]), unix_now()).unwrap();
-    b1b.header.nonce = pow::mine_header_round(&b1b.header, b1b.height, 1 << 30, 1, None).unwrap();
+    b1b.header.nonce = pow::mine_header_round(&b1b.header, b1b.height, 1 << 40, 1, None).unwrap();
+    assert!(b1b.header.nonce >= 1 << 40, "the nonce is 64 bits wide");
     let h1b = accept(&n, &b1b).unwrap();
 
     // ── Header job on the two tips ────────────────────────────────────────
     let tmpl2 = template::build_block_template(&n.dag, &n.store, &n.mempool, template::EXTERNAL_COINBASE_RESERVE).unwrap();
     let mut both = vec![h1, h1b];
     both.sort_unstable();
-    assert_eq!(tmpl2.parents, both, "SHA-256d templates carry the parents sorted ascending");
+    assert_eq!(tmpl2.parents, both, "templates carry the parents sorted ascending");
     assert_eq!(tmpl2.height, 2);
 
     let now = unix_now();
@@ -120,33 +133,33 @@ fn built_in_miner_and_header_jobs_produce_accepted_blocks() {
     assert_eq!(fields["mintime"], json!(tmpl2.parent_timestamp));
     assert_eq!(fields["merkle_root_rule"], json!("bitcoin-sha256d"));
     assert_eq!(fields["asert_bits"], fields["bits"], "no stall relief at curtime: the job is not late");
-    let commitment = gnb_smh::sha256d::parents_commitment(&tmpl2.parents);
+    let commitment = gnb_smh::obb_pow::parents_commitment(&tmpl2.parents);
     assert_eq!(fields["parents_commitment"], json!(hex::encode(commitment)));
-    let mut display = commitment;
-    display.reverse();
-    assert_eq!(fields["previousblockhash"], json!(hex::encode(display)));
+    assert_eq!(fields["noncerange"], json!("0000000000000000ffffffffffffffff"));
 
     let job = job::header_job(&tmpl2, &params, &spk, [0, 1, 2, 3, 4, 5, 6, 7], now).unwrap();
     let jf = &fields["header_job"];
     assert_eq!(jf["header"], json!(hex::encode(job.header)));
     assert_eq!(jf["coinb1"], json!(hex::encode(&job.coinb1)));
+    assert_eq!(jf["pre_pow_hash"], json!(hex::encode(job.block.header.obb_pre_pow_hash())));
+    assert!(jf.get("stratum").is_none());
     assert_eq!(&job.header[4..36], &commitment);
     // A pool recomputes the root for another extranonce from the job alone.
     let other = [9u8; 8];
     let mut cb = job.coinb1.clone();
     cb.extend_from_slice(&other);
     cb.extend_from_slice(&job.coinb2);
-    let root = job::header_merkle_root(&tmpl2, &gnb_smh::sha256d::sha256d(&cb)).unwrap();
+    let root = job::header_merkle_root(&tmpl2, &gnb_smh::obb_pow::sha256d(&cb)).unwrap();
     let other_job = job::header_job(&tmpl2, &params, &spk, other, now).unwrap();
     assert_eq!(root, other_job.block.header.merkle_root);
     // That root is Bitcoin's root of the block's txids (the consensus rule).
     let txids: Vec<[u8; 32]> = other_job.block.transactions.iter().map(Transaction::txid).collect();
     assert_eq!(pow_scheme::bitcoin_merkle_root(&txids), (root, false));
 
-    // Shares: version rolled inside the BIP 320 mask and time rolled ahead.
-    let (version, time) = (OBB_BLOCK_VERSION | 0x0000_6000, job.block.header.timestamp as u32 + 1);
+    // Solutions: version inside the BIP 320 mask and a time ahead of the job's.
+    let (version, time) = (OBB_BLOCK_VERSION | 0x0000_6000, job.block.header.timestamp + 1);
     let target = regtest_target();
-    let losing = (0u32..).find(|&x| !gnb_smh::sha256d::meets_target(&gnb_smh::sha256d::block_id(&rolled(&job.header, version, time, x)), &target)).unwrap();
+    let losing = (0u64..).find(|&x| !wins(&rolled(&job.header, version, time, x), &target)).unwrap();
     let err = submit(&n, &job, json!({"version": version, "time": time, "nonce": losing})).unwrap_err();
     assert!(err.contains("proof") || err.contains("pow") || err.contains("PoW"), "{err}");
     // `accept_block` itself names the scheme the proof was judged under.
@@ -154,18 +167,18 @@ fn built_in_miner_and_header_jobs_produce_accepted_blocks() {
     job::apply_submit_solution(&mut lb, Some(&json!({"version": version, "time": time, "nonce": losing}))).unwrap();
     let err = gnb::accept::accept_block(&lb, lb.block_hash(), lb.height, &n.dag, &n.store, &n.mempool, &n.node_state,
                                         Some(&n.tip_tx), &n.shielded).unwrap_err();
-    assert_eq!(err, "consensus rejection: invalid SHA-256d proof of work");
+    assert_eq!(err, "consensus rejection: invalid kHeavyHash proof of work");
     assert_eq!(gnb::ingress::verdict_for_accept_error(&err), gnb::network::GossipVerdict::Reject);
     assert_eq!(gnb::ingress::accept_error_fault(&err), gnb::ingress::BlockFault::ContextFree);
     let bad_version = OBB_BLOCK_VERSION | 0x0000_1000;
-    let nonce = solve(&job.header, bad_version, time, OBB_REGTEST_POW_LIMIT_BITS);
+    let nonce = solve(&job.header, bad_version, time);
     assert!(submit(&n, &job, json!({"version": bad_version, "time": time, "nonce": nonce})).is_err(),
         "a version outside the BIP 320 mask is invalid");
     assert!(submit(&n, &job, json!({"version": version, "time": time})).is_err());
 
-    let nonce = solve(&job.header, version, time, OBB_REGTEST_POW_LIMIT_BITS);
-    let h2 = submit(&n, &job, json!({"version": version, "time": time, "nonce": nonce})).expect("header-job share is a valid block");
-    assert_eq!(h2, gnb_smh::sha256d::block_id(&rolled(&job.header, version, time, nonce)));
+    let nonce = solve(&job.header, version, time);
+    let h2 = submit(&n, &job, json!({"version": version, "time": time, "nonce": nonce})).expect("header-job solution is a valid block");
+    assert_eq!(h2, gnb_smh::obb_pow::block_id(&rolled(&job.header, version, time, nonce)));
     assert_eq!(sel_tip(&n), Some(h2));
 
     // Job requests a pool gets wrong are refused, not silently changed.
@@ -222,7 +235,7 @@ fn synthetic_template(height: u64, parents: Vec<[u8; 32]>, n_tx: u8, parent_time
     }
 }
 
-fn vector_cases(params: &Sha256dParams) -> Value {
+fn vector_cases(params: &KHeavyParams) -> Value {
     let _live = core::liveness::scoped_override(0);
     let cases = [
         ("one parent, coinbase only", 1u64, vec![[0x11u8; 32]], 0u8, [0u8; 8], vec![0x76; 20]),
@@ -237,14 +250,16 @@ fn vector_cases(params: &Sha256dParams) -> Value {
         let j = job::header_job(&tmpl, params, &spk, extranonce, time).unwrap();
         let block_version = params.block_version;
         let mut shares = Vec::new();
-        for (version, dt) in [(block_version, 0u32), (block_version | 0x1FFF_E000, 1), (block_version | 0x0000_2000, 7)] {
-            for nonce in [0u32, 1, 2, 0xFFFF_FFFF] {
-                let h = rolled(&j.header, version, time as u32 + dt, nonce);
-                let id = gnb_smh::sha256d::block_id(&h);
+        for (version, dt) in [(block_version, 0u64), (block_version | 0x1FFF_E000, 1), (block_version | 0x0000_2000, 7)] {
+            for nonce in [0u64, 1, 2, 0xFFFF_FFFF, 1 << 32, u64::MAX] {
+                let h = rolled(&j.header, version, time + dt, nonce);
+                let ph = gnb_smh::obb_pow::PowHeader::from_bytes(&h);
                 shares.push(json!({
-                    "version": version, "time": time as u32 + dt, "nonce": nonce,
-                    "header": hex::encode(h), "block_id": hex::encode(id),
-                    "meets_target": gnb_smh::sha256d::meets_target(&id, &target),
+                    "version": version, "time": time + dt, "nonce": nonce,
+                    "header": hex::encode(h), "block_id": hex::encode(ph.id()),
+                    "pre_pow_hash": hex::encode(ph.pre_pow_hash()),
+                    "pow_hash": hex::encode(pow_hash(&h)),
+                    "meets_target": wins(&h, &target),
                 }));
             }
         }
@@ -274,19 +289,21 @@ fn vector_cases(params: &Sha256dParams) -> Value {
                 "coinbase_txid": hex::encode(j.block.transactions[0].txid()),
                 "merkle_root": hex::encode(j.block.header.merkle_root.0),
                 "header": hex::encode(j.header),
-                "block_id": hex::encode(gnb_smh::sha256d::block_id(&j.header)),
+                "block_id": hex::encode(gnb_smh::obb_pow::block_id(&j.header)),
+                "pre_pow_hash": hex::encode(j.block.header.obb_pre_pow_hash()),
             },
-            "stratum": j.stratum_json(),
             "shares": shares,
         }));
     }
     json!({
-        "description": "ObenBlock SHA-256d header jobs (docs/OBENBLOCK-MINING.md). Produced by \
-            node/tests/obb_sha256d_mining.rs, recomputed from the job fields by reference/obb_job_test.py.",
+        "description": "ObenBlock kHeavyHash header jobs (docs/OBENBLOCK-MINING.md). Job fields produced by \
+            node/tests/obb_kheavyhash_mining.rs; expect and shares derived from them by reference/obb_job.py \
+            and recomputed by reference/obb_job_test.py. Headers are 88 bytes; block_id is SHA-256d(header), \
+            pow_hash is kHeavyHash(pre_pow_hash, time, nonce).",
         "extranonce_bytes": job::EXTRANONCE_LEN,
         "merkle_root_rule": job::MERKLE_RULE,
         "coinbase_tag": hex::encode(job::COINBASE_TAG),
-        "bip320_mask": gnb_smh::sha256d::BIP320_VERSION_MASK,
+        "bip320_mask": gnb_smh::obb_pow::BIP320_VERSION_MASK,
         "cases": out,
     })
 }
@@ -309,50 +326,38 @@ fn header_job_vectors_match_the_reference_file() {
     }
 }
 
-// ── A stock Stratum V1 miner ────────────────────────────────────────────────
+// ── A pool and a nonce-only miner ───────────────────────────────────────────
 
-/// What unmodified Stratum V1 firmware does with `mining.notify` (the job's
-/// `stratum` object), its `extranonce1` from `mining.subscribe` and its own
-/// `extranonce2`: no knowledge of ObenBlock at all.
-fn stock_firmware_header(notify: &Value, en1: &[u8], en2: &[u8], ntime: u32, nonce: u32, version_bits: u32) -> [u8; 80] {
-    let hexs = |k: &str| hex::decode(notify[k].as_str().unwrap()).unwrap();
-    let be_u32 = |k: &str| u32::from_str_radix(notify[k].as_str().unwrap(), 16).unwrap();
-    let words = hexs("prevhash");
-    let mut prev = [0u8; 32];
-    for i in 0..8 {
-        for k in 0..4 {
-            prev[4 * i + k] = words[4 * i + 3 - k];
-        }
-    }
+/// What a pool computes for one worker from a header job alone: the
+/// worker's coinbase (its own extranonce), the Merkle root up the branch,
+/// and the `pre_pow_hash` it hands to the miner with the job's time.
+fn pool_worker_job(jf: &Value, extranonce: &[u8]) -> ([u8; 32], [u8; 32]) {
+    let hexs = |k: &str| hex::decode(jf[k].as_str().unwrap()).unwrap();
     let mut cb = hexs("coinb1");
-    cb.extend_from_slice(en1);
-    cb.extend_from_slice(en2);
+    cb.extend_from_slice(extranonce);
     cb.extend_from_slice(&hexs("coinb2"));
-    let mut root = gnb_smh::sha256d::sha256d(&cb);
-    for s in notify["merkle_branch"].as_array().unwrap() {
+    let mut root = gnb_smh::obb_pow::sha256d(&cb);
+    for s in jf["merkle_branch"].as_array().unwrap() {
         let mut buf = root.to_vec();
         buf.extend_from_slice(&hex::decode(s.as_str().unwrap()).unwrap());
-        root = gnb_smh::sha256d::sha256d(&buf);
+        root = gnb_smh::obb_pow::sha256d(&buf);
     }
-    let mut h = [0u8; 80];
-    h[0..4].copy_from_slice(&(be_u32("version") | version_bits).to_le_bytes());
-    h[4..36].copy_from_slice(&prev);
-    h[36..68].copy_from_slice(&root);
-    h[68..72].copy_from_slice(&ntime.to_le_bytes());
-    h[72..76].copy_from_slice(&be_u32("nbits").to_le_bytes());
-    h[76..80].copy_from_slice(&nonce.to_le_bytes());
-    h
+    let header = hexs("header");
+    let version = u32::from_le_bytes(header[0..4].try_into().unwrap());
+    let commitment: [u8; 32] = header[4..36].try_into().unwrap();
+    let bits = u32::from_le_bytes(header[76..80].try_into().unwrap());
+    (root, gnb_smh::obb_pow::pre_pow_hash(version, &commitment, &root, bits))
 }
 
 /// End to end on regtest: a node cuts a header job over a template with
-/// several transactions (a non-trivial merkle branch); a simulated stock
-/// miner rolls extranonce2, version bits, ntime and the nonce from the
-/// `mining.notify` fields alone; the pool hands the share back with
-/// `submitblock [block, {version, time, nonce, extranonce}]` and the node
-/// accepts exactly the block the miner hashed. GnB-style roots (the
-/// pre-change header root) are not what the miner computes.
+/// several transactions (a non-trivial merkle branch); a pool derives a
+/// worker's `pre_pow_hash` from the job's JSON alone; a miner that knows
+/// only `(pre_pow_hash, time, target)` (what a kHeavyHash ASIC is given)
+/// searches the 64-bit nonce from a pool-assigned prefix; the pool hands the
+/// solution back with `submitblock [block, {version, time, nonce,
+/// extranonce}]` and the node accepts exactly the block the miner solved.
 #[test]
-fn stock_stratum_v1_miner_finds_a_block_the_node_accepts() {
+fn nonce_only_miner_finds_a_block_the_node_accepts() {
     let params = obb();
     let _act = core::activation::scoped_override(0);
     let _live = core::liveness::scoped_override(0);
@@ -369,44 +374,39 @@ fn stock_stratum_v1_miner_finds_a_block_the_node_accepts() {
     assert_eq!(tmpl.transactions.len(), 3, "coinbase + 3: a two-level branch");
     let now = unix_now();
     let job = job::header_job(&tmpl, &params, &[0x5A; 20], [0; 8], now).unwrap();
-    let notify = job.stratum_json();
-    assert_eq!(notify["merkle_branch"].as_array().unwrap().len(), 2);
-    assert_eq!(notify["extranonce_size"], json!(8));
-    assert_eq!(notify["nbits"], json!(format!("{:08x}", job.block.header.bits)));
+    let jf = job.to_json();
+    assert_eq!(jf["merkle_branch"].as_array().unwrap().len(), 2);
 
-    // Pool: extranonce1 per connection; the miner owns extranonce2.
-    let en1 = [0xE1, 0xE1, 0x00, 0x07];
+    // Pool: a coinbase extranonce and a nonce prefix per worker.
+    let extranonce = [0xE1, 0xE1, 0x00, 0x07, 0, 0, 0, 1];
+    let (root, pre) = pool_worker_job(&jf, &extranonce);
+    let time = jf["time"].as_u64().unwrap();
     let target = gnb_smh::difficulty::bits_to_target(job.block.header.bits);
-    let ntime = job.block.header.timestamp as u32 + 2;
-    assert!(u64::from(ntime) <= job.window.maxtime);
-    let version_bits = 0x0000_4000;
-    let (en2, nonce, header) = (0u32..).find_map(|e2| {
-        let en2 = e2.to_be_bytes();
-        (0u32..64).find_map(|nonce| {
-            let h = stock_firmware_header(&notify, &en1, &en2, ntime, nonce, version_bits);
-            gnb_smh::sha256d::meets_target(&gnb_smh::sha256d::block_id(&h), &target).then_some((en2, nonce, h))
-        })
-    }).unwrap();
-    let mut extranonce = en1.to_vec();
-    extranonce.extend_from_slice(&en2);
+    // Miner: nothing but kHeavyHash over the nonce.
+    let prefix = 0xABCDu64 << 48;
+    let nonce = (prefix..prefix + (1 << 20))
+        .find(|&x| gnb_smh::obb_pow::meets_target(&gnb_smh::kheavyhash::kheavyhash(&pre, time, x).unwrap(), &target))
+        .unwrap();
 
-    // The pool's view of the same share: the job fields and the rolled values.
+    // The pool's submission: the job's block and the solution.
     let mut block = job.block.clone();
     job::apply_submit_solution(&mut block, Some(&json!({
-        "version": OBB_BLOCK_VERSION | version_bits, "time": ntime, "nonce": nonce,
-        "extranonce": hex::encode(&extranonce),
+        "version": OBB_BLOCK_VERSION, "time": time, "nonce": format!("{nonce:016x}"),
+        "extranonce": hex::encode(extranonce),
     }))).unwrap();
-    assert_eq!(block.header.sha256d_pow_bytes().unwrap(), header, "the node rebuilds the miner's header");
-    let id = accept(&n, &block).expect("the stock-firmware share is a valid ObenBlock block");
-    assert_eq!(id, gnb_smh::sha256d::block_id(&header));
+    assert_eq!(block.header.merkle_root.0, root, "the node rebuilds the pool's root");
+    assert_eq!(block.header.obb_pre_pow_hash(), pre, "and the hash the miner was given");
+    assert_eq!(block.header.nonce, nonce);
+    let id = accept(&n, &block).expect("the miner's solution is a valid ObenBlock block");
+    assert_eq!(id, block.header.obb_block_id());
     assert_eq!(sel_tip(&n), Some(id));
     assert_eq!(block_id_root(&n, &id), block.header.merkle_root);
 
-    // A share whose extranonce does not reach the node (pool forgot it) is
-    // the job's own coinbase: another root, not the miner's block.
+    // A solution whose extranonce does not reach the node (pool forgot it)
+    // is the job's own coinbase: another root, not the miner's block.
     let mut wrong = job.block.clone();
     job::apply_submit_solution(&mut wrong, Some(&json!({
-        "version": OBB_BLOCK_VERSION | version_bits, "time": ntime, "nonce": nonce,
+        "version": OBB_BLOCK_VERSION, "time": time, "nonce": nonce,
     }))).unwrap();
     assert_ne!(wrong.header.merkle_root, block.header.merkle_root);
     // An extranonce on a block that is not a header job's is refused.
@@ -422,10 +422,10 @@ fn block_id_root(n: &Node, id: &[u8; 32]) -> core::MerkleRoot {
 
 /// Stall relief (DESIGN-obenblock.md §5.1): `bits` depend on the block's own
 /// time in 60-second steps after a 180 s grace. Every job's `[mintime,
-/// maxtime]` stays inside one step, so any rolled `ntime` in it keeps the
+/// maxtime]` stays inside one step, so any time stamped in it keeps the
 /// job's bits, and the next step starts at `next_bits_time`.
 #[test]
-fn ntime_window_never_crosses_a_relief_step() {
+fn time_window_never_crosses_a_relief_step() {
     let params = obb();
     let _act = core::activation::scoped_override(0);
     let _live = core::liveness::scoped_override(0);
@@ -455,7 +455,7 @@ fn ntime_window_never_crosses_a_relief_step() {
         assert_eq!(j.block.header.bits, w.bits);
         assert_eq!(j.block.header.timestamp, w.curtime);
         let f = job::template_fields(&tmpl, None, now).unwrap();
-        assert_eq!(f["bits"], json!(format!("{:08x}", w.bits)), "sha256d.bits is the job time's");
+        assert_eq!(f["bits"], json!(format!("{:08x}", w.bits)), "kheavyhash.bits is the job time's");
         assert_eq!(f["asert_bits"], json!("1d00ffff"));
         assert_eq!((f["mintime"].as_u64(), f["maxtime"].as_u64()), (Some(w.mintime), Some(w.maxtime)));
     }

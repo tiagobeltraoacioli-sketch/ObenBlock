@@ -9,7 +9,7 @@ import { fillHtml } from "../../scripts/site-launch-fill.mjs";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const KEYS = ["BANNER", "STATUS", "LAUNCH_TIME", "GENESIS_HASH", "SEED_NODES", "DNS_SEED",
-  "STRATUM_ENDPOINT", "RELEASE", "GENESIS_TARGET", "FAQ_LIVE", "FOOTER_STATUS"];
+  "RELEASE", "GENESIS_TARGET", "FAQ_LIVE", "FOOTER_STATUS"];
 
 test("the home page carries every launch key and no other", () => {
   const { keys } = fillHtml(read("index.html"), {});
@@ -18,11 +18,16 @@ test("the home page carries every launch key and no other", () => {
 
 test("before launch the facts read as not known yet", () => {
   const html = read("index.html");
-  for (const k of ["LAUNCH_TIME", "GENESIS_HASH", "SEED_NODES", "STRATUM_ENDPOINT"]) {
+  for (const k of ["LAUNCH_TIME", "GENESIS_HASH", "SEED_NODES"]) {
     assert.match(html, new RegExp(`<span class="at-launch" data-launch="${k}">At launch</span>`), k);
   }
   assert.match(html, /data-launch="STATUS">Not launched</);
   assert.ok(!/[0-9a-f]{64}/.test(html), "no 64-hex value (a genesis hash) before launch");
+  // No stratum endpoint is promised: the proof of work is kHeavyHash and the
+  // Kaspa-dialect bridge is not shipped.
+  assert.ok(!html.includes("STRATUM_ENDPOINT") && !/stratum2?\+tcp/.test(html));
+  assert.match(html, /stratum bridge, which is not shipped yet/);
+  assert.ok(!/SHA-256d (mining|proof of work|ASICs)|Bitcoin ASICs,/.test(html), "the proof of work is kHeavyHash");
 });
 
 test("filling escapes text and turns markers into values", () => {

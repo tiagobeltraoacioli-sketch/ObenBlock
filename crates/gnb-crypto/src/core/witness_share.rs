@@ -27,13 +27,13 @@
 //! (`INCLUSION_BONUS_BPS` of the slot) paid to the block miner. Empty slots
 //! are not issued, so the miner never gains by dropping other people's shares.
 //!
-//! Under the SHA-256d proof-of-work scheme (ObenBlock,
-//! `core::pow_scheme::PowScheme::Sha256d`) the share proof is an 80-byte
-//! SHA-256d header a Bitcoin ASIC mines, and the custody sampling is per job
-//! instead of per nonce: [`sha256d`]. Rewards, slots and the share window are
+//! Under the kHeavyHash proof-of-work scheme (ObenBlock,
+//! `core::pow_scheme::PowScheme::KHeavyHash`) the share proof is a
+//! kHeavyHash over the share's pre-pow hash, which a kHeavyHash ASIC mines,
+//! and the custody sampling is per job instead of per nonce: [`kheavy`]. Rewards, slots and the share window are
 //! the same.
 
-pub mod sha256d;
+pub mod kheavy;
 
 use super::{pow_scheme, tokenomics, Block};
 use gnb_smh::difficulty::{bits_to_target, meets_target, work, Target};
@@ -71,30 +71,32 @@ pub struct WitnessShare {
     pub payout: Vec<u8>,
     /// Compact bits of the attested block (the share target derives from it).
     pub bits: u32,
-    /// GnB-SMH: the proof's nonce. SHA-256d: the job nonce (`job_nonce`),
+    /// GnB-SMH: the proof's nonce. kHeavyHash: the job nonce (`job_nonce`),
     /// which selects the sampled chunks of the job.
     pub nonce: u64,
-    /// SHA-256d only: the share header's fields an ASIC sets or rolls
-    /// ([`sha256d`]). `None` on GnB, whose wire encoding is unchanged; on the
-    /// wire it is present exactly when the process runs the SHA-256d scheme.
+    /// kHeavyHash only: the share's version, time and proof nonce
+    /// ([`kheavy`]). `None` on GnB, whose wire encoding is unchanged; on the
+    /// wire it is present exactly when the process runs the kHeavyHash scheme.
     /// Not part of the serde encoding, so GnB's serde shape is unchanged in
     /// both directions; the wire is the only encoding of a share that
     /// travels or is stored, and a share that lost the field fails closed
     /// (`ShareError::WrongScheme`).
     #[serde(skip)]
-    pub sha256d: Option<Sha256dShareFields>,
+    pub kheavy: Option<KHeavyShareFields>,
 }
 
-/// The fields of a SHA-256d share header besides the attested block, the
-/// job commitment and `bits` (`sha256d::share_header`).
+/// The fields of a kHeavyHash share besides the attested block, the job
+/// commitment and `bits` (`kheavy::share_pre_pow`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct Sha256dShareFields {
-    /// BIP 320: the chain's block version with bits 13 to 28 rolled freely.
+pub struct KHeavyShareFields {
+    /// Must equal the chain's block version exactly (no rolling: a job is
+    /// 2^48 attempts).
     pub version: u32,
     /// Must equal the attested block's timestamp (no ntime rolling).
     pub time: u32,
-    /// The header nonce an ASIC rolls.
-    pub nonce: u32,
+    /// The nonce a miner rolls: at most [`kheavy::SHARE_NONCE_MAX`] (48
+    /// bits per job).
+    pub nonce: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,12 +110,14 @@ pub enum ShareError {
     TooMany(usize),
     Duplicate([u8; 32]),
     /// The share's form does not match the chain's proof-of-work scheme
-    /// (SHA-256d header fields on a GnB-SMH chain, or missing on a SHA-256d one).
+    /// (kHeavyHash fields on a GnB-SMH chain, or missing on a kHeavyHash one).
     WrongScheme,
-    /// SHA-256d: the share header's version breaks BIP 320.
+    /// ObenBlock: the share header's version is not the chain's block version.
     Version,
-    /// SHA-256d: the share header's time differs from the attested block's.
+    /// ObenBlock: the share header's time differs from the attested block's.
     WrongTime,
+    /// ObenBlock: the share header's nonce is above 2^48 - 1.
+    NonceRange,
 }
 
 impl std::fmt::Display for ShareError {
@@ -129,8 +133,9 @@ impl std::fmt::Display for ShareError {
             Self::TooMany(n) => write!(f, "{n} shares in one block (max {MAX_SHARES_PER_BLOCK})"),
             Self::Duplicate(id) => write!(f, "duplicate share {}", hex::encode(id)),
             Self::WrongScheme => f.write_str("share form does not match the chain's proof-of-work scheme"),
-            Self::Version => f.write_str("share header version outside the BIP 320 rolling mask"),
-            Self::WrongTime => f.write_str("share header time differs from the attested block's timestamp"),
+            Self::Version => f.write_str("share version is not the chain's block version"),
+            Self::WrongTime => f.write_str("share time differs from the attested block's timestamp"),
+            Self::NonceRange => f.write_str("share nonce above 2^48 - 1"),
         }
     }
 }
@@ -216,7 +221,7 @@ pub fn share_target(block_target: &Target) -> Target {
 
 impl WitnessShare {
     /// Wire: attested 32 ‖ witness 20 ‖ varint len ‖ payout ‖ bits u32le ‖ nonce u64le,
-    /// then under SHA-256d ‖ version u32le ‖ time u32le ‖ header nonce u32le.
+    /// then on ObenBlock ‖ version u32le ‖ time u32le ‖ header nonce u64le.
     pub fn to_wire_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(52 + 9 + self.payout.len() + 24);
         out.extend_from_slice(&self.attested);
@@ -225,7 +230,7 @@ impl WitnessShare {
         out.extend_from_slice(&self.payout);
         out.extend_from_slice(&self.bits.to_le_bytes());
         out.extend_from_slice(&self.nonce.to_le_bytes());
-        if let Some(f) = &self.sha256d {
+        if let Some(f) = &self.kheavy {
             out.extend_from_slice(&f.version.to_le_bytes());
             out.extend_from_slice(&f.time.to_le_bytes());
             out.extend_from_slice(&f.nonce.to_le_bytes());
@@ -235,27 +240,27 @@ impl WitnessShare {
 
     /// Decode under the process's proof-of-work scheme ([`Self::read_wire_in`]).
     pub fn read_wire(cur: &mut std::io::Cursor<&[u8]>) -> Result<Self, String> {
-        Self::read_wire_in(cur, pow_scheme::node_sha256d_params().is_some())
+        Self::read_wire_in(cur, pow_scheme::node_kheavy_params().is_some())
     }
 
-    /// Decode a share of a GnB-SMH chain (`sha256d == false`, GnB's encoding)
-    /// or of a SHA-256d chain (the three header fields follow).
-    pub fn read_wire_in(cur: &mut std::io::Cursor<&[u8]>, sha256d: bool) -> Result<Self, String> {
+    /// Decode a share of a GnB-SMH chain (`kheavy == false`, GnB's encoding)
+    /// or of a kHeavyHash chain (version, time and nonce follow).
+    pub fn read_wire_in(cur: &mut std::io::Cursor<&[u8]>, kheavy: bool) -> Result<Self, String> {
         let attested = super::powit::read_array32(cur)?;
         let witness = super::powit::read_fixed::<20>(cur)?;
         let payout = super::powit::read_bytes(cur, MAX_PAYOUT_SCRIPT, "share payout")?;
         let bits = super::powit::read_u32(cur)?;
         let nonce = super::powit::read_u64(cur)?;
-        let sha256d = if sha256d {
-            Some(Sha256dShareFields {
+        let kheavy = if kheavy {
+            Some(KHeavyShareFields {
                 version: super::powit::read_u32(cur)?,
                 time: super::powit::read_u32(cur)?,
-                nonce: super::powit::read_u32(cur)?,
+                nonce: super::powit::read_u64(cur)?,
             })
         } else {
             None
         };
-        Ok(WitnessShare { attested, witness, payout, bits, nonce, sha256d })
+        Ok(WitnessShare { attested, witness, payout, bits, nonce, kheavy })
     }
 
     /// The witness this share credits.
@@ -277,8 +282,8 @@ pub fn smh_v3(pre: &[u8], nonce: u64) -> [u8; 32] {
 /// Unique id of a share (duplicates are refused across a block). It covers
 /// every field, so it also keys the node's cache of verified shares.
 pub fn share_id(share: &WitnessShare) -> [u8; 32] {
-    if let Some(f) = &share.sha256d {
-        return sha256d::share_id(share, f);
+    if let Some(f) = &share.kheavy {
+        return kheavy::share_id(share, f);
     }
     sha3(&[DS_ID, &share.attested, &share.witness, &sha3(&[&share.payout]), &share.bits.to_le_bytes(),
            &share.nonce.to_le_bytes()])
@@ -286,19 +291,19 @@ pub fn share_id(share: &WitnessShare) -> [u8; 32] {
 
 /// Verify one share against the block it attests. `pow` is the GnB-SMH
 /// evaluation (`gnb_smh::hash_thread_local` in production; a stub in tests).
-/// Returns the share's work. Under the SHA-256d scheme the share is checked
-/// by [`sha256d::verify_share`] instead and `pow` is not used.
+/// Returns the share's work. Under the kHeavyHash scheme the share is checked
+/// by [`kheavy::verify_share`] instead and `pow` is not used.
 pub fn verify_share<F>(share: &WitnessShare, attested: &Block, pow: F) -> Result<u128, ShareError>
 where
     F: Fn(&[u8], u64) -> [u8; 32],
 {
-    if let Some(p) = pow_scheme::node_sha256d_params() {
-        return sha256d::verify_share(share, attested, &p);
+    if let Some(p) = pow_scheme::node_kheavy_params() {
+        return kheavy::verify_share(share, attested, &p);
     }
     if share.payout.len() > MAX_PAYOUT_SCRIPT {
         return Err(ShareError::PayoutTooLong);
     }
-    if share.sha256d.is_some() {
+    if share.kheavy.is_some() {
         return Err(ShareError::WrongScheme);
     }
     if share.attested != attested.block_hash() {
@@ -394,7 +399,7 @@ mod tests {
 
     fn mine(b: &Block, payout: &[u8]) -> WitnessShare {
         let mut s = WitnessShare { attested: b.block_hash(), witness: [9; 20], payout: payout.to_vec(), bits: b.header.bits, nonce: 0,
-                                   sha256d: None };
+                                   kheavy: None };
         while verify_share(&s, b, stub).is_err() {
             s.nonce += 1;
         }
@@ -402,13 +407,13 @@ mod tests {
     }
 
     /// The serde (bincode) shape of a GnB share is the five fields it had
-    /// before the SHA-256d fields existed.
+    /// before the kHeavyHash fields existed.
     #[test]
     fn gnb_serde_shape_is_unchanged() {
         #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
         struct Before { attested: [u8; 32], witness: [u8; 20], payout: Vec<u8>, bits: u32, nonce: u64 }
         let s = WitnessShare { attested: [1; 32], witness: [2; 20], payout: vec![3; 25], bits: 0x1f00_ffff, nonce: 1 << 40,
-                               sha256d: None };
+                               kheavy: None };
         let old = Before { attested: s.attested, witness: s.witness, payout: s.payout.clone(), bits: s.bits, nonce: s.nonce };
         let cfg = bincode::config::standard();
         let bytes = bincode::serde::encode_to_vec(&s, cfg).unwrap();

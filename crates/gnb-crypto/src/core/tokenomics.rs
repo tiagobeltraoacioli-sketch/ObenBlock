@@ -15,9 +15,12 @@
 //!   [`VESTING_TRANCHE_BLOCKS`] for three years; the last unlocks at height
 //!   4,204,800. The lock is a consensus rule, not a promise. Keys and tranche
 //!   layout: `core::vesting`.
-//! - **Mining, 9,000,000 GNB (72%).** 100% of every block subsidy and 100% of
-//!   every transaction fee go to the miner. The subsidy starts at
-//!   `INITIAL_SUBSIDY_SAT` and halves (integer right shift, in base units)
+//! - **Mining, 9,000,000 GNB (72%).** Every block subsidy and every
+//!   transaction fee are paid by the block's coinbase: to the miner and, from
+//!   the PoWit height, `witness_share::WITNESS_POOL_BPS` of the subsidy to the
+//!   witness shares the block includes (empty slots are not issued);
+//!   nothing goes to a treasury or to the locked allocations. The subsidy
+//!   starts at `INITIAL_SUBSIDY_SAT` and halves (integer right shift, in base units)
 //!   every `HALVING_INTERVAL` blocks, about 4 years at 30-second blocks.
 //!   After 27 halvings it is zero and stays zero: there is no tail emission.
 //!   Mined issuance is 8,999,998.51392253 GNB.

@@ -1,9 +1,10 @@
 # Witness shares
 
 Consensus **from `core::powit_height()`**, together with GnB-SMH v3 and PoWit
-finality (see [DESIGN-pow-powit.md](DESIGN-pow-powit.md)). Mainnet keeps the
-activation off (`POWIT_HEIGHT_MAINNET = u64::MAX`); a testnet node sets it
-with `--testnet --powit-height <h>`.
+finality (see [DESIGN-pow-powit.md](DESIGN-pow-powit.md)). GnB mainnet
+activates at height 10,000 (`POWIT_HEIGHT_MAINNET`); a testnet node sets it
+with `--testnet --powit-height <h>`. On ObenBlock shares apply from height 0
+and their proof is kHeavyHash (last section).
 
 Code: `crates/gnb-crypto/src/core/witness_share.rs` (rules), `node/src/powit.rs`
 (context checks, pool, template, share miner).
@@ -77,24 +78,38 @@ Shares travel as `NewPowitItem` (kind 1). They are validated before relay,
 with the same per-peer budget as transactions, and wait in the node's PoWit
 pool until a template includes them.
 
-## ObenBlock: SHA-256d shares
+## ObenBlock: kHeavyHash shares
 
-On a chain that runs the SHA-256d proof of work (ObenBlock,
-[DESIGN-obenblock.md](DESIGN-obenblock.md) §6) the share proof is an
-80-byte SHA-256d header a Bitcoin ASIC mines
-(`crates/gnb-crypto/src/core/witness_share/sha256d.rs`; reference
-`reference/obb_shares.py`). The eight chunks are sampled per *job*
-(`job_nonce`, the share's `nonce` field) and committed in the header; the
-ASIC rolls the 32-bit nonce and the BIP 320 version bits. The header's
-`time` must equal the attested block's timestamp, so no job outlives its
-2^48 attempts. Verification is about a dozen SHA-256d (under 1 KiB in all) plus
-assembling the stream. Rewards, slots, the share window (16 heights) and the
-block rules are the ones above. The witness weight window is 112 epochs
-(28 days) instead of 28; docs/CONSENSUS.md, "Witness shares on SHA-256d".
+On a chain that runs the kHeavyHash proof of work (ObenBlock,
+[DESIGN-obenblock.md](DESIGN-obenblock.md) §6) the share proof is
+kHeavyHash over the same three values a block proof uses: a 32-byte
+pre-pow hash, a time and a 64-bit nonce
+(`crates/gnb-crypto/src/core/witness_share/kheavy.rs`; reference
+`reference/obb_shares.py`):
 
-A node runs the CPU share miner on SHA-256d too (`--witness-wallet`), one
-job per round; that is for regtest. Mainnet shares need an ASIC and a job
-server (`ShareJob`: the header template and the chunks it committed to).
+```text
+share_pre_pow = SHA-256d("OBB-WSHARE-v1/pre" ‖ u32le(version) ‖ attested ‖ job_commitment ‖ u32le(bits))
+valid        <=> kHeavyHash(share_pre_pow, time, nonce), read as a little-endian
+                 256-bit integer, <= target(bits) × 16
+```
+
+The eight chunks are sampled per *job* (`job_nonce`, the share's `nonce`
+field) and committed in `job_commitment`. The miner searches the header
+nonce, a u64 limited to 2^48 − 1 (`NonceRange`). The `version` must equal
+the block version exactly (no free bits), and the `time` (u32) must equal
+the attested block's timestamp, so no job outlives its 2^48 attempts. On
+the wire a share ends with `version u32le ‖ time u32le ‖ nonce u64le`.
+Verification is one kHeavyHash and about a dozen SHA-256d, plus assembling
+the stream. Rewards, slots, the share window (16 heights) and the block
+rules are the ones above. The witness weight window is 112 epochs
+(28 days) instead of 28; docs/CONSENSUS.md, the ObenBlock witness-share
+section.
+
+A node that runs a witness key (`--witness-key`) mines shares with the CPU
+(`--share-threads`), one share of its witness per attested block. A share
+job is `(pre-pow hash, time, target)`, the same shape as a block job, so a
+kHeavyHash device could mine it from a job server that holds the block;
+no such job server exists yet.
 
 ## Open
 

@@ -1,9 +1,14 @@
 # ObenBlock genesis and launch
 
-Status: implemented (package O6c of docs/DESIGN-obenblock.md). The regtest
-genesis is mined and in use. The mainnet genesis is complete except for its
-launch timestamp, the BIP 320 version bits and the nonce. By owner decision
-these are mined at launch.
+Status: implemented (package O6c of docs/DESIGN-obenblock.md), on the
+kHeavyHash proof of work ([OBIP-14](obip/obip-0014.md)). The regtest
+genesis is mined and in use. The mainnet genesis is a launch placeholder:
+it is complete except for its launch timestamp, its nonce and the block id
+that follows from them. By owner decision these are set at launch.
+
+ObenBlock relaunches with a new genesis. The SHA-256d genesis mined on
+2026-10-19 (`000000002f515b31…`) belongs to the abandoned SHA-256d chain
+and is not a block of this one.
 
 ## What the genesis is
 
@@ -16,27 +21,40 @@ pin both.
 | --- | --- | --- |
 | chain id | `0x4F420001` | `0x4F420002` |
 | header bits | `0x1d00ffff` (pow limit, difficulty 1) | `0x207fffff` (pow limit) |
-| ASERT anchor | genesis height and time, launch bits `0x19009d69` (1 EH/s) | genesis height and time, `0x207fffff` |
-| timestamp | 1792398411 | 1,792,281,600 (2026-10-18 00:00 UTC) |
+| ASERT anchor | genesis height and time, launch bits `0x1b0961eb` (1 TH/s of kHeavyHash) | genesis height and time, `0x207fffff` |
+| timestamp | **set at launch** | 1,792,281,600 (2026-10-18 00:00 UTC) |
 | version | `0x20000000` | `0x20000000` |
-| nonce | 2042483606 | 0 |
-| block id (display order) | `000000002f515b31fd21a057705d081567616836b529439184ce2196d756dda0` | `6918ae0c…0117163d` |
+| nonce | **set at launch** | 1 |
+| block id (display order) | **set at launch** | `eb3ffb60affaa9ca252556907b11f33683f2ce0f30eac8e293c56ccfd563277b` |
 
-The header is the 80-byte SHA-256d header (§4.1). It has no parents, so the
-parent commitment is `SHA-256d("OBB-PARENTS-v1" ‖ 00000000)`. The Merkle
+The header is the 88-byte kHeavyHash header (§4.1). It has no parents, so
+the parent commitment is `SHA-256d("OBB-PARENTS-v1" ‖ 00000000)`. The Merkle
 field is Bitcoin's transaction root, as in every ObenBlock header
 (docs/CONSENSUS.md, "Header Merkle root and body commitment (ObenBlock)"):
 with one transaction, `txid(coinbase)`.
 
+The block id is `SHA-256d(header)`. It is not the proof-of-work hash, so it
+has no leading zeros (the regtest id above starts with `eb`). The proof is
+`kHeavyHash(pre_pow_hash, time, nonce)`, read as a little-endian 256-bit
+integer, at most the target of the header bits.
+
 The coinbase `script_sig` starts with the 80-byte commitment of height 0
 (`GNB-CB01`), like every later coinbase; its last 32 bytes are the body
 commitment over the empty witness list, the empty shielded section and the
-empty PoWit section (PoWit and liveness apply from height 0). The genesis text follows it. The
+empty PoWit section (PoWit and liveness apply from height 0). The genesis text follows it:
+
+```text
+ObenBlock <network> genesis: kHeavyHash proof of work, PoWit finality, every rule from height 0, 12.5M OBB cap. Carryover Bloch G3 terminal snapshot sha3 3d67246e94881a17d302b464f79fee55886d8068794e76fed43081117fbe308d 3810744000 BLCH -> 1000000 OBB, the key hashes of GnB's genesis. Team 1250000 + founder 1250000 OBB locked, 1y cliff + 36 monthly, keys sha3 e24828c3cc6d56fe635581b8214af8733f4b060784d13bd92f2d558940d90d20.
+```
+
+(`<network>` is `mainnet` or `regtest`.) The
 text commits to the SHA3-256 of the Bloch Genesis-3 snapshot, to the
 conversion, and to the SHA3-256 of the vesting keys. The coinbase has one
 output of 0 to an all-zero script.
 
-The genesis ledger is GnB's (§3):
+The genesis ledger is GnB's (§3). The supply policy did not change with
+the proof of work (cap 12,500,000 OBB: 9.0M mining, 1.0M carry-over, 1.25M
+team, 1.25M founder):
 
 - the same snapshot (`genesis/bloch-g3-carryover.tsv.gz`);
 - the same fixed conversion to 1,000,000 OBB;
@@ -57,7 +75,7 @@ A process running ObenBlock reaches none of GnB's legacy regimes:
 - **PoWit.** It applies from height 0, and `--powit-height` is refused. The
   genesis is checkpoint slot 0, justified and final. The witness set is
   empty for the first two epochs.
-- **Proof of work.** SHA-256d is bound to the chain id
+- **Proof of work.** kHeavyHash is bound to the chain id
   (`core::set_node_chain_id`). A process that only selected the chain (a
   wallet or the CLI) uses it as well.
 - **Witness commitment.** Every block commits its witnesses from height 1,
@@ -72,19 +90,19 @@ A process running ObenBlock reaches none of GnB's legacy regimes:
 Until the launch constants are pasted, a node refuses to start ObenBlock
 mainnet and prints the command below.
 
-1. Fix the launch time `T` in Unix seconds. It must fit in a `u32` and
-   should be the real launch moment. It is also the ASERT anchor time: the
-   schedule height at time `t` is `(t - T) / 30`.
+1. Fix the launch time `T` in Unix seconds. It should be the real launch
+   moment. It is also the ASERT anchor time: the schedule height at time
+   `t` is `(t - T) / 30`.
 2. On a multi-core machine, run:
 
    ```text
    cargo run --release -p gnb --bin gnb-mine-genesis -- --chain obenblock --timestamp T
    ```
 
-   The search needs about 2^32 SHA-256d. The rehearsal took 10 s on 32 threads
-   of the build host. When a version's 2^32 nonces are exhausted, the search
-   rolls the BIP 320 version bits and keeps `T` as given. It prints
-   `OBB_MAINNET_GENESIS_TIMESTAMP`, `_VERSION`, `_NONCE` and `_HASH`.
+   The search needs about 2^32 kHeavyHash evaluations (the genesis bits
+   are the pow limit), roughly an hour on 8 CPU cores. It covers the
+   64-bit nonce; the version (`0x20000000`) and `T` stay as given. It
+   prints `OBB_MAINNET_GENESIS_TIMESTAMP`, `_VERSION`, `_NONCE` and `_HASH`.
 3. Replace the LAUNCH PLACEHOLDER block in
    `crates/gnb-crypto/src/core/genesis.rs` with the printed constants.
 4. In `reference/obb_genesis.py`, add the same `timestamp`, `version` and
@@ -111,14 +129,15 @@ mainnet and prints the command below.
    The binary is still named `gnb` until the rebrand. The first node
    verifies the genesis proof and its pinned id before it writes anything.
 
-### Example run
+### Rehearsal
 
-The vectors include this run as `mainnet.rehearsal`, with
-`T = 1,792,281,600`. It is not the mainnet genesis.
-
-- nonce: 1,492,736,395;
-- version: `0x20000000`;
-- id: `00000000721a9cb402747bea3f34d0ecc7095952173a5606cd50711230c74d6d`.
+The vectors carry no rehearsal run at present: a search of about 2^32
+kHeavyHash is out of reach of the pure-Python reference, so
+`MAINNET_REHEARSAL` in `reference/obb_genesis.py` is `None` until the
+numbers of a `gnb-mine-genesis --chain obenblock --timestamp 1792281600` run
+are pasted in. (The SHA-256d rehearsal of the first chain, id
+`00000000721a9cb4…`, no longer applies.) Until launch the vectors hold the
+mainnet template and `"launched": false`.
 
 ## Regtest
 
@@ -129,5 +148,5 @@ gnb --chain obenblock --regtest --carryover-snapshot bloch-g3-carryover.tsv
 The regtest genesis was mined with
 `gnb-mine-genesis --chain obenblock --regtest`. The test
 `node/tests/obb_regtest_genesis.rs` boots a fresh data directory through
-`genesis_init`, mines blocks on it with SHA-256d through the real template
+`genesis_init`, mines blocks on it with kHeavyHash through the real template
 and acceptance code, and restarts the node.

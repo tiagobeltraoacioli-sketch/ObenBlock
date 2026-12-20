@@ -1,52 +1,60 @@
-//! Witness shares on SHA-256d (ObenBlock, docs/DESIGN-obenblock.md §6.1).
+//! Witness shares on kHeavyHash (ObenBlock, docs/DESIGN-obenblock.md §6.1).
 //!
-//! The share proof is an 80-byte header in Bitcoin's layout, so an unmodified
-//! SHA-256d ASIC mines it. The custody sampling moves from every nonce to
-//! every *job*: a job fixes eight pseudo-random 64-byte chunks of the attested
-//! block's transaction stream (`super::tx_stream`), and the header commits to
-//! them. Within a job an ASIC rolls the 32-bit nonce and the BIP 320 version
-//! bits (2^48 attempts); every further job needs eight fresh chunks, so the
-//! job server must hold the block.
+//! The share proof is kHeavyHash over the same three values a block proof
+//! uses (a 32-byte pre-pow hash, a time and a 64-bit nonce), so a device
+//! that mines blocks mines shares. The custody sampling is per *job*: a job
+//! fixes eight pseudo-random 64-byte chunks of the attested block's
+//! transaction stream (`super::tx_stream`), and the pre-pow hash commits to
+//! them. Within a job a miner has 2^48 nonces ([`SHARE_NONCE_MAX`]); every
+//! further job needs eight fresh chunks, so the job server must hold the
+//! block.
 //!
 //! ```text
 //! idx_k          = u64le(SHA-256d("OBB-WSHARE-v1/idx" ‖ attested ‖ SHA-256d(payout)
 //!                                 ‖ u64le(job_nonce) ‖ u8(k))[0..8]) mod n_chunks
 //! job_commitment = SHA-256d("OBB-WSHARE-v1/job" ‖ attested ‖ witness ‖ SHA-256d(payout)
 //!                           ‖ u64le(job_nonce) ‖ chunk[idx_0] ‖ … ‖ chunk[idx_7])
-//! share_header   = u32le(version) ‖ attested ‖ job_commitment ‖ u32le(time)
-//!                  ‖ u32le(bits) ‖ u32le(nonce)                                    80 bytes
-//! valid         <=> le256(SHA-256d(share_header)) <= target(bits) × SHARE_TARGET_FACTOR
-//! work           = floor(2^256 / (share_target + 1))                (Bitcoin's work)
+//! share_pre_pow  = SHA-256d("OBB-WSHARE-v1/pre" ‖ u32le(version) ‖ attested
+//!                           ‖ job_commitment ‖ u32le(bits))
+//! valid         <=> le256(kHeavyHash(share_pre_pow, time, nonce)) <= target(bits) × SHARE_TARGET_FACTOR
+//! work           = floor(2^256 / (share_target + 1))
 //! ```
 //!
 //! `job_nonce` is the share's `nonce` field; `version`, `time` and the header
-//! nonce are [`Sha256dShareFields`]. The executable reference is
-//! `reference/obb_shares.py`; `reference/obb_shares_vectors.json` pins it and
-//! `crates/gnb-crypto/tests/obb_share_vectors.rs` checks this module and the
-//! dispatch in `core` against it.
+//! nonce are [`KHeavyShareFields`]. The pre-pow tag differs from a block's
+//! (`OBB-PREPOW-v1`), so a share proof is never a block proof. The executable
+//! reference is `reference/obb_shares.py`; `reference/obb_shares_vectors.json`
+//! pins it and `crates/gnb-crypto/tests/obb_share_vectors.rs` checks this
+//! module and the dispatch in `core` against it.
 //!
-//! Rules this module adds where the design is silent (conservative):
-//! * the share header's `time` must equal the attested block's timestamp.
-//!   A free `time` would add 2^32 attempts to every job, so one job (one set
-//!   of eight chunks) could feed an ASIC for its whole life and the
-//!   per-job custody of §6.1 would be void;
-//! * the share header's `version` follows BIP 320 against the chain's block
-//!   version (the rolling ASIC firmware performs), as block headers do;
+//! Rules that keep one job at 2^48 attempts (the custody bound of §6.1):
+//! * the share's `time` must equal the attested block's timestamp. A free
+//!   `time` would multiply every job's attempts by the size of its range;
+//! * the share's `version` must equal the chain's block version exactly (no
+//!   free bits: a miner working from a pre-pow hash cannot roll them, and a
+//!   software miner must not get 2^16 extra jobs from one set of chunks);
+//! * the share's nonce is at most 2^48 - 1: a pool gives a Kaspa-protocol
+//!   miner a two-byte zero extranonce and the miner rolls the other six;
 //! * the share id is a tagged SHA-256d over every field
 //!   (`"OBB-WSHARE-v1/id"`), computable before the proof is checked, as on GnB.
 
 use gnb_smh::difficulty::{bits_to_target, Target};
-use gnb_smh::sha256d::{self as pow, PowHeader, POW_HEADER_LEN};
+use gnb_smh::kheavyhash;
+use gnb_smh::obb_pow as pow;
 
-use super::{chunk, n_chunks, share_target, tx_stream, Sha256dShareFields, ShareError, WitnessShare,
+use super::{chunk, n_chunks, share_target, tx_stream, KHeavyShareFields, ShareError, WitnessShare,
             MAX_PAYOUT_SCRIPT, SAMPLE_CHUNKS};
-use crate::core::pow_scheme::Sha256dParams;
+use crate::core::pow_scheme::KHeavyParams;
 use crate::core::Block;
 
 /// Tag of the per-job chunk selection.
 pub const DS_IDX: &[u8] = b"OBB-WSHARE-v1/idx";
 /// Tag of the job commitment.
 pub const DS_JOB: &[u8] = b"OBB-WSHARE-v1/job";
+/// Tag of the share pre-pow hash.
+pub const DS_PRE: &[u8] = b"OBB-WSHARE-v1/pre";
+/// Largest share nonce: 48 bits per job.
+pub const SHARE_NONCE_MAX: u64 = (1 << 48) - 1;
 /// Tag of the share id.
 pub const DS_ID: &[u8] = b"OBB-WSHARE-v1/id";
 
@@ -90,19 +98,24 @@ pub fn job_commitment(attested: &[u8; 32], witness: &[u8; 20], payout: &[u8], jo
     pow::sha256d(&b)
 }
 
-/// The 80-byte share header: Bitcoin's layout with the attested block id in
-/// place of `hashPrevBlock` and the job commitment in place of the Merkle root.
-pub fn share_header(version: u32, attested: &[u8; 32], job_commitment: &[u8; 32], time: u32, bits: u32, nonce: u32)
-    -> [u8; POW_HEADER_LEN]
-{
-    PowHeader { version, parents_commitment: *attested, merkle_root: *job_commitment, time, bits, nonce }.to_bytes()
+/// The share's pre-pow hash: `SHA-256d("OBB-WSHARE-v1/pre" ‖ u32le(version)
+/// ‖ attested ‖ job_commitment ‖ u32le(bits))`. With the share's time and
+/// nonce it is the whole kHeavyHash input.
+pub fn share_pre_pow(version: u32, attested: &[u8; 32], job_commitment: &[u8; 32], bits: u32) -> [u8; 32] {
+    let mut b = Vec::with_capacity(DS_PRE.len() + 4 + 32 + 32 + 4);
+    b.extend_from_slice(DS_PRE);
+    b.extend_from_slice(&version.to_le_bytes());
+    b.extend_from_slice(attested);
+    b.extend_from_slice(job_commitment);
+    b.extend_from_slice(&bits.to_le_bytes());
+    pow::sha256d(&b)
 }
 
-/// Unique id of a SHA-256d share: `SHA-256d("OBB-WSHARE-v1/id" ‖ attested ‖
+/// Unique id of an ObenBlock share: `SHA-256d("OBB-WSHARE-v1/id" ‖ attested ‖
 /// witness ‖ SHA-256d(payout) ‖ u32le(bits) ‖ u64le(job_nonce) ‖ u32le(version)
-/// ‖ u32le(time) ‖ u32le(nonce))`.
-pub fn share_id(share: &WitnessShare, f: &Sha256dShareFields) -> [u8; 32] {
-    let mut b = Vec::with_capacity(DS_ID.len() + 32 + 20 + 32 + 4 + 8 + 12);
+/// ‖ u32le(time) ‖ u64le(nonce))`.
+pub fn share_id(share: &WitnessShare, f: &KHeavyShareFields) -> [u8; 32] {
+    let mut b = Vec::with_capacity(DS_ID.len() + 32 + 20 + 32 + 4 + 8 + 16);
     b.extend_from_slice(DS_ID);
     b.extend_from_slice(&share.attested);
     b.extend_from_slice(&share.witness);
@@ -125,24 +138,27 @@ pub struct AttestedParts<'a> {
     pub stream: &'a [u8],
 }
 
-/// Verify a SHA-256d share against the parts of the block it attests, cheap
-/// checks first (one SHA-256d of the job and one of the header at the end).
-/// Returns the share's work: Bitcoin's work of the share target.
-pub fn verify_share_parts(share: &WitnessShare, attested: &AttestedParts<'_>, params: &Sha256dParams)
+/// Verify a share against the parts of the block it attests, cheap checks
+/// first (the job commitment and one kHeavyHash at the end). Returns the
+/// share's work: `floor(2^256 / (share_target + 1))`.
+pub fn verify_share_parts(share: &WitnessShare, attested: &AttestedParts<'_>, params: &KHeavyParams)
     -> Result<u128, ShareError>
 {
     if share.payout.len() > MAX_PAYOUT_SCRIPT {
         return Err(ShareError::PayoutTooLong);
     }
-    let f = share.sha256d.ok_or(ShareError::WrongScheme)?;
+    let f = share.kheavy.ok_or(ShareError::WrongScheme)?;
     if share.attested != attested.id {
         return Err(ShareError::WrongAttestedBlock);
     }
     if share.bits != attested.bits {
         return Err(ShareError::WrongBits);
     }
-    if !pow::version_ok(f.version, params.block_version) {
+    if f.version != params.block_version {
         return Err(ShareError::Version);
+    }
+    if f.nonce > SHARE_NONCE_MAX {
+        return Err(ShareError::NonceRange);
     }
     if u64::from(f.time) != attested.timestamp {
         return Err(ShareError::WrongTime);
@@ -153,24 +169,25 @@ pub fn verify_share_parts(share: &WitnessShare, attested: &AttestedParts<'_>, pa
     }
     let target = share_target(&block_target);
     let job = job_commitment(&share.attested, &share.witness, &share.payout, share.nonce, attested.stream);
-    let id = pow::sha256d(&share_header(f.version, &share.attested, &job, f.time, share.bits, f.nonce));
-    if !pow::meets_target(&id, &target) {
-        return Err(ShareError::InsufficientWork);
+    let pre = share_pre_pow(f.version, &share.attested, &job, share.bits);
+    match kheavyhash::kheavyhash(&pre, u64::from(f.time), f.nonce) {
+        Some(h) if pow::meets_target(&h, &target) => {}
+        _ => return Err(ShareError::InsufficientWork),
     }
     Ok(pow::work(&target))
 }
 
-/// Verify a SHA-256d share against the block it attests (its SHA-256d id,
-/// whatever the process scheme). Returns the share's work.
-pub fn verify_share(share: &WitnessShare, attested: &Block, params: &Sha256dParams) -> Result<u128, ShareError> {
+/// Verify an ObenBlock share against the block it attests (its ObenBlock
+/// id, whatever the process scheme). Returns the share's work.
+pub fn verify_share(share: &WitnessShare, attested: &Block, params: &KHeavyParams) -> Result<u128, ShareError> {
     // Cheap refusals before the block's stream is assembled.
     if share.payout.len() > MAX_PAYOUT_SCRIPT {
         return Err(ShareError::PayoutTooLong);
     }
-    if share.sha256d.is_none() {
+    if share.kheavy.is_none() {
         return Err(ShareError::WrongScheme);
     }
-    let id = attested.header.sha256d_block_id();
+    let id = attested.header.obb_block_id();
     if share.attested != id {
         return Err(ShareError::WrongAttestedBlock);
     }
@@ -179,8 +196,8 @@ pub fn verify_share(share: &WitnessShare, attested: &Block, params: &Sha256dPara
                                                stream: &stream }, params)
 }
 
-/// One mining job: everything an ASIC needs (the header template) and what
-/// the job server keeps to turn a found nonce into a share.
+/// One mining job: what a miner needs (the pre-pow hash, the time and the
+/// target) and what the job server keeps to turn a found nonce into a share.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShareJob {
     pub attested: [u8; 32],
@@ -188,7 +205,7 @@ pub struct ShareJob {
     pub payout: Vec<u8>,
     pub job_nonce: u64,
     pub job_commitment: [u8; 32],
-    /// The chain's block version (BIP 320 bits roll on top of it).
+    /// The chain's block version (a share carries exactly it).
     pub version: u32,
     /// The attested block's timestamp (fixed for the job).
     pub time: u32,
@@ -200,7 +217,7 @@ pub struct ShareJob {
 impl ShareJob {
     /// A job for a share attesting `attested` (`None` if its timestamp does
     /// not fit u32, so no share for it can be valid).
-    pub fn new(attested: &Block, witness: [u8; 20], payout: &[u8], job_nonce: u64, params: &Sha256dParams)
+    pub fn new(attested: &Block, witness: [u8; 20], payout: &[u8], job_nonce: u64, params: &KHeavyParams)
         -> Option<ShareJob>
     {
         Self::from_stream(attested, &tx_stream(attested), witness, payout, job_nonce, params)
@@ -209,10 +226,10 @@ impl ShareJob {
     /// [`Self::new`] with the attested block's stream precomputed (one per
     /// attested block, reused across jobs).
     pub fn from_stream(attested: &Block, stream: &[u8], witness: [u8; 20], payout: &[u8], job_nonce: u64,
-                       params: &Sha256dParams) -> Option<ShareJob>
+                       params: &KHeavyParams) -> Option<ShareJob>
     {
         let time = u32::try_from(attested.header.timestamp).ok()?;
-        let id = attested.header.sha256d_block_id();
+        let id = attested.header.obb_block_id();
         let bits = attested.header.bits;
         Some(ShareJob {
             attested: id,
@@ -227,41 +244,42 @@ impl ShareJob {
         })
     }
 
-    /// The 80-byte header for one attempt (`version` with BIP 320 bits rolled).
-    pub fn header(&self, version: u32, nonce: u32) -> [u8; POW_HEADER_LEN] {
-        share_header(version, &self.attested, &self.job_commitment, self.time, self.bits, nonce)
+    /// The pre-pow hash a miner works on (with [`Self::time`] and a nonce).
+    pub fn pre_pow_hash(&self) -> [u8; 32] {
+        share_pre_pow(self.version, &self.attested, &self.job_commitment, self.bits)
     }
 
-    /// Whether one attempt meets the share target.
-    pub fn meets(&self, version: u32, nonce: u32) -> bool {
-        pow::meets_target(&pow::sha256d(&self.header(version, nonce)), &self.target)
+    /// Whether one nonce meets the share target.
+    pub fn meets(&self, nonce: u64) -> bool {
+        nonce <= SHARE_NONCE_MAX
+            && kheavyhash::kheavyhash(&self.pre_pow_hash(), u64::from(self.time), nonce)
+                .is_some_and(|h| pow::meets_target(&h, &self.target))
     }
 
-    /// The share an attempt that [`Self::meets`] the target makes.
-    pub fn share(&self, version: u32, nonce: u32) -> WitnessShare {
+    /// The share a nonce that [`Self::meets`] the target makes.
+    pub fn share(&self, nonce: u64) -> WitnessShare {
         WitnessShare {
             attested: self.attested,
             witness: self.witness,
             payout: self.payout.clone(),
             bits: self.bits,
             nonce: self.job_nonce,
-            sha256d: Some(Sha256dShareFields { version, time: self.time, nonce }),
+            kheavy: Some(KHeavyShareFields { version: self.version, time: self.time, nonce }),
         }
     }
 
-    /// CPU search over header nonces `start ..= start + attempts - 1`
-    /// (wrapping in u32) at the job's base version; `stop` is polled every
-    /// 2^16 attempts. For regtest and tests: mainnet shares need an ASIC.
-    pub fn mine_cpu(&self, start: u32, attempts: u64, stop: &std::sync::atomic::AtomicBool) -> Option<WitnessShare> {
-        let mut hdr = self.header(self.version, start);
-        for i in 0..attempts.min(1 << 32) {
-            if i & 0xFFFF == 0 && stop.load(std::sync::atomic::Ordering::Relaxed) {
+    /// CPU search over nonces `start ..= start + attempts - 1`, stopping at
+    /// [`SHARE_NONCE_MAX`]; `stop` is polled every 2^12 attempts. For regtest
+    /// and tests: mainnet shares need mining hardware.
+    pub fn mine_cpu(&self, start: u64, attempts: u64, stop: &std::sync::atomic::AtomicBool) -> Option<WitnessShare> {
+        let state = kheavyhash::State::new(&self.pre_pow_hash(), u64::from(self.time))?;
+        for i in 0..attempts {
+            if i & 0xFFF == 0 && stop.load(std::sync::atomic::Ordering::Relaxed) {
                 return None;
             }
-            let nonce = start.wrapping_add(i as u32);
-            hdr[76..80].copy_from_slice(&nonce.to_le_bytes());
-            if pow::meets_target(&pow::sha256d(&hdr), &self.target) {
-                return Some(self.share(self.version, nonce));
+            let nonce = start.checked_add(i).filter(|n| *n <= SHARE_NONCE_MAX)?;
+            if pow::meets_target(&state.pow_hash(nonce), &self.target) {
+                return Some(self.share(nonce));
             }
         }
         None
@@ -278,8 +296,8 @@ mod tests {
     /// Block target 2^248: a share (target 2^252) succeeds once in 16 hashes.
     const EASY_BITS: u32 = 0x2001_0000;
 
-    fn params() -> Sha256dParams {
-        Sha256dParams::obenblock_regtest(1_800_000_000)
+    fn params() -> KHeavyParams {
+        KHeavyParams::obenblock_regtest(1_800_000_000)
     }
 
     fn block(payload: &[u8], bits: u32) -> Block {
@@ -303,26 +321,26 @@ mod tests {
     }
 
     #[test]
-    fn mined_share_verifies_with_bitcoin_work() {
+    fn mined_share_verifies_with_its_work() {
         let b = block(&[1u8; 300], EASY_BITS);
         let s = mine(&b, b"payout-a", 7);
         let w = verify_share(&s, &b, &params()).unwrap();
         assert_eq!(w, pow::work(&share_target(&bits_to_target(EASY_BITS))));
         assert_eq!(w, 15, "floor(2^256 / (2^252 + 1))");
         assert_eq!(s.nonce, 7, "the share's nonce field is the job nonce");
-        // The wire round trip carries the header fields under SHA-256d only.
+        // The wire round trip carries the header fields on ObenBlock only.
         let wire = s.to_wire_bytes();
         let back = WitnessShare::read_wire_in(&mut std::io::Cursor::new(&wire[..]), true).unwrap();
         assert_eq!(back, s);
         let mut gnb = std::io::Cursor::new(&wire[..]);
-        assert_eq!(WitnessShare::read_wire_in(&mut gnb, false).unwrap().sha256d, None);
-        assert_eq!(gnb.position() as usize, wire.len() - 12, "GnB's decoder leaves the 12 header bytes");
+        assert_eq!(WitnessShare::read_wire_in(&mut gnb, false).unwrap().kheavy, None);
+        assert_eq!(gnb.position() as usize, wire.len() - 16, "GnB's decoder leaves the 16 header bytes");
     }
 
     #[test]
     fn the_job_binds_the_data_the_witness_and_the_payout() {
         let b = block(&[1u8; 300], EASY_BITS);
-        let id = b.header.sha256d_block_id();
+        let id = b.header.obb_block_id();
         let st = tx_stream(&b);
         let other = tx_stream(&block(&[2u8; 300], EASY_BITS));
         let j = job_commitment(&id, &[9; 20], b"p", 1, &st);
@@ -355,10 +373,10 @@ mod tests {
         let b = block(&[1u8; 300], EASY_BITS);
         let p = params();
         let s = mine(&b, b"payout-a", 7);
-        let f = s.sha256d.unwrap();
-        let with = |g: Sha256dShareFields| WitnessShare { sha256d: Some(g), ..s.clone() };
+        let f = s.kheavy.unwrap();
+        let with = |g: KHeavyShareFields| WitnessShare { kheavy: Some(g), ..s.clone() };
 
-        assert_eq!(verify_share(&WitnessShare { sha256d: None, ..s.clone() }, &b, &p), Err(ShareError::WrongScheme));
+        assert_eq!(verify_share(&WitnessShare { kheavy: None, ..s.clone() }, &b, &p), Err(ShareError::WrongScheme));
         assert_eq!(verify_share(&WitnessShare { payout: vec![0; MAX_PAYOUT_SCRIPT + 1], ..s.clone() }, &b, &p),
                    Err(ShareError::PayoutTooLong));
         let mut moved = b.clone();
@@ -366,14 +384,24 @@ mod tests {
         assert_eq!(verify_share(&s, &moved, &p), Err(ShareError::WrongAttestedBlock));
         assert_eq!(verify_share(&WitnessShare { bits: OBB_POW_LIMIT_BITS, ..s.clone() }, &b, &p),
                    Err(ShareError::WrongBits));
-        assert_eq!(verify_share(&with(Sha256dShareFields { version: f.version | 0x1000, ..f }), &b, &p),
+        assert_eq!(verify_share(&with(KHeavyShareFields { version: f.version | 0x1000, ..f }), &b, &p),
                    Err(ShareError::Version));
-        assert_eq!(verify_share(&with(Sha256dShareFields { time: f.time + 1, ..f }), &b, &p),
+        assert_eq!(verify_share(&with(KHeavyShareFields { time: f.time + 1, ..f }), &b, &p),
                    Err(ShareError::WrongTime));
-        // BIP 320 rolling is allowed: a rolled version is judged on its work.
-        let rolled = (0u32..).map(|v| with(Sha256dShareFields { version: f.version | (v << 13), ..f }))
-            .skip(1).find(|t| verify_share(t, &b, &p).is_ok());
-        assert!(rolled.is_some());
+        // No free version bits in a share: a job is 2^48 attempts.
+        assert_eq!(verify_share(&with(KHeavyShareFields { version: f.version | 0x2000, ..f }), &b, &p),
+                   Err(ShareError::Version));
+        // The nonce is 48 bits: one above is refused whatever its hash.
+        assert_eq!(verify_share(&with(KHeavyShareFields { nonce: SHARE_NONCE_MAX + 1, ..f }), &b, &p),
+                   Err(ShareError::NonceRange));
+        assert_ne!(verify_share(&with(KHeavyShareFields { nonce: SHARE_NONCE_MAX, ..f }), &b, &p),
+                   Err(ShareError::NonceRange));
+        let job = ShareJob::new(&b, [9; 20], b"payout-a", 7, &p).unwrap();
+        assert!(job.meets(f.nonce) && !job.meets(SHARE_NONCE_MAX + 1));
+        assert!(job.mine_cpu(SHARE_NONCE_MAX + 1, 1 << 16, &AtomicBool::new(false)).is_none());
+        // A share proof is not a block proof: the pre-pow tags differ.
+        assert_ne!(job.pre_pow_hash(),
+                   gnb_smh::obb_pow::pre_pow_hash(job.version, &job.attested, &job.job_commitment, job.bits));
         // A u64 timestamp that does not fit u32 has no job.
         let mut late = b.clone();
         late.header.timestamp = u64::from(u32::MAX) + 1;
@@ -384,7 +412,7 @@ mod tests {
     fn ids_cover_every_field() {
         let b = block(&[1u8; 64], EASY_BITS);
         let s = mine(&b, b"payout-a", 7);
-        let f = s.sha256d.unwrap();
+        let f = s.kheavy.unwrap();
         let id = super::super::share_id(&s);
         assert_eq!(id, share_id(&s, &f));
         let variants = [
@@ -393,17 +421,17 @@ mod tests {
             WitnessShare { payout: b"x".to_vec(), ..s.clone() },
             WitnessShare { bits: 1, ..s.clone() },
             WitnessShare { nonce: 8, ..s.clone() },
-            WitnessShare { sha256d: Some(Sha256dShareFields { version: f.version ^ 0x2000, ..f }), ..s.clone() },
-            WitnessShare { sha256d: Some(Sha256dShareFields { time: f.time ^ 1, ..f }), ..s.clone() },
-            WitnessShare { sha256d: Some(Sha256dShareFields { nonce: f.nonce ^ 1, ..f }), ..s.clone() },
-            WitnessShare { sha256d: None, ..s.clone() },
+            WitnessShare { kheavy: Some(KHeavyShareFields { version: f.version ^ 0x2000, ..f }), ..s.clone() },
+            WitnessShare { kheavy: Some(KHeavyShareFields { time: f.time ^ 1, ..f }), ..s.clone() },
+            WitnessShare { kheavy: Some(KHeavyShareFields { nonce: f.nonce ^ 1, ..f }), ..s.clone() },
+            WitnessShare { kheavy: None, ..s.clone() },
         ];
         let ids: std::collections::HashSet<_> = variants.iter().map(super::super::share_id).chain([id]).collect();
         assert_eq!(ids.len(), variants.len() + 1);
     }
 
     #[test]
-    fn gnb_path_refuses_a_sha256d_share() {
+    fn gnb_path_refuses_an_obenblock_share() {
         // The lib test process never sets the scheme: verify_share is GnB's.
         let b = block(&[1u8; 64], EASY_BITS);
         let s = mine(&b, b"payout-a", 7);

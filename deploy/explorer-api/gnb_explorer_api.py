@@ -23,11 +23,13 @@ ObenBlock (OBB_CHAIN=obenblock, the default; docs/DESIGN-obenblock.md):
     (bloch1q/bloch1t) forms of the same script; any legacy gnb1… string
     left in an answer is shown as its obb1… form (a policy address gets the
     checksum over the obb1m/obb1n prefix);
-  * proof of work is SHA-256d over the 80-byte header: answers that carry
-    compact `bits` get `difficulty` on Bitcoin's scale (difficulty 1 = bits
-    0x1d00ffff, the ObenBlock pow limit), `pow: "sha256d"`, and block answers
-    get `pow_hash`, the block id in the byte order Bitcoin tools display
-    (reversed; the explorer keeps `hash` for lookups);
+  * proof of work is kHeavyHash (Kaspa's function) over the 88-byte
+    header's pre-pow hash, time and nonce: answers that carry compact `bits`
+    get `difficulty` relative to the pow limit (difficulty 1 = bits
+    0x1d00ffff, about 2^32 hashes per block), `pow: "kheavyhash"`, and block
+    answers get `id_display`, the block id (SHA-256d of the header) in
+    reversed byte order (the explorer keeps `hash` for lookups). The block id
+    is not the proof-of-work hash, and this API does not compute that hash;
   * PoWit finality: block, chain, transaction and address-history answers
     get `finality` ("finalized" at or below the finalized checkpoint the
     node's getpowitinfo reports, else "pending"; "off-chain" for a block
@@ -305,8 +307,8 @@ def cached(key, ttl, fn):
 GNB_KEY = re.compile(r"^gnb1([qt])([0-9a-f]{48})$")
 GNB_POLICY = re.compile(r"^gnb1([mn])([0-9a-f]{64})([0-9a-f]{8})$")
 BITS = re.compile(r"^(?:0x)?[0-9a-f]{8}$")
-# Bitcoin's difficulty 1: the target of compact bits 0x1d00ffff, which is
-# ObenBlock's pow limit (docs/DESIGN-obenblock.md §4.2).
+# Difficulty 1: the target of compact bits 0x1d00ffff, ObenBlock's pow limit
+# (docs/DESIGN-obenblock.md §4.2).
 DIFF1_TARGET = 0xFFFF << 208
 
 
@@ -359,16 +361,17 @@ def bits_target(bits):
     return mantissa >> (8 * (3 - exponent)) if exponent <= 3 else mantissa << (8 * (exponent - 3))
 
 
-def sha256d_difficulty(bits):
-    """Difficulty on Bitcoin's scale: DIFF1_TARGET / target (None if invalid)."""
+def pow_difficulty(bits):
+    """Difficulty relative to the pow limit: DIFF1_TARGET / target (None if invalid)."""
     target = bits_target(bits)
     if not target:
         return None
     return DIFF1_TARGET / target
 
 
-def pow_hash(block_hash):
-    """The block id in the byte order Bitcoin tools display (reversed)."""
+def id_display(block_hash):
+    """The block id in reversed byte order (as hex ids are displayed). It is
+    SHA-256d of the header, not the kHeavyHash proof-of-work hash."""
     if isinstance(block_hash, str) and HEX64.match(block_hash):
         return bytes.fromhex(block_hash)[::-1].hex()
     return None
@@ -438,14 +441,14 @@ def merged_finality(colour, height, merged_by, finalized):
 
 
 def _block_fields(block, finalized):
-    """SHA-256d and finality fields of one block object (in place)."""
+    """Proof-of-work fields of one block object (in place)."""
     if not isinstance(block, dict):
         return
     if "bits" in block:
-        block["difficulty"] = sha256d_difficulty(block.get("bits"))
-    if "hash" in block and pow_hash(block.get("hash")):
-        block["pow"] = "sha256d"
-        block["pow_hash"] = pow_hash(block["hash"])
+        block["difficulty"] = pow_difficulty(block.get("bits"))
+    if "hash" in block and id_display(block.get("hash")):
+        block["pow"] = "kheavyhash"
+        block["id_display"] = id_display(block["hash"])
 
 
 CHAIN_IDS = {"0x4f420001": ("obenblock", "mainnet"), "0x4f420002": ("obenblock", "regtest"),
@@ -469,11 +472,11 @@ def present(name, params, doc):
         if known:
             res["chain"], res["network"] = known
     elif name == "getpowitinfo" and isinstance(res, dict):
-        res["pow"] = "sha256d"
+        res["pow"] = "kheavyhash"
     elif name in ("getblockdag", "getblock") and isinstance(res, dict):
         # getblock's "pow" named the GnB-SMH generation of the height.
         _block_fields(res, finalized)
-        res["pow"] = "sha256d"
+        res["pow"] = "kheavyhash"
         if name == "getblockdag":
             res["finality"] = merged_finality(res.get("colour"), res.get("height"), res.get("merged_by"), finalized)
         res["finalized_height"] = finalized
@@ -509,11 +512,11 @@ def present(name, params, doc):
         res["finalized_height"] = finalized
         res["finalized_hash"] = fin_hash
         res["justified_height"] = justified
-        res["pow"] = "sha256d"
+        res["pow"] = "kheavyhash"
     elif name == "getdifficultyhistory" and isinstance(res, dict) and isinstance(res.get("points"), list):
         for p in res["points"]:
             if isinstance(p, dict):
-                p["difficulty"] = sha256d_difficulty(p.get("bits", p.get("bits_hex")))
+                p["difficulty"] = pow_difficulty(p.get("bits", p.get("bits_hex")))
     return {"result": res}
 
 

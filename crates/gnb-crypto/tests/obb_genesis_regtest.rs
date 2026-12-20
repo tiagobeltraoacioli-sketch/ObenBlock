@@ -5,7 +5,7 @@
 //! its own test process (one test function).
 
 use gnb_crypto::core::genesis::{self, chain_genesis, OBB_REGTEST_GENESIS_HASH, OBB_REGTEST_GENESIS_TIMESTAMP};
-use gnb_crypto::core::pow_scheme::{self, PowScheme, Sha256dParams, OBB_REGTEST_POW_LIMIT_BITS, SLOW_START_BLOCKS};
+use gnb_crypto::core::pow_scheme::{self, PowScheme, KHeavyParams, OBB_REGTEST_POW_LIMIT_BITS, SLOW_START_BLOCKS};
 use gnb_crypto::core::{self, activation, block_rules, tokenomics, ChainId};
 use gnb_crypto::crypto::SuiteRules;
 
@@ -16,9 +16,9 @@ fn obenblock_regtest_runs_every_rule_from_genesis() {
 
     // SHA-256d is bound to the chain id, anchored at this genesis; nothing
     // can switch the process to another scheme or chain afterwards.
-    let p = Sha256dParams::obenblock_regtest(OBB_REGTEST_GENESIS_TIMESTAMP);
-    assert_eq!(pow_scheme::node_pow_scheme(), PowScheme::Sha256d(p));
-    assert_eq!(pow_scheme::set_node_pow_scheme(PowScheme::GnbSmh), Err(PowScheme::Sha256d(p)));
+    let p = KHeavyParams::obenblock_regtest(OBB_REGTEST_GENESIS_TIMESTAMP);
+    assert_eq!(pow_scheme::node_pow_scheme(), PowScheme::KHeavyHash(p));
+    assert_eq!(pow_scheme::set_node_pow_scheme(PowScheme::GnbSmh), Err(PowScheme::KHeavyHash(p)));
     assert!(core::set_node_chain_id(ChainId::ObenBlockMainnet).is_err());
     assert!(core::set_node_chain_id(ChainId::Testnet).is_err());
     assert_eq!(core::set_node_chain_id(ChainId::ObenBlockRegtest), Ok(()), "idempotent");
@@ -28,7 +28,7 @@ fn obenblock_regtest_runs_every_rule_from_genesis() {
     // commitment.
     let g = core::genesis_block();
     assert_eq!(g.block_hash(), OBB_REGTEST_GENESIS_HASH);
-    assert_eq!(g.block_hash(), g.header.sha256d_block_id());
+    assert_eq!(g.block_hash(), g.header.obb_block_id());
     assert_eq!(g.block_hash(), chain_genesis(ChainId::ObenBlockRegtest).block().block_hash());
     assert!(g.validate_pow());
     assert!(g.validate_merkle(), "the header root is Bitcoin's root the node computes at height 0");
@@ -49,7 +49,7 @@ fn obenblock_regtest_runs_every_rule_from_genesis() {
     assert_eq!(real(OBB_REGTEST_GENESIS_TIMESTAMP + 86_400, 2), OBB_REGTEST_POW_LIMIT_BITS);
     let ahead = real(OBB_REGTEST_GENESIS_TIMESTAMP, 2_000);
     assert!(gnb_smh::difficulty::bits_to_target(ahead) < gnb_smh::difficulty::bits_to_target(OBB_REGTEST_POW_LIMIT_BITS));
-    assert_eq!(core::block_work(OBB_REGTEST_POW_LIMIT_BITS, 1), gnb_smh::sha256d::work_from_bits(OBB_REGTEST_POW_LIMIT_BITS));
+    assert_eq!(core::block_work(OBB_REGTEST_POW_LIMIT_BITS, 1), gnb_smh::obb_pow::work_from_bits(OBB_REGTEST_POW_LIMIT_BITS));
 
     // Both hardening activations and PoWit at height 0; the test override
     // of the PoWit height is ignored on ObenBlock.

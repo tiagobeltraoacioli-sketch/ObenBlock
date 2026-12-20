@@ -17,15 +17,20 @@ checks the Rust code against.
                  attestations, evidence and exits)
     merkle_root = Bitcoin's root of [txid(coinbase)] = txid(coinbase)
                  (obb_merkle.bitcoin_merkle_root, as for every ObenBlock block)
-    header     = pow_header(version, parents_commitment([]), merkle_root, time, bits, nonce)   80 bytes
+    header     = pow_header(version, parents_commitment([]), merkle_root, time, bits, nonce)   88 bytes
     block_id   = SHA-256d(header)
+    proof      = le256(kHeavyHash(pre_pow_hash, time, nonce)) <= target(bits)   (obb_pow.py)
 
-Mainnet's bits are the pow limit 0x1d00ffff and regtest's 0x207fffff; the
-version is 0x20000000 plus any BIP 320 bits the search rolled. The mainnet
-timestamp, version and nonce are fixed at launch (owner decision); until then
-the vectors carry the template (everything but those three) and one
-rehearsal solution at an example timestamp, which proves the launch search
-end to end (`gnb-mine-genesis --chain obenblock --timestamp 1792281600`).
+Mainnet's bits are the pow limit 0x1d00ffff (about 2^32 kHeavyHash
+evaluations) and regtest's 0x207fffff; the version is 0x20000000. The mainnet
+genesis is NOT mined: its timestamp and nonce are fixed at launch (owner
+decision); until then the vectors carry the template (everything but those)
+and "launched": false. A rehearsal solution at an example timestamp (the
+launch search end to end, `gnb-mine-genesis --chain obenblock --timestamp
+1792281600`) needs about 2^32 hashes, which this pure-Python reference
+cannot search: MAINNET_REHEARSAL is None until the launch tool's numbers are
+pasted in, and the vectors have no "rehearsal" object while it is None. This
+file verifies whatever is filled in (it never trusts a constant).
 
 Usage:  python3 obb_genesis.py --check   (CI: regenerate in memory, compare)
         python3 obb_genesis.py --write   (after a deliberate change)
@@ -55,7 +60,7 @@ VESTING_SPEC_SHA3 = "e24828c3cc6d56fe635581b8214af8733f4b060784d13bd92f2d558940d
 
 
 def genesis_text(network: str) -> str:
-    return (f"ObenBlock {network} genesis: SHA-256d proof of work, PoWit finality, every rule from height 0, "
+    return (f"ObenBlock {network} genesis: kHeavyHash proof of work, PoWit finality, every rule from height 0, "
             f"12.5M OBB cap. Carryover Bloch G3 terminal snapshot sha3 {CARRYOVER_SNAPSHOT_SHA3} "
             "3810744000 BLCH -> 1000000 OBB, the key hashes of GnB's genesis. "
             "Team 1250000 + founder 1250000 OBB locked, 1y cliff + 36 monthly, keys sha3 "
@@ -63,15 +68,17 @@ def genesis_text(network: str) -> str:
 
 
 NETWORKS = {
-    # LAUNCHED: the constants gnb-mine-genesis printed at launch.
-    "mainnet": {"bits": o.POW_LIMIT_BITS,
-                "timestamp": 1792398411, "version": 0x20000000, "nonce": 2042483606},
+    # LAUNCH PLACEHOLDER: at launch add "timestamp", "version" and "nonce"
+    # (the constants gnb-mine-genesis printed) and run --write.
+    "mainnet": {"bits": o.POW_LIMIT_BITS},
     "regtest": {"bits": o.REGTEST_POW_LIMIT_BITS,
-                "timestamp": 1_792_281_600, "version": o.BLOCK_VERSION, "nonce": 0},
+                "timestamp": 1_792_281_600, "version": o.BLOCK_VERSION, "nonce": 1},
 }
 # A mainnet solution at an example timestamp (2026-10-18 00:00 UTC), found by
-# the launch tool; NOT the mainnet genesis.
-MAINNET_REHEARSAL = {"timestamp": 1_792_281_600, "version": o.BLOCK_VERSION, "nonce": 3_461_588_150}
+# the launch tool; NOT the mainnet genesis. None until it is searched with
+# kHeavyHash (`gnb-mine-genesis --chain obenblock --timestamp 1792281600`);
+# then {"timestamp": 1_792_281_600, "version": o.BLOCK_VERSION, "nonce": <printed nonce>}.
+MAINNET_REHEARSAL: dict | None = None
 
 EMPTY_SHIELDED_ROOT = hashlib.sha3_256(b"gnb:block:shielded:v1").digest()
 EMPTY_POWIT_ROOT = hashlib.sha3_256(b"GNB-POWIT-v1/body" + b"\x00\x00\x00\x00").digest()
@@ -101,10 +108,13 @@ def header(network: str, version: int, timestamp: int, nonce: int) -> bytes:
 def solution(network: str, version: int, timestamp: int, nonce: int) -> dict:
     h = header(network, version, timestamp, nonce)
     target = d.bits_to_target(NETWORKS[network]["bits"])
-    bid = o.sha256d(h)
-    assert o.version_ok(version) and o.meets_target(bid, target), f"{network}: not a solution"
+    bid = o.header_id(h)
+    pow_hash = o.header_pow_hash(h)
+    assert len(h) == o.POW_HEADER_LEN
+    assert o.version_ok(version) and o.meets_target(pow_hash, target), f"{network}: not a solution"
     return {"timestamp": timestamp, "version": version, "nonce": nonce, "header_hex": h.hex(),
-            "block_id_hex": bid.hex(), "block_id_display_hex": bid[::-1].hex()}
+            "block_id_hex": bid.hex(), "block_id_display_hex": bid[::-1].hex(),
+            "pre_pow_hash_hex": o.header_pre_pow_hash(h).hex(), "pow_hash_hex": pow_hash.hex()}
 
 
 def template(network: str) -> dict:
@@ -129,10 +139,12 @@ def network_vectors(network: str) -> dict:
 
 
 def vectors() -> dict:
+    mainnet = {**network_vectors("mainnet"), "launched": "timestamp" in NETWORKS["mainnet"]}
+    if MAINNET_REHEARSAL is not None:
+        mainnet["rehearsal"] = solution("mainnet", **MAINNET_REHEARSAL)
     return {
         "spec": "docs/DESIGN-obenblock.md §3; reference/obb_genesis.py",
-        "mainnet": {**network_vectors("mainnet"), "launched": "timestamp" in NETWORKS["mainnet"],
-                    "rehearsal": solution("mainnet", **MAINNET_REHEARSAL)},
+        "mainnet": mainnet,
         "regtest": network_vectors("regtest"),
     }
 

@@ -1,8 +1,8 @@
 //! Bloch Genesis-3 carryover: the opening ledger of GnB.
 //!
 //! GnB's genesis state is the Bloch Genesis-3 terminal snapshot (the same file
-//! Bloch Genesis-4 opened with), converted proportionally into 10% of the GNB
-//! hard cap. The snapshot is a TSV, one unspent output per line:
+//! Bloch Genesis-4 opened with), converted proportionally into 8% of the
+//! hard cap (1,000,000 of 12,500,000). The snapshot is a TSV, one unspent output per line:
 //!
 //! ```text
 //! txid_hex \t vout \t value_blch_sat \t script_pubkey_hex(20 bytes)

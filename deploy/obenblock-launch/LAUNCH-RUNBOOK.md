@@ -4,52 +4,57 @@ This runbook launches ObenBlock mainnet on three servers. Every step runs
 from the Mac, through `obb-launch.sh` in this folder. Each step prints what
 it did; the checks to make before you go on are listed after each step.
 
-The code launched is branch `obenblock/mainnet-launch` (PoCI from genesis,
-Bitcoin's header Merkle tree, the node's built-in Stratum V1/V2, the
-SIMD CPU miner, the explorer API and the site). What that means for the
-launch:
+The code launched is branch `obenblock/mainnet-launch` (kHeavyHash proof of
+work, PoCI from genesis, the node's CPU miner, the explorer API and the
+site). What that means for the launch:
 
-- **Stock SHA-256 ASICs work.** The header Merkle root is Bitcoin's
-  transaction tree (the rest of the body is committed in the coinbase), so
-  unmodified Antminer/Whatsminer firmware, NiceHash and MiningRigRentals mine
-  ObenBlock over Stratum V1 (`tools/obenblock-stratum/README.md` §1,
-  `docs/STRATUM.md`). SV2 firmware uses the V2 server.
+- **The proof of work is kHeavyHash, and there is no Stratum endpoint.**
+  The header is 88 bytes with a 64-bit nonce; the proof is Kaspa's
+  kHeavyHash over a pre-pow hash of the header, the time and the nonce, and
+  the block id is SHA-256d of the header (a different value, with no leading
+  zeros). The node has no Stratum server, and Bitcoin SHA-256d ASICs and
+  Bitcoin Stratum firmware cannot mine this chain. Kaspa-class ASICs compute
+  the same function, but they speak Kaspa's stratum dialect: the bridge
+  between it and an ObenBlock node is a draft (`docs/obip/obip-0015.md`) and
+  is **not shipped**. At launch, mining is the hosts' own CPU miners (the
+  node's `--mine`) and anyone who solo mines through `getblocktemplate`
+  header jobs and `submitblock` on a node's RPC
+  (`docs/OBENBLOCK-MINING.md`). See "Mining".
 - **PoCI is strict from genesis.** The first 4 epochs (24 h) have no
   finality. The configuration that then enters into force is built from the
   witness share work of those epochs, and only at block 3,600 (one epoch of
   burial). **No witness running from the genesis means no finality, ever,
   and the first outside witness would own it.** The kit runs one witness on
   each host, from the first start.
-- The genesis target is sized for 1 EH/s; stall relief lowers it while
-  blocks are late (see "First blocks").
+- The genesis target is sized for 1 TH/s of kHeavyHash; stall relief lowers
+  it while blocks are late (see "First blocks").
 
 | Host | Login | Role |
 | --- | --- | --- |
-| 136.244.93.186 | key `~/.ssh/edgevana_fleet_g4`, user `ubuntu` | build host; node, witness, Stratum V1/V2, CPU miner, explorer API |
-| 209.250.236.240 | key `~/.ssh/edgevana_fleet_g4`, user `ubuntu` | node, witness, Stratum V1/V2, CPU miner, explorer API |
-| 152.236.5.112 | password only (`senha:` line of `~/Desktop/gnb-servidor-teste-152.txt`), user `ubuntu` | node, witness, Stratum V1/V2, CPU miner, explorer API |
+| 136.244.93.186 | key `~/.ssh/edgevana_fleet_g4`, user `ubuntu` | build host; node (mining), witness, explorer API |
+| 209.250.236.240 | key `~/.ssh/edgevana_fleet_g4`, user `ubuntu` | node (mining), witness, explorer API |
+| 152.236.5.112 | password only (`senha:` line of `~/Desktop/gnb-servidor-teste-152.txt`), user `ubuntu` | node (mining), witness, explorer API |
 
 On every host:
 
 | Item | Value |
 | --- | --- |
-| users | `obenblock` (node), `obenblock-miner` (CPU miner), `obenblock-api` (explorer API), `obenblock-pool` (optional proxy) |
+| users | `obenblock` (node), `obenblock-api` (explorer API) |
 | binaries | `/opt/obenblock/current/` → `/opt/obenblock/releases/<id>/` (the id carries a content digest) |
-| data | `/var/lib/obenblock` (archive node), with `witness/` (KES key, vote record) and `stratum-v2-authority.json` |
-| config | `/etc/obenblock/obenblock.env`, `miner.env`, `explorer-api.env`, `rpc.key`, `explorer-api.key`, `witness.pw` (0600 root, given to the node by systemd `LoadCredential`) |
-| units | `obenblock-node`, `obenblock-cpu-miner`, `obenblock-explorer-api` (and `obenblock-stratum` only with `STRATUM_PROXY="on"`) |
-| ports | P2P 18110/tcp public; Stratum V1 3333/tcp and V2 3334/tcp public (ufw); explorer API 2087/tcp from Cloudflare's IPv4 ranges only (ufw per range AND the nftables table `inet gnb_explorer` of `obenblock-explorer-firewall`, re-applied every 5 min); RPC 18210 and metrics 18310 on 127.0.0.1 only |
+| data | `/var/lib/obenblock` (archive node), with `witness/` (KES key, vote record) |
+| config | `/etc/obenblock/obenblock.env`, `explorer-api.env`, `rpc.key`, `explorer-api.key`, `witness.pw` (0600 root, given to the node by systemd `LoadCredential`) |
+| units | `obenblock-node`, `obenblock-explorer-api` |
+| ports | P2P 18110/tcp public (ufw); no Stratum port; explorer API 2087/tcp from Cloudflare's IPv4 ranges only (ufw per range AND the nftables table `inet gnb_explorer` of `obenblock-explorer-firewall`, re-applied every 5 min); RPC 18210 and metrics 18310 on 127.0.0.1 only |
 | explorer API | TLS on 2087 with a Let's Encrypt certificate for `nodeN.obenblock.xyz` (+ the sslip.io name as a second SAN during the move); every request HMAC-signed by the Worker (`OBB_API_AUTH=hmac+static` at launch, then `hmac`); clock on NTP |
-| node | `--stratum --stratum-max-sessions 1024 --stratum-max-sessions-per-ip 256 --stratum-v2 --stratum-v2-max-sessions 1024 --stratum-v2-max-sessions-per-ip 64 --stratum-payout <OWNER> --witness-key … --share-threads 1 --rpc-api-key-file … --archive --metrics`, `--peer` = the other two hosts, no `--mine` |
-| CPU miner | `obenblock-cpu-miner -o stratum+tcp://127.0.0.1:3333 -u <OWNER>.cpu-<ip-dashes> -p d=<0.03 × threads> -t <logical CPUs - 2>` |
+| node | `--miner-address <OWNER> --mine --mine-threads <logical CPUs - 2> --witness-key … --share-threads 1 --rpc-api-key-file … --archive --metrics`, `--peer` = the other two hosts |
+| miner | the node's own `--mine` (`NODE_MINE="on"`, `MINER_THREADS="auto"`); every block it finds pays `OWNER_ADDRESS` |
 | payout | `OWNER_ADDRESS` = `obb1q52273b58c1032291d562f582c413bbf05efabcdd0df82055`, the owner's GnB miner key `gnb1q52273…df82055` in ObenBlock notation (same key hash; only the prefix differs) |
 
-Why a separate CPU miner and not the node's `--mine`: `obenblock-cpu-miner`
-picks AVX-512/AVX2/SHA-NI kernels at run time (about 8× the node's
-per-thread rate on the build host), it mines through exactly the stratum
-path the ASICs use (so the V1 server is exercised from block 1), and it runs
-as its own unprivileged, loopback-only, lowest-priority unit. Running both
-would only split the same cores. `NODE_MINE="on"` exists for a fallback.
+There is no separate miner unit. The SHA-256d kit ran `obenblock-cpu-miner`
+through the node's Stratum V1 server; that miner, the server and the
+external job server (`tools/obenblock-stratum`) are Bitcoin-dialect SHA-256d
+software and cannot mine kHeavyHash. `deploy` stops and removes their units,
+env files and ufw rules on a host that still has them.
 
 The kit never stops, starts, edits or removes GnB's `gnb-node`, its data
 (`/opt/gnb`, `/var/lib/gnb`) or any `bloch-*` unit. `preflight` and
@@ -105,9 +110,13 @@ rotation of step 8.
    ./obb-launch.sh genesis --rehearsal
    ```
 
-   It must print `GENESIS BLOCK ID (display order):
-   00000000f9db8f81e92e293fae6032d359f731c1c7afebcaca1b75f47bfc32bc` and
-   `rehearsal genesis reproduced`.
+   It must end with `GENESIS BLOCK ID (display order): <64 hex>` (the id is
+   SHA-256d of the header: no leading zeros) after the genesis tests pass.
+   No kHeavyHash rehearsal id is documented yet
+   (`reference/obb_genesis.py` `MAINNET_REHEARSAL` is `None`), so the step
+   says so and compares nothing; once the reference records one, paste it
+   into `REHEARSAL_GENESIS` in `obb-launch.sh` and `rehearse-regtest.sh`
+   and the step checks it (`rehearsal genesis reproduced`).
 5. Run the read-only checks:
 
    ```
@@ -117,16 +126,15 @@ rotation of step 8.
    Check for each host:
    - `sudo=passwordless` on 136 and 209, `sudo=password-ok` on 152;
    - `gnb-node=inactive` (GnB is stopped on these hosts);
-   - no `port … in use` line for 18110, 18210, 18310, 3333, 3334, 2087
-     (3335 only matters with the proxy);
-   - the `cpu:` line (AVX2 / AVX-512 / SHA-NI flags: the miner picks its
-     kernel from them);
+   - no `port … in use` line for 18110, 18210, 18310, 2087;
    - `python3` present, `ufw: Status: active`. If ufw is inactive the rules
      are recorded but not enforced; decide this before the launch.
    Port 80 must be free for the certificate step.
-6. ASICs: line up the rented hashrate (MiningRigRentals, NiceHash) for the
-   launch time, pool settings in "Stratum" below. They are what makes the
-   first blocks come in minutes instead of hours.
+6. Hashrate: there is nothing to rent for the launch. Bitcoin ASIC rentals
+   (MiningRigRentals, NiceHash SHA-256) cannot mine kHeavyHash, and
+   Kaspa-class ASICs have no endpoint to connect to until the stratum bridge
+   exists ("Mining" below). Plan the first blocks on the hosts' CPUs and
+   stall relief ("First blocks").
 
 ## 1. Genesis (launch day, T − about 1 h)
 
@@ -138,21 +146,21 @@ Type `MINE` when asked. The step:
 
 1. copies `SRC_DIR` to `136:~/obenblock-launch/src` (without `.git`,
    `target/`, this kit's `state/` and `kit.conf`: no secret leaves the Mac);
-2. builds `gnb-mine-genesis` and mines the 80-byte SHA-256d header at
-   `LAUNCH_TS` (ObenBlock mode: Bitcoin's root over the coinbase txid, the
-   body commitment in the coinbase; about 2^32 hashes, seconds on 32
-   threads);
+2. builds `gnb-mine-genesis` and mines the kHeavyHash proof of the 88-byte
+   header at `LAUNCH_TS` (Bitcoin's Merkle root over the coinbase txid, the
+   body commitment in the coinbase);
 3. writes the constants into `crates/gnb-crypto/src/core/genesis.rs` and
    `reference/obb_genesis.py`, rewrites `reference/obb_genesis_vectors.json`
    and checks the reference;
-4. runs the genesis, Merkle and SHA-256d mining tests (`--full-tests`: the
-   whole workspace);
+4. runs the genesis, Merkle and kHeavyHash mining tests
+   (`obb_kheavyhash_mining`; `--full-tests`: the whole workspace);
 5. copies the four changed files into a scratch tree, checks them, and only
    then replaces them in `SRC_DIR` together.
 
 Before you go on:
 
-- the step ends with `GENESIS BLOCK ID (display order): 00000000…`;
+- the step ends with `GENESIS BLOCK ID (display order): <64 hex>` (not
+  zero-prefixed: the id is not the proof-of-work hash);
 - `git -C $SRC_DIR status` shows exactly the four files;
 - commit them with the command the step printed. **The build refuses a
   tree with uncommitted or untracked files** and a genesis that differs
@@ -175,18 +183,19 @@ the site (step 8).
 
 On 136, from the committed tree:
 
-- `obenblock` (the node, built as `gnb`, with the built-in Stratum V1 and V2
-  servers), `obenblock-cli`, `obenblock-wallet`, `obenblock-mine-genesis`;
-- `obenblock-cpu-miner` and `obenblock-stratum` (`tools/obenblock-stratum`,
-  its own workspace and lock file);
-- the launchers, units, host scripts, explorer API, carry-over snapshot,
+- `obenblock` (the node, built as `gnb`; the build refuses a node that
+  still takes `--stratum`), `obenblock-cli`, `obenblock-wallet`,
+  `obenblock-mine-genesis`;
+- no Stratum software (`tools/obenblock-stratum` is not built);
+- the launcher, units, host scripts, explorer API, carry-over snapshot,
   `RELEASE` and `SHA256SUMS`, as
   `obenblock-release-<commit>-g<last 8 hex of the genesis id>-c<content digest>`.
 
 The tarball and its `.sha256` are copied to `state/dist/`.
 
 Before you go on: `RELEASE` shows `genesis=<raw id>` equal to the genesis
-step's raw id; the Mac's checksum check says OK.
+step's raw id, `pow=kheavyhash` and `stratum=none`; the Mac's checksum check
+says OK.
 
 ## 3. Deploy
 
@@ -197,27 +206,31 @@ step's raw id; the Mac's checksum check says OK.
 For each host the step copies the tarball and the explorer API key to
 `/tmp/obenblock-kit/` and runs `install.sh` with sudo. It:
 
-- checks `SHA256SUMS`; refuses a release without a mainnet genesis, without
-  the CPU miner, a port that belongs to another process, and a release id
-  that is already installed with other contents;
+- checks `SHA256SUMS`; refuses a release without a mainnet genesis, a port
+  that belongs to another process, and a release id that is already
+  installed with other contents;
 - creates the users; installs the release and points `current` at it
   (`previous` keeps the last one);
-- writes the env files; creates `rpc.key` once;
+- writes the env files (`OBB_NODE_MINE`, `OBB_MINE_THREADS` among them);
+  creates `rpc.key` once;
+- retires what the SHA-256d kit installed for Stratum, if present: the
+  `obenblock-cpu-miner` and `obenblock-stratum` units (stopped, disabled,
+  deleted), `miner.env`, `stratum.env` and the `ObenBlock stratum` ufw
+  rules;
 - **generates the host's PoWit witness key** once (`obenblock-cli
   witnesskeygen`, KES depth 12, 4,096 epochs ≈ 2.8 years) in
   `/var/lib/obenblock/witness/`, with a random password in
   `/etc/obenblock/witness.pw` (0600 root; the node reads it through systemd
   `LoadCredential`; it is never logged or put on a command line). It prints
   the witness id;
-- installs and enables the units; opens 18110, 3333, 3334 and, for the
+- installs and enables the units; opens 18110 and, for the
   explorer API, 2087 from each Cloudflare IPv4 range in ufw; installs and
   starts `obenblock-explorer-firewall` (+ its 5-minute re-apply timer: the
   nftables table `inet gnb_explorer`, nothing else) — the API's drop-in
   requires it and refuses to start without the table; turns NTP on if it is
   off (the API refuses requests 60 s off);
 - if the node already runs (an upgrade or a config change), restarts the
-  node and then the miner and the explorer API on the new release, one host
-  at a time.
+  node and then the explorer API on the new release, one host at a time.
 
 The explorer API's shared secret is created once on the Mac
 (`state/secrets/explorer-api.key`), the same on the three hosts: it is the
@@ -252,23 +265,21 @@ of the origins, or set `EXPLORER_TLS="none"` and use a Cloudflare Tunnel
 ./obb-launch.sh start
 ```
 
-On 136 first, then 209, then 152: the node (waits for its RPC), then the
-CPU miner, the explorer API and the optional proxy. It refuses a host
-where an `obenblock` process runs outside the unit.
+On 136 first, then 209, then 152: the node (waits for its RPC; it starts
+mining with `--mine` as soon as it runs), then the explorer API. It refuses
+a host where an `obenblock` process runs outside the unit.
 
 The node writes the genesis ledger on its first boot (the log says
 `carryover VERIFIED: 452726 Bloch outputs`; 72 vesting tranches), after
-checking the genesis proof and its pinned id. It creates the **Stratum V2
-authority key** (`/var/lib/obenblock/stratum-v2-authority.json`). The step
-prints, per host:
+checking the genesis proof and its pinned id. The step prints, per host:
 
 ```
-STRATUM V1 on 136.244.93.186: stratum+tcp://136.244.93.186:3333
-STRATUM V2 on 136.244.93.186: stratum2+tcp://136.244.93.186:3334/<authority key>
+obenblock-node active
+miner: the node mines (--mine, auto threads)
+explorer-api active
 ```
 
-and keeps the keys in `state/stratum-v2-<host>.key`. These URLs go into
-the miners' configuration and the site.
+Nothing listens for miners: there is no Stratum URL to hand out.
 
 ## 6. Verify
 
@@ -277,14 +288,13 @@ the miners' configuration and the site.
 ```
 
 It runs `status.py` (as root, read-only) on each host, takes two samples
-15 s apart, and prints one row per host, the stratum endpoints and
-`RESULT OK` or `RESULT FAIL`.
+15 s apart, and prints one row per host and `RESULT OK` or `RESULT FAIL`.
 
 FAIL means one of these:
 
-- not exactly one node process, or one CPU miner process; the node or the
-  miner unit not active; a process running another release than
-  `/opt/obenblock/current` (a deploy that was not restarted);
+- not exactly one node process; the node unit not active; a node running
+  another release than `/opt/obenblock/current` (a deploy that was not
+  restarted);
 - the RPC silent, public, or without its API key;
 - chain id not `0x4f420001`; genesis differs from the mined one or between
   hosts;
@@ -292,17 +302,18 @@ FAIL means one of these:
   different finalized checkpoints at one height; tips more than 29 blocks
   apart; a node syncing or behind;
 - a peer list without the other two kit hosts;
-- Stratum V1 or V2 off or not listening;
-- the miner with the wrong thread count (logical CPUs − 2), not hashing
-  (CPU time between the samples), or not connected to the V1 server; the
-  node's own `--mine` on;
+- the node not mining (`--mine` missing while `NODE_MINE="on"`), with the
+  wrong thread count (`--mine-threads`, logical CPUs − 2), or not hashing
+  (the node's CPU time between the samples); `--mine` on while the plan
+  says off;
+- a unit of the SHA-256d kit still active (`obenblock-cpu-miner`,
+  `obenblock-stratum`);
 - the witness missing or halted; and, from block 3,600 + 2 checkpoint
   intervals on: PoCI not active, the host's witness not in the PoCI
   configuration in force,
   or none of its votes included in the chain; a finality conflict.
 
-WARN: GnB running, the explorer API not active, the V2 key not readable
-yet, a tip that did not move between the samples (normal while only CPUs
+WARN: GnB running, the explorer API not active, a tip that did not move between the samples (normal while only CPUs
 mine at the launch difficulty), finalized heights apart, a witness whose
 last included vote is more than an epoch old, no share work in the
 bootstrap epochs.
@@ -310,7 +321,10 @@ bootstrap epochs.
 Run it a few minutes after the start, after the first block, during the
 bootstrap (the witnesses must show share work), and after block 3,600 (the
 witnesses must be in the configuration and voting).
-`./obb-launch.sh logs <host> [lines] [obenblock-cpu-miner]` shows a journal.
+`./obb-launch.sh logs <host> [lines] [obenblock-explorer-api]` shows a
+journal (default: the node's, where the miner logs).
+
+There is no Stratum check: nothing serves Stratum.
 
 ## 7. Back up the keys
 
@@ -319,11 +333,9 @@ witnesses must be in the configuration and voting).
 ```
 
 Copies each host's witness directory (KES key, vote record, high-water
-file), vote records and V2 authority key into
-`state/secrets/keys-<host>-<time>.tgz` (0600). Keep them off the hosts.
+file) and vote records into `state/secrets/keys-<host>-<time>.tgz` (0600).
+Keep them off the hosts.
 
-- The V2 authority key is what miners pin: if it is lost, every V2 miner
-  must be reconfigured with a new URL.
 - A witness key must never run on two nodes at once (PoCI §8: a double vote
   is evidence and bars the key). Restore a backup only on a replacement host
   with the original stopped; the signer's rollback guard halts signing if
@@ -340,9 +352,11 @@ Refuses unless the last verify was `RESULT OK`. It copies `site/`,
 `worker/`, `wrangler.toml` and `scripts/site-launch-fill.mjs` from
 `SRC_DIR` to `state/site-deploy/` and:
 
-- writes `launch.json` (genesis hash, launch time, seed nodes, Stratum V1
-  and V2 endpoints with the V2 keys, release id and tarball SHA-256, the
-  launch bits), checked against every `data-launch` key of the pages, and
+- writes `launch.json` (genesis hash, launch time, seed nodes, release id
+  and tarball SHA-256, the launch bits; no Stratum endpoint: the pages say
+  in fixed text that pool and ASIC mining need a kHeavyHash stratum bridge
+  that is not shipped yet, and that solo mining uses
+  `getblocktemplate`/`submitblock`), checked against every `data-launch` key of the pages, and
   fills the pages with `--strict` when `node` is installed;
 - sets the Worker's `[vars]` in the copied `wrangler.toml`:
   `OBB_ORIGIN_ZONE=obenblock.xyz`, `OBB_ORIGINS` (the three
@@ -377,43 +391,40 @@ Once the three origins have answered through the Worker:
 3. later, empty `OBB_FALLBACK_ORIGINS` in `wrangler.toml`, redeploy the
    Worker, and set `EXPLORER_SSLIP_SAN="off"` for the next certificate.
 
-## Stratum (ASICs and rentals)
+## Mining
 
-Every host serves both, solo (a block pays the address in the worker
-name):
+What can mine ObenBlock at launch:
 
-| | V1 | V2 |
-| --- | --- | --- |
-| URL | `stratum+tcp://<host>:3333` | `stratum2+tcp://<host>:3334/<authority key>` (from `start`) |
-| worker | `<obb1 address>.<rig>` (e.g. `obb1q52273…df82055.mrr1`) | the same, as `user_identity` |
-| password | `x` | – |
-| firmware | stock Bitcoin firmware, MRR, NiceHash, V1 proxies (version rolling BIP 320 supported) | SV2 firmware (Braiins OS), SRI translator |
+| Who | How |
+| --- | --- |
+| the three hosts | the node's own CPU miner: `--mine --mine-threads <logical CPUs − 2> --miner-address <OWNER_ADDRESS>` (`NODE_MINE`, `MINER_THREADS` in `kit.conf`) |
+| a solo miner with its own node | the same flags, or `getblocktemplate` header jobs + `submitblock` on the node's RPC (`docs/OBENBLOCK-MINING.md`, `reference/obb_job.py`) |
+| a pool, an ASIC, a rental | **nothing yet** |
 
-- A plain label (`rig1`) pays `OWNER_ADDRESS` (`--stratum-payout`). An
-  address of another chain or network is refused, never paid to the owner.
-- V1 is plaintext: anyone who reaches 3333 can mine to their own address
-  (that is solo mining), and a man in the middle can rewrite the worker
-  name. V2 is encrypted and authenticated by the pinned key.
-- MiningRigRentals: pool `stratum+tcp://<host>:3333`, worker
-  `<OWNER_ADDRESS>.mrr`, password `d=<difficulty>` (or `x`). MRR rigs
-  arrive from a few MRR proxy addresses: the kit raises the per-IP caps
-  (V1 256 and V2 64 sessions per address, 1,024 in all per host).
-- Start difficulty: the server starts a session at difficulty 1 unless the
-  miner sends `mining.suggest_difficulty` or a `d=<difficulty>` password.
-  For an ASIC set `d=` to about one share per 10 s:
-  `d ≈ hashrate (H/s) × 10 / 2^32` (100 TH/s → `d=232831`, 1 PH/s →
-  `d=2328306`); vardiff takes over after the first shares. The kit's CPU
-  miner sends `d=0.03 × threads` (about 0.9 for 30 AVX-512 threads).
-- Test one rig first: its shares show in `verify`
-  (`stratum blocks …; shares …`), a found block in
-  `./obb-launch.sh logs <host>` (`BLOCK FOUND`).
-- `STRATUM_PROXY="on"` adds `tools/obenblock-stratum` on 3335 (vardiff
-  tuning, PPLNS accounting, metrics on 127.0.0.1:9333); it is optional.
+- `getblocktemplate` answers `"pow": "kheavyhash"` with a `kheavyhash`
+  object: the job's pre-pow hash, time window and bits. A miner rolls the
+  64-bit nonce over `kHeavyHash(pre_pow_hash, time, nonce)` and returns a
+  solution with `submitblock`. The RPC is on 127.0.0.1 with the API key
+  `/etc/obenblock/rpc.key` on the kit's hosts; it is not a public mining
+  endpoint.
+- **Pool and ASIC mining need a kHeavyHash (Kaspa-dialect) stratum bridge,
+  which is not shipped yet.** It is specified as a draft in
+  `docs/obip/obip-0015.md`. Kaspa-class ASICs compute kHeavyHash, so the
+  hardware fits at the hash level; what is missing is the software between
+  their stratum dialect and the node.
+- Bitcoin SHA-256d ASICs, Bitcoin Stratum V1/V2 firmware, NiceHash SHA-256
+  and MiningRigRentals SHA-256 rigs cannot mine this chain. Do not publish
+  a Stratum URL: nothing on the hosts listens for one.
+- `tools/obenblock-stratum` is the SHA-256d job server and CPU miner of the
+  abandoned chain. It is kept in the repository only as the starting point
+  of the bridge and is not part of a release.
+- A found block shows in `./obb-launch.sh logs <host>` and as a moving tip
+  in `verify`.
 
 ## First blocks: what to expect
 
-The genesis is anchored at the launch difficulty, 1 EH/s of SHA-256d
-(`OBB_LAUNCH_BITS = 0x19009d69`). ASERT cannot lower block 1, whose parent
+The genesis is anchored at the launch difficulty, 1 TH/s of kHeavyHash
+(`OBB_LAUNCH_BITS = 0x1b0961eb`). ASERT cannot lower block 1, whose parent
 is the genesis; stall relief does (DESIGN §5.1): once a block is 180 s
 late its target doubles every 30 minutes, in 60 s steps. The slow start
 pays almost nothing for the first blocks (the subsidy ramps up over 5,760
@@ -424,18 +435,23 @@ consensus formulas, Monte Carlo):
 
 | hashrate | block 1 | block 10 | block 100 | block 1,000 |
 | --- | --- | --- | --- | --- |
-| 3 CPU hosts, `obenblock-cpu-miner` (about 3 × 0.4 GH/s, see note) | about 10 h | about 1.7 d | about 2.3 d | about 2.9 d |
-| 100 TH/s | 3.3 h | 13.8 h | 23 h | 35 h |
-| 1 PH/s | 1.5 h | 8 h | 17 h | 28 h |
-| 10 PH/s | 30 min | 3.4 h | 10 h | 21 h |
-| 100 PH/s | 3 min | 40 min | 4.2 h | 15 h |
-| 1 EH/s | 24 s | 5 min | 50 min | 8.3 h (on schedule) |
+| 1 MH/s | 6.6 h | 28 h | 5.6 d | 50 d |
+| 10 MH/s | 4.8 h | 20 h | 34 h | 5.9 d |
+| 100 MH/s | 3.2 h | 14 h | 23 h | 36 h |
+| 1 GH/s | 1.6 h | 8 h | 17 h | 28 h |
+| 10 GH/s | 25 min | 3.4 h | 10 h | 21 h |
+| 100 GH/s | 3 min | 43 min | 4.2 h | 15 h |
+| 1 TH/s | 19 s | 5 min | 50 min | 8.3 h (on schedule) |
 
-CPU note: `obenblock-cpu-miner --bench` on the build host (Cascade Lake,
-no SHA-NI) measured 14.3 MH/s per thread with AVX-512 and 6.3 with AVX2;
-30 threads per host is about 0.2–0.43 GH/s. Run
-`python3 lib/first_blocks.py 25P` for the rented hashrate (also with
-`--start-delay <s>` if the ASICs start later than `LAUNCH_TS`).
+CPU note: the kHeavyHash rate of the hosts' CPUs with the node's `--mine`
+has not been measured for this runbook (the SHA-256d figures of
+`obenblock-cpu-miner --bench` do not apply; kHeavyHash is far slower per
+hash on a CPU). Measure it on the build host before the launch
+(`gethashrate` on a node that mines, or the miner's log lines) and read the
+row for it: `python3 lib/first_blocks.py 5M` (also with `--start-delay <s>`
+if the miners start later than `LAUNCH_TS`). With CPUs only, the launch
+difficulty is reached through stall relief: expect the first block hours
+after `LAUNCH_TS`, not seconds.
 
 Finality: none before block 3,600 (24 h of epochs plus one epoch of burial
 at 30 s blocks, so about 30 h after the genesis if blocks are on schedule,
@@ -443,6 +459,10 @@ later if they are not). Wallets and exchanges treat everything before it as
 provisional.
 
 ## Known issues from the rehearsal (2026-10-19)
+
+That rehearsal ran the SHA-256d code. The kit has not been rehearsed end to
+end on kHeavyHash yet: run `rehearse-regtest.sh` on the build host before
+the launch.
 
 - **Fixed (branch `obenblock/poci-net-fix`): peers banned each other on
   PoWit votes after the PoCI launch height.** A PoCI vote's v3 signature
@@ -465,17 +485,17 @@ provisional.
   share pool and the transaction topic until gossipsub dropped frames,
   votes among them (`absent_weight` over a third with votes in the chain;
   configurations built from very uneven share work). A witness now
-  publishes at most one share per attested block. The rehearsal also paces
-  its CPU miners (`obenblock-cpu-miner --block-pause-ms`, set only by
-  `rehearse-regtest.sh`): unpaced, regtest at the pow limit runs at tens of
-  blocks per second, which no node, the 5-block checkpoint interval or the
-  20-block vote lifetime is made for (mainnet: 30 s blocks, launch target
-  1 EH/s). The "not in the witness set" FAIL read the share-work set of the
+  publishes at most one share per attested block. That rehearsal also paced
+  its SHA-256d CPU miners (a pause after each block): unpaced, regtest at
+  the pow limit runs at tens of blocks per second, which no node, the
+  5-block checkpoint interval or the 20-block vote lifetime is made for.
+  **Open for kHeavyHash:** that miner is gone and the node's `--mine` has
+  no pause, so `rehearse-regtest.sh` now mines on one node with one thread
+  by default (`MINER_NODES`, `MINER_THREADS_REG`); whether regtest finality
+  advances at that block rate has to be confirmed by a new rehearsal. The
+  "not in the witness set" FAIL read the share-work set of the
   epoch; `status.py` now reads the key's weight in the PoCI configuration
   in force (`getpowitinfo.poci.signer_weights`).
-- The node's `stratum_e2e` test `v1_submit_hashes_first_forwards_blocks_over_the_rate_and_dedups_on_the_header`
-  failed twice inside the rehearsal on the loaded build host and passed
-  when run alone (timing-sensitive).
 - **Three equal witnesses: one host down halts finality.** Strict PoCI
   needs more than two thirds of the configuration in force (§3 of
   `docs/DESIGN-obenblock-poci.md`): with three keys of equal weight that is
@@ -496,10 +516,11 @@ provisional.
     settlement can wait;
   - if a key is lost for good with no quorum left, recovery is the
     coordinated `setfinalitycheckpoint` procedure of §7, never automatic.
-- After the hosts' CPU blocks become rare (ASICs raise the difficulty), the
-  CPU witness share threads still produce the only witness share work; an
-  outside party mining witness shares with header-only ASIC hardware could
-  grow its weight, limited by the growth cap (DESIGN-obenblock.md §6.3).
+- After the hosts' CPU blocks become rare (outside hashrate raises the
+  difficulty), the CPU witness share threads still produce the only witness
+  share work; an outside party mining witness shares with kHeavyHash ASIC
+  hardware could grow its weight, limited by the growth cap
+  (DESIGN-obenblock.md §6.3).
 
 ## Stop and rollback
 
@@ -507,7 +528,7 @@ provisional.
 | --- | --- |
 | `./obb-launch.sh stop [host…]` | stops and disables the obenblock units; data kept |
 | `./obb-launch.sh rollback [host…]` | `current` back to `previous`, that release's units reinstalled, every enabled obenblock unit restarted (also a failed one) |
-| `./obb-launch.sh remove [host…]` | stops the units and deletes them, their drop-ins, the kit's ufw rules (by their `ObenBlock` comment) and the explorer certificate; moves `/etc/obenblock`, `/opt/obenblock`, `/var/lib/obenblock` (with the witness and V2 keys) to `*.removed-<UTC time>`; deletes nothing else |
+| `./obb-launch.sh remove [host…]` | stops the units and deletes them, their drop-ins, the kit's ufw rules (by their `ObenBlock` comment) and the explorer certificate; moves `/etc/obenblock`, `/opt/obenblock`, `/var/lib/obenblock` (with the witness keys) to `*.removed-<UTC time>`; deletes nothing else |
 
 A wrong genesis (a wrong timestamp, for example) is a new chain:
 
@@ -526,21 +547,21 @@ root or systemd and without touching any service:
 ~/worktrees/obb-remote.sh run ~/worktrees/obenblock-launch bash deploy/obenblock-launch/rehearse-regtest.sh
 ```
 
-It covers: the kit tests; `genesis --rehearsal` on a scratch copy (the
-documented id); the release build of every binary; a staged install with
-the real owner address and a real witness key; a loopback boot of the
-rehearsal mainnet genesis with V1 + V2 (V2 key created, owner address
-valid in both forms); the placeholder build's refusal; three regtest nodes
-from the release launcher on separate ports, peered, each with V1 + V2 and
-a witness and no `--mine`, one CPU miner per node through its V1 server,
-run past the regtest PoCI launch height (100) until finality advances;
-`status.py` + `verify_summary.py` on them; the explorer API over TLS; the
-node's V1/V2 end-to-end test (SRI's codec) and the job server's own test;
-the site values; a clean stop.
+It covers: the kit tests; `genesis --rehearsal` on a scratch copy; the
+release build (and that it carries no Stratum tool and a node without
+`--stratum` flags); a staged install with the real owner address and a real
+witness key; a loopback boot of the rehearsal mainnet genesis (owner
+address valid in both forms, `getblocktemplate` answering
+`pow: kheavyhash`, a `--stratum` flag refused); the placeholder build's
+refusal; three regtest nodes from the release launcher on separate ports,
+peered, each with a witness, the node(s) of `MINER_NODES` mining with
+`--mine`, run past the regtest PoCI launch height (100) until finality
+advances; `status.py` + `verify_summary.py` on them; the explorer API over
+TLS; the node's `obb_kheavyhash_mining` test; the site values; a clean stop.
 
 What it cannot cover: systemd (units, `LoadCredential`, sandboxing are
 checked statically and with `systemd-analyze` only), ufw, certbot and the
 DNS names, the password host's expect path, the real hosts' CPUs and
-network, real ASICs or MRR rigs, an SV2 firmware (the V2 path is covered by
-the SRI-codec test), mainnet difficulty and timing (regtest blocks are at
-the pow limit), the Worker and wrangler.
+network, any Stratum path (there is none), kHeavyHash ASICs, mainnet
+difficulty and timing (regtest blocks are at the pow limit), the Worker and
+wrangler.

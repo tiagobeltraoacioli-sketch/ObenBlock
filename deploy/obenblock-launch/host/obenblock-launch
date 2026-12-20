@@ -12,23 +12,16 @@
 # /etc/obenblock/obenblock.env (install.sh writes it):
 #   OBB_NETWORK            mainnet | regtest
 #   OBB_CARRYOVER          the uncompressed Bloch G3 snapshot
-#   OBB_PAYOUT_ADDRESS     the owner's obb1 address: --stratum-payout (and
-#                          --miner-address, the label fallback of the stratum
-#                          servers and the payout of --mine when it is on)
+#   OBB_PAYOUT_ADDRESS     the owner's obb1 address: --miner-address, the
+#                          payout of every block the node's --mine finds
 #   OBB_PEERS              "<multiaddr> ..." (the other launch hosts)
 #   OBB_RPC_KEY_FILE       the node API key (RPC on 127.0.0.1 only)
 #   OBB_DNS_SEED           none | default
-#   OBB_STRATUM            on | off   built-in Stratum V1 (docs/STRATUM.md)
-#   OBB_STRATUM_V1_PORT    3333
-#   OBB_STRATUM_V2         on | off   built-in Stratum V2 (Noise NX)
-#   OBB_STRATUM_V2_PORT    3334
-#   OBB_STRATUM_MAX_SESSIONS / OBB_STRATUM_MAX_PER_IP        V1 caps (1024 / 256)
-#   OBB_STRATUM_V2_MAX_SESSIONS / OBB_STRATUM_V2_MAX_PER_IP  V2 caps (1024 / 64)
-#   OBB_STRATUM_V2_KEY     authority key file (created by the node on first
-#                          start; default <data dir>/stratum-v2-authority.json)
-#   OBB_NODE_MINE          off | on   the node's own --mine (off: the CPU
-#                          miner unit mines through stratum instead)
-#   OBB_MINE_THREADS       auto | N   threads of --mine when it is on
+#   OBB_NODE_MINE          on | off   the node's own CPU miner (--mine): the
+#                          only miner the kit runs
+#   OBB_MINE_THREADS       auto | N   threads of --mine; auto = logical CPUs
+#                          - 2 (the node, its witness share thread and the
+#                          explorer API keep the rest), at least 1
 #   OBB_WITNESS            on | off   PoWit witness duty (PoCI finality)
 #   OBB_WITNESS_KEY        KES witness key file (gnb-cli witnesskeygen)
 #   OBB_WITNESS_PASSWORD_FILE  its password (first line), or credential:<name>
@@ -38,9 +31,15 @@
 #   OBB_METRICS            on | off   Prometheus on 127.0.0.1 (18310 / 18311)
 #
 # The OBB_BIN, OBB_DATA_DIR, OBB_P2P_PORT, OBB_RPC_PORT, OBB_METRICS_PORT,
-# OBB_LISTEN_IP, OBB_STRATUM_IP and OBB_ALLOW_PRIVATE_PEERS overrides exist
-# for the regtest rehearsal (rehearse-regtest.sh); the installed env file
-# sets none of them.
+# OBB_LISTEN_IP and OBB_ALLOW_PRIVATE_PEERS overrides exist for the regtest
+# rehearsal (rehearse-regtest.sh); the installed env file sets none of them.
+#
+# The node has no Stratum server (kHeavyHash proof of work: Bitcoin-dialect
+# Stratum cannot carry it, and the Kaspa-dialect bridge of
+# docs/obip/obip-0015.md is not shipped). An env file of an older release
+# that still says OBB_STRATUM=on or OBB_STRATUM_V2=on is refused instead of
+# being started without the endpoint it asks for. Pools and solo miners use
+# getblocktemplate / submitblock on the RPC (docs/OBENBLOCK-MINING.md).
 set -euf
 die() { echo "obenblock-launch: $*" >&2; exit 64; }
 
@@ -83,46 +82,24 @@ fi
 payout=${OBB_PAYOUT_ADDRESS:-${OBB_MINER_ADDRESS:-}}
 [ -z "$payout" ] || addr OBB_PAYOUT_ADDRESS "$payout"
 
-# ── Built-in stratum servers (solo: a block pays the worker's address) ──
-stratum=${OBB_STRATUM:-off}; v2=${OBB_STRATUM_V2:-off}
-onoff OBB_STRATUM "$stratum"; onoff OBB_STRATUM_V2 "$v2"
-stratum_ip=${OBB_STRATUM_IP:-0.0.0.0}
-ipv4 OBB_STRATUM_IP "$stratum_ip"
-v1_port=${OBB_STRATUM_V1_PORT:-3333}; v2_port=${OBB_STRATUM_V2_PORT:-3334}
-num OBB_STRATUM_V1_PORT "$v1_port"; num OBB_STRATUM_V2_PORT "$v2_port"
-# Session caps: MiningRigRentals rigs arrive from a few MRR proxy addresses,
-# so the per-IP caps are high (V1 256, V2 64) and the totals 1024.
-v1_max=${OBB_STRATUM_MAX_SESSIONS:-1024}; v1_ip=${OBB_STRATUM_MAX_PER_IP:-256}
-v2_max=${OBB_STRATUM_V2_MAX_SESSIONS:-1024}; v2_ip=${OBB_STRATUM_V2_MAX_PER_IP:-64}
-num OBB_STRATUM_MAX_SESSIONS "$v1_max"; num OBB_STRATUM_MAX_PER_IP "$v1_ip"
-num OBB_STRATUM_V2_MAX_SESSIONS "$v2_max"; num OBB_STRATUM_V2_MAX_PER_IP "$v2_ip"
-if [ "$stratum" = on ]; then
-  set -- "$@" --stratum --stratum-addr "$stratum_ip:$v1_port" \
-         --stratum-max-sessions "$v1_max" --stratum-max-sessions-per-ip "$v1_ip"
-fi
-if [ "$v2" = on ]; then
-  v2_key=${OBB_STRATUM_V2_KEY:-$OBB_DATA_DIR/stratum-v2-authority.json}
-  path OBB_STRATUM_V2_KEY "$v2_key"
-  set -- "$@" --stratum-v2 --stratum-v2-addr "$stratum_ip:$v2_port" --stratum-v2-key "$v2_key" \
-         --stratum-v2-max-sessions "$v2_max" --stratum-v2-max-sessions-per-ip "$v2_ip"
-fi
-if [ "$stratum" = on ] || [ "$v2" = on ]; then
-  [ -n "$payout" ] || die "the stratum servers need OBB_PAYOUT_ADDRESS (the label fallback)"
-  set -- "$@" --stratum-payout "$payout"
-fi
+# ── No Stratum: an env file that still asks for it is from an older release ──
+for v in "${OBB_STRATUM:-off}" "${OBB_STRATUM_V2:-off}"; do
+  [ "$v" = off ] || die "OBB_STRATUM / OBB_STRATUM_V2 are set, but this node has no Stratum server (kHeavyHash): run install.sh of this release again"
+done
 [ -z "$payout" ] || set -- "$@" --miner-address "$payout"
 
-# ── The node's own CPU miner (off by default: obenblock-cpu-miner.service) ──
+# ── The node's own CPU miner (the only miner of the kit) ──
 node_mine=${OBB_NODE_MINE:-off}
 onoff OBB_NODE_MINE "$node_mine"
 if [ "$node_mine" = on ]; then
   [ -n "$payout" ] || die "OBB_NODE_MINE=on needs OBB_PAYOUT_ADDRESS"
   threads=${OBB_MINE_THREADS:-auto}
   if [ "$threads" = auto ]; then
-    threads=$(( $(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN) - 1 ))
+    threads=$(( $(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN) - 2 ))
     [ "$threads" -ge 1 ] || threads=1
   fi
   num OBB_MINE_THREADS "$threads"
+  [ "$threads" -ge 1 ] || die "OBB_MINE_THREADS must be at least 1"
   set -- "$@" --mine --mine-threads "$threads"
 fi
 

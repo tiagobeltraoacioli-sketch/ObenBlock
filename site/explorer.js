@@ -1,7 +1,7 @@
 // obenblock.xyz explorer: data fetching, routing and DOM wiring. All markup is
 // built by /assets/explorer-views.js (escaped `html` templates, WAL-3). The
 // explorer API (deploy/explorer-api) shows ObenBlock's forms: obb1 addresses,
-// SHA-256d difficulty and block ids, and PoWit `finality` per block,
+// kHeavyHash difficulty, SHA-256d block ids, and PoWit `finality` per block,
 // transaction and address movement.
 import { html, isAddress, canonicalAddress } from "/assets/safe.js";
 import * as V from "/assets/explorer-views.js";

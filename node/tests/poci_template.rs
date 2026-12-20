@@ -27,7 +27,7 @@ use gnb::core::powit::poci::{PociEvidence, OBB_REGTEST_POCI as PP};
 use gnb::core::powit::{Attestation, BodyFormat, ChainView, Checkpoint, KeyId, PowitBody, PowitState, WitnessExit,
                        WitnessRejoin};
 use gnb::core::{self, Block, BlockHeader, ChainId, MerkleRoot, Transaction, TxInput, TxOutput};
-use gnb::mining::sha256d as job;
+use gnb::mining::kheavy as job;
 use gnb::pow;
 use gnb::powit::{self, DagChainView};
 use gnb::template;
@@ -147,7 +147,7 @@ fn fill_mempool(n: &Node, height: u64) {
 fn templates_carry_poci_items_in_the_block_format() {
     let _ = core::set_node_chain_id(ChainId::ObenBlockRegtest);
     assert_eq!(core::node_chain_id(), ChainId::ObenBlockRegtest, "one chain id per test binary");
-    let params = pow_scheme::node_sha256d_params().expect("ObenBlock mines SHA-256d");
+    let params = pow_scheme::node_kheavy_params().expect("ObenBlock mines kHeavyHash");
     let mut ws: Vec<Witness> = (0..N).map(|i| {
         let signer = KesSigner::generate(5, [0x70 + i as u8; 32], |_| {}).unwrap();
         Witness { id: signer.public().witness_id(), signer }

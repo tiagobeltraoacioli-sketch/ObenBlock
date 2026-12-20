@@ -897,11 +897,11 @@ fn template_cache_key(params: Option<&Value>, state: &AppState) -> String {
 fn template_cache_key_for<'a>(params: Option<&Value>, parents: impl IntoIterator<Item = &'a [u8]>, height: u64) -> String {
     use sha3::{Digest as _, Sha3_256};
     // Order kept: the first parent is the template's selected parent. Under
-    // SHA-256d the template sorts its parents (`template` module docs), so
+    // kHeavyHash the template sorts its parents (`template` module docs), so
     // the key does too: the lookup key (selected parent first) must equal
     // the stored key of the template built on the same parents.
     let mut parents: Vec<&[u8]> = parents.into_iter().collect();
-    if crate::core::pow_scheme::node_sha256d_params().is_some() {
+    if crate::core::pow_scheme::node_kheavy_params().is_some() {
         parents.sort_unstable();
     }
     let mut h = Sha3_256::new();
@@ -2039,10 +2039,10 @@ async fn dispatch(method: &str, params: Option<&Value>, state: &AppState) -> Val
             // list of exits and rejoins), the bytes `submitblock` decodes and
             // the coinbase body commitment hashes.
             let powit_hex = hex::encode(tmpl.powit_wire());
-            // SHA-256d (ObenBlock): the 80-byte header fields, the Merkle-root
-            // inputs and an optional header job (`mining::sha256d`,
+            // kHeavyHash (ObenBlock): the 88-byte header fields, the Merkle-root
+            // inputs and an optional header job (`mining::kheavy`,
             // docs/OBENBLOCK-MINING.md); `null` under GnB-SMH.
-            let sha256d = match crate::mining::sha256d::template_fields(&tmpl, params, now) {
+            let kheavy = match crate::mining::kheavy::template_fields(&tmpl, params, now) {
                 Ok(v) => v,
                 Err(e) => return json!({ "error": e }),
             };
@@ -2106,11 +2106,11 @@ async fn dispatch(method: &str, params: Option<&Value>, state: &AppState) -> Val
                 // the 32-byte output, big-endian, is < target(bits).
                 // From powit_height the proof of work is GnB-SMH v3 (4 MiB);
                 // "pow" names the function for THIS height.
-                // Under the SHA-256d scheme "pow" is "sha256d" (no
-                // pow_log2_n) and the header is the `sha256d` object's.
-                "pow":                  if sha256d.is_null() { crate::core::pow_algo(tmpl.height).name() } else { "sha256d" },
+                // Under the kHeavyHash scheme "pow" is "kheavyhash" (no
+                // pow_log2_n) and the header is the `kheavyhash` object's.
+                "pow":                  if kheavy.is_null() { crate::core::pow_algo(tmpl.height).name() } else { "kheavyhash" },
                 "pow_log2_n":           match crate::core::pow_algo(tmpl.height) {
-                    _ if !sha256d.is_null() => Value::Null,
+                    _ if !kheavy.is_null() => Value::Null,
                     gnb_smh::Algo::V1 => json!(gnb_smh::LOG2_N),
                     gnb_smh::Algo::V3 => json!(gnb_smh::v3::LOG2_N),
                 },
@@ -2133,9 +2133,9 @@ async fn dispatch(method: &str, params: Option<&Value>, state: &AppState) -> Val
                 "powit":                powit_hex,
                 "coinbase_outputs":     coinbase_outputs,
             });
-            // Only under SHA-256d: a GnB template keeps its exact key set.
-            if !sha256d.is_null() {
-                result["sha256d"] = sha256d;
+            // Only under kHeavyHash: a GnB template keeps its exact key set.
+            if !kheavy.is_null() {
+                result["kheavyhash"] = kheavy;
             }
             result
         }
@@ -2150,9 +2150,9 @@ async fn dispatch(method: &str, params: Option<&Value>, state: &AppState) -> Val
                 Ok(b)  => b,
                 Err(e) => return json!({ "error": format!("deserialise failed: {}", e) }),
             };
-            // SHA-256d: an optional {version, time, nonce} share solution for
+            // kHeavyHash: an optional {version, time, nonce} solution for
             // the block of a header job (ignored under GnB-SMH, as before).
-            if let Err(e) = crate::mining::sha256d::apply_submit_solution(&mut block, params.and_then(|p| p.get(1))) {
+            if let Err(e) = crate::mining::kheavy::apply_submit_solution(&mut block, params.and_then(|p| p.get(1))) {
                 return json!({ "error": e });
             }
             match &state.submit_block {

@@ -1,5 +1,12 @@
 # ObenBlock 0.2.0 release notes
 
+> **Historical.** These notes describe the SHA-256d chain mined on
+> 2026-10-19 (genesis `000000002f515b31…`), which is abandoned. ObenBlock
+> relaunches from a new genesis with kHeavyHash as its proof of work
+> ([OBIP-14](obip/obip-0014.md)); the built-in Stratum V1/V2 servers
+> described below were removed (docs/STRATUM.md). Nothing below was
+> updated.
+
 Status: draft for the mainnet launch release. Values marked
 `[AT LAUNCH: …]` are filled in when the genesis is mined
 (docs/OBENBLOCK-GENESIS.md, deploy/obenblock-launch/LAUNCH-RUNBOOK.md on

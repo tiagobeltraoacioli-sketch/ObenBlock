@@ -14,8 +14,8 @@ export const unlockedSat = (h) => {
   return 2n * (k === LOCK_N ? LOCK_EACH : base * BigInt(k));
 };
 export const TARGET = 30;
-// SHA-256d difficulty on Bitcoin's scale: difficulty 1 is the target of compact
-// bits 0x1d00ffff, ObenBlock's pow limit (docs/DESIGN-obenblock.md §4.2). The
+// kHeavyHash difficulty relative to the pow limit: difficulty 1 is the target
+// of compact bits 0x1d00ffff, ObenBlock's pow limit, about 2^32 hashes (docs/DESIGN-obenblock.md §4.2). The
 // explorer API computes `difficulty` the same way (deploy/explorer-api).
 export const DIFF1_TARGET = BigInt("0xffff" + "0".repeat(52));
 
@@ -57,7 +57,7 @@ export const utc = (ts) => {
   const d = new Date(t * 1000);
   return Number.isNaN(d.getTime()) ? "—" : d.toISOString().replace("T", " ").replace(".000Z", " UTC");
 };
-// SHA-256d hashrate: CPU miners (MH/s) up to rented ASIC fleets (PH/s, EH/s).
+// kHeavyHash hashrate: CPU miners (kH/s, MH/s) up to ASIC fleets (TH/s, PH/s).
 export function hashrate(v) {
   let h = num(v); if (!Number.isFinite(h)) return "—";
   const u = ["H/s", "kH/s", "MH/s", "GH/s", "TH/s", "PH/s", "EH/s", "ZH/s"]; let i = 0;
@@ -69,7 +69,7 @@ export const diff = (v) => numOr(v, (d) => {
   for (const [f, u] of SCALE) if (d >= f) return (d / f).toFixed(2) + u;
   return d >= 1 ? d.toFixed(2) : d.toPrecision(3);
 });
-/** Difficulty of a big-endian target (hex), Bitcoin's scale. */
+/** Difficulty of a big-endian target (hex), relative to the pow limit. */
 export function targetDifficulty(targetHex) {
   if (!isHex(targetHex) || !targetHex.replace(/^0x/i, "")) return 0;
   const target = BigInt("0x" + targetHex.replace(/^0x/i, ""));
@@ -209,7 +209,7 @@ export function txCard(t, standalone = false, offChain = false) {
 }
 
 // ── pages ────────────────────────────────────────────────────────────────────
-export const homeHead = () => html`<div class="pagehead"><span class="eyebrow">ObenBlock mainnet</span><h1>Network overview</h1><p class="sub">A BlockDAG mined with SHA-256d and finalized by PoWit. Live data, refreshed every 10 seconds.</p></div><div id="h-stats">${loading("Reading the chain")}</div><div id="h-rest"></div>`;
+export const homeHead = () => html`<div class="pagehead"><span class="eyebrow">ObenBlock mainnet</span><h1>Network overview</h1><p class="sub">A BlockDAG mined with kHeavyHash and finalized by PoWit. Live data, refreshed every 10 seconds.</p></div><div id="h-stats">${loading("Reading the chain")}</div><div id="h-rest"></div>`;
 
 export function homeStats({ dag, supply, stats, pct, chain, mem, pw = null }) {
   const height = num(supply.current_height);
@@ -222,7 +222,7 @@ export function homeStats({ dag, supply, stats, pct, chain, mem, pw = null }) {
   return html`<div class="stats">
    ${stat("Chain height", int(dag.tip_height), `blue score ${int(dag.tip_blue_score)} · ${int(dag.block_count)} blocks in DAG · ${int(dag.tip_count)} tips (k = ${numOr(dag.k)})`, true)}
    ${stat("Block time", `${numOr(pct.p50_secs)}s`, `median of last ${numOr(pct.window)} · mean ${numOr(pct.avg_secs, (n) => n.toFixed(1))}s · target ${numOr(pct.target_secs)}s`)}
-   ${stat("Hashrate", hashrate(stats.hashrate_hs), "SHA-256d hashes per second")}
+   ${stat("Hashrate", hashrate(stats.hashrate_hs), "kHeavyHash hashes per second")}
    ${stat("Difficulty", diff(first?.difficulty || 0), `ASERT · bits ${first?.bits || ""}`)}
    ${stat("Circulating", compact(total.toString()), html`of 12.5M OBB cap · ${pctCarry.toFixed(2)}% carryover + ${pctMined.toFixed(4)}% mined · ${compact(locked.toString())} team/founder locked<div class="meter" aria-hidden="true"><i style="width:${pctWidth(pctCarry)}%;background:var(--mark)"></i><i style="width:${pctWidth(Math.max(pctMined, 0.3))}%;background:var(--fluor-hi)"></i></div>`)}
    ${stat("Block reward", numOr(supply.subsidy_per_block_sat, (n) => (n / 1e8).toFixed(4)), `OBB · next halving in ${int(nextHalving)} blocks`)}
@@ -254,7 +254,7 @@ export function homeRest({ dagWindow, chain, fresh, hist }) {
    <section class="block card"><div class="cardhead"><h2>Block DAG</h2><span class="live"><i></i>live · last ${nodes.length} blocks</span></div>${dagSvg(nodes)}</section>
    <section class="block card"><div class="cardhead"><h2>Latest chain blocks</h2><a class="note" href="#/blocks">All blocks →</a></div>${blocksTable(chain.blocks, fresh)}</section>
    <div class="grid2 block" style="margin-top:22px">
-    <section class="card"><div class="cardhead"><h2>Difficulty</h2><span class="note">SHA-256d, Bitcoin scale (1 = bits 0x1d00ffff), last ${pts.length} blocks</span></div>${lineChart(diffPts, { yLabel: "Difficulty", fmt: (v) => diff(v) })}</section>
+    <section class="card"><div class="cardhead"><h2>Difficulty</h2><span class="note">kHeavyHash, 1 = the pow limit (bits 0x1d00ffff), last ${pts.length} blocks</span></div>${lineChart(diffPts, { yLabel: "Difficulty", fmt: (v) => diff(v) })}</section>
     <section class="card"><div class="cardhead"><h2>Time between blocks</h2><span class="note">seconds, last ${gaps.length} intervals · target ${TARGET}s</span></div>${barChart(bins, { fmt: (b) => html`<b>${b.y} blocks</b> · ${b.lo}${b.hi === Infinity ? "+" : "–" + b.hi} s` })}</section>
    </div>`;
 }
@@ -280,13 +280,13 @@ export function blockPage(b, full = null) {
   const pw = full && typeof full === "object" && full.powit && typeof full.powit === "object" ? full.powit : null;
   return html`<div class="pagehead"><span class="eyebrow">Block</span><h1>Block ${int(b.height)}</h1><div class="hash">${hex64(b.hash)}${copyBtn(hex64(b.hash))}</div><div>${colourBadge(b.colour)} ${finalityBadge(b.finality)}</div></div>
   <div class="grid2">
-   <section class="card"><div class="cardhead"><h2>Header</h2><span class="note">SHA-256d · 80-byte header</span></div><div class="kv">
+   <section class="card"><div class="cardhead"><h2>Header</h2><span class="note">kHeavyHash · 88-byte header</span></div><div class="kv">
     <div>Timestamp</div><div>${utc(b.timestamp)} <span class="muted">(${ago(b.timestamp)})</span></div>
     <div>Height · blue score</div><div class="mono">${int(b.height)} · ${int(b.blue_score)}</div>
     <div>Confirmations</div><div class="mono">${int(b.confirmations)} <span class="muted">blue score</span></div>
     <div>Finality</div><div>${b.finality === "finalized" ? "Finalized by PoWit: no reorganization can remove it." : b.finality === "pending" ? html`Above the finalized checkpoint (#${int(b.finalized_height)}).` : b.finality === "off-chain" ? "Not merged by the selected chain." : b.finality === "merged-not-applied" ? "Merged by the selected chain but not applied: its transactions and reward never take effect." : html`<span class="muted">not reported</span>`}</div>
     <div>Difficulty</div><div class="mono">${b.difficulty ? diff(b.difficulty) : "—"} <span class="muted">bits ${b.bits || ""}</span></div>
-    ${hex64(b.pow_hash) ? html`<div>PoW hash</div><div class="hash" title="The block id in the byte order Bitcoin tools display">${hex64(b.pow_hash)}</div>` : ""}
+    ${hex64(b.id_display) ? html`<div>Block id (reversed)</div><div class="hash" title="The block id, SHA-256d of the 88-byte header, in reversed byte order. It is not the kHeavyHash proof-of-work hash.">${hex64(b.id_display)}</div>` : ""}
     <div>Version · nonce</div><div class="mono">${b.version !== undefined && b.version !== null ? html`0x${numOr(b.version, (v) => (v >>> 0).toString(16).padStart(8, "0"))}` : "—"} · ${b.nonce ?? "—"}</div>
     <div>Merkle root</div><div class="hash">${b.merkle_root || "—"}</div>
     <div>Size</div><div class="mono">${b.size ? html`${int(b.size)} bytes` : "—"}</div>
@@ -376,7 +376,7 @@ export function holdersPage(rich, dist) {
 }
 
 // ── PoWit finality ───────────────────────────────────────────────────────────
-export const finalityHead = () => html`<div class="pagehead"><span class="eyebrow">PoWit</span><h1>Finality</h1><p class="sub">Witnesses earn their weight with SHA-256d witness shares and sign checkpoints with forward-secure KES keys. A checkpoint two thirds of the witness weight attests is finalized: no reorganization below it is accepted. Wallets and exchanges credit at finalized, not at a number of blocks.</p></div><div id="fi">${loading()}</div>`;
+export const finalityHead = () => html`<div class="pagehead"><span class="eyebrow">PoWit</span><h1>Finality</h1><p class="sub">Witnesses earn their weight with kHeavyHash witness shares and sign checkpoints with forward-secure KES keys. A checkpoint two thirds of the witness weight attests is finalized: no reorganization below it is accepted. Wallets and exchanges credit at finalized, not at a number of blocks.</p></div><div id="fi">${loading()}</div>`;
 
 export function finalityPage(pw, info, blocks) {
   if (!pw || typeof pw !== "object") return html`<div class="err">The node did not report PoWit finality.</div>`;

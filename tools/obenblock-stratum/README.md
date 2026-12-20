@@ -1,5 +1,30 @@
 # obenblock-stratum
 
+> **This crate does not work with the current ObenBlock proof of work.**
+>
+> It targets the **abandoned SHA-256d chain**: a Bitcoin-dialect Stratum V1
+> job server and a SHA-256d CPU miner. ObenBlock's proof of work is now
+> **kHeavyHash** (Kaspa's function) over an 88-byte header with a 64-bit
+> nonce, and the node's `getblocktemplate` answers `"pow": "kheavyhash"` with
+> a `kheavyhash` object instead of the `sha256d` one this code reads.
+> Bitcoin Stratum (`mining.notify` with coinbase halves, an 80-byte header, a
+> 32-bit nonce) cannot carry kHeavyHash work, so neither `obenblock-stratum`
+> nor `obenblock-cpu-miner` can produce a share or a block on the current
+> chain.
+>
+> It is kept **only as the starting point for the Kaspa-dialect stratum
+> bridge** specified as a draft in
+> [docs/obip/obip-0015.md](../../docs/obip/obip-0015.md). Nothing builds,
+> installs or starts it any more: the launch kit
+> (`deploy/obenblock-launch`) does not build it into a release, and its
+> units in `deploy/` here are not installed by any script. Until that
+> bridge exists there is no stratum endpoint for ObenBlock; solo mining uses
+> the node's `getblocktemplate` / `submitblock`
+> ([docs/OBENBLOCK-MINING.md](../../docs/OBENBLOCK-MINING.md)) or its
+> built-in CPU miner (`--mine --miner-address …`).
+>
+> Everything below describes the SHA-256d design and is left as written.
+
 A Stratum V1 job server (solo pool) for ObenBlock's SHA-256d proof of work,
 and `obenblock-cpu-miner`, a multi-threaded SHA-256d CPU miner that mines
 through it.

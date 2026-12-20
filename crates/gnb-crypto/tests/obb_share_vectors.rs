@@ -1,16 +1,16 @@
-//! SHA-256d witness shares (`core::witness_share::sha256d`) and ObenBlock's
+//! kHeavyHash witness shares (`core::witness_share::kheavy`) and ObenBlock's
 //! 112-epoch window (`core::powit::obenblock_window`) against
 //! `reference/obb_shares.py` through `reference/obb_shares_vectors.json`, and
-//! the share dispatch in `core` under a process-wide SHA-256d scheme. Setting
+//! the share dispatch in `core` under a process-wide kHeavyHash scheme. Setting
 //! the scheme is irreversible, so this runs in its own test process (one test
 //! function), like `obb_pow_vectors.rs`.
 
 use std::sync::atomic::AtomicBool;
 
-use gnb_crypto::core::pow_scheme::{self, PowScheme, Sha256dParams, OBB_BLOCK_VERSION};
+use gnb_crypto::core::pow_scheme::{self, PowScheme, KHeavyParams, OBB_BLOCK_VERSION};
 use gnb_crypto::core::powit::{self, KeyId, PowitState, Regime, MAINNET_PARAMS, OBB_WINDOW_EPOCHS};
-use gnb_crypto::core::witness_share::sha256d::{self as ws, AttestedParts, ShareJob};
-use gnb_crypto::core::witness_share::{self, Sha256dShareFields, ShareError, WitnessShare};
+use gnb_crypto::core::witness_share::kheavy::{self as ws, AttestedParts, ShareJob};
+use gnb_crypto::core::witness_share::{self, KHeavyShareFields, ShareError, WitnessShare};
 use gnb_crypto::core::{Block, BlockHeader, MerkleRoot, Transaction, TxInput, TxOutput};
 use serde_json::Value;
 
@@ -44,10 +44,10 @@ fn share_of(s: &Value) -> WitnessShare {
         payout: hx(&s["payout_hex"]),
         bits: u(&s["bits"]) as u32,
         nonce: u(&s["job_nonce"]),
-        sha256d: Some(Sha256dShareFields {
+        kheavy: Some(KHeavyShareFields {
             version: u(&s["version"]) as u32,
             time: u(&s["time"]) as u32,
-            nonce: u(&s["nonce"]) as u32,
+            nonce: u(&s["nonce"]),
         }),
     }
 }
@@ -59,6 +59,7 @@ fn verdict(r: &Result<u128, ShareError>) -> Option<&'static str> {
         ShareError::WrongAttestedBlock => "WrongAttestedBlock",
         ShareError::WrongBits => "WrongBits",
         ShareError::Version => "Version",
+        ShareError::NonceRange => "NonceRange",
         ShareError::WrongTime => "WrongTime",
         ShareError::BadTarget => "BadTarget",
         ShareError::InsufficientWork => "InsufficientWork",
@@ -111,15 +112,17 @@ fn easy_block() -> Block {
 }
 
 fn panics(_: &[u8], _: u64) -> [u8; 32] {
-    panic!("GnB-SMH must not run under the SHA-256d scheme")
+    panic!("GnB-SMH must not run under the kHeavyHash scheme")
 }
 
 #[test]
-fn sha256d_shares_match_the_reference_and_drive_core() {
+fn kheavyhash_shares_match_the_reference_and_drive_core() {
     let d: Value = serde_json::from_str(VECTORS).unwrap();
     let c = &d["constants"];
     assert_eq!(c["ds_idx"].as_str().unwrap().as_bytes(), ws::DS_IDX);
     assert_eq!(c["ds_job"].as_str().unwrap().as_bytes(), ws::DS_JOB);
+    assert_eq!(c["ds_pre"].as_str().unwrap().as_bytes(), ws::DS_PRE);
+    assert_eq!(u(&c["share_nonce_max"]), ws::SHARE_NONCE_MAX);
     assert_eq!(c["ds_id"].as_str().unwrap().as_bytes(), ws::DS_ID);
     assert_eq!(u(&c["share_target_factor"]) as u32, witness_share::SHARE_TARGET_FACTOR);
     assert_eq!(u(&c["sample_chunks"]) as usize, witness_share::SAMPLE_CHUNKS);
@@ -143,7 +146,7 @@ fn sha256d_shares_match_the_reference_and_drive_core() {
     }
 
     // Shares, scheme-independent API: header, id, wire, verdict, work.
-    let regtest = Sha256dParams::obenblock_regtest(1_800_000_000);
+    let regtest = KHeavyParams::obenblock_regtest(1_800_000_000);
     for v in d["shares"].as_array().unwrap() {
         let name = v["name"].as_str().unwrap();
         let s = share_of(&v["share"]);
@@ -151,9 +154,12 @@ fn sha256d_shares_match_the_reference_and_drive_core() {
         let stream = hx(&at["stream_hex"]);
         let parts = AttestedParts { id: h32(&at["id_hex"]), bits: u(&at["bits"]) as u32, timestamp: u(&at["timestamp"]),
                                     stream: &stream };
-        let f = s.sha256d.unwrap();
+        let f = s.kheavy.unwrap();
         let job = ws::job_commitment(&s.attested, &s.witness, &s.payout, s.nonce, &stream);
-        assert_eq!(ws::share_header(f.version, &s.attested, &job, f.time, s.bits, f.nonce).to_vec(), hx(&v["header_hex"]),
+        assert_eq!(job, h32(&v["job_commitment_hex"]), "{name}");
+        let pre = ws::share_pre_pow(f.version, &s.attested, &job, s.bits);
+        assert_eq!(pre, h32(&v["pre_pow_hash_hex"]), "{name}");
+        assert_eq!(gnb_smh::kheavyhash::kheavyhash(&pre, u64::from(f.time), f.nonce), Some(h32(&v["pow_hash_hex"])),
                    "{name}");
         assert_eq!(ws::share_id(&s, &f), h32(&v["share_id_hex"]), "{name}");
         assert_eq!(s.to_wire_bytes(), hx(&v["wire_hex"]), "{name}");
@@ -167,7 +173,7 @@ fn sha256d_shares_match_the_reference_and_drive_core() {
     let a0 = &d["shares"][0]["attested"];
     let parts0 = AttestedParts { id: h32(&a0["id_hex"]), bits: u(&a0["bits"]) as u32, timestamp: u(&a0["timestamp"]),
                                  stream: &stream0 };
-    assert_eq!(ws::verify_share_parts(&WitnessShare { sha256d: None, ..s0.clone() }, &parts0, &regtest),
+    assert_eq!(ws::verify_share_parts(&WitnessShare { kheavy: None, ..s0.clone() }, &parts0, &regtest),
                Err(ShareError::WrongScheme));
 
     // The 112-epoch window, against powit_reference's W(e).
@@ -189,28 +195,28 @@ fn sha256d_shares_match_the_reference_and_drive_core() {
     // GnB (scheme unset): GnB's decoder, GnB's verification and id.
     assert_eq!(pow_scheme::node_pow_scheme(), PowScheme::GnbSmh);
     let mut cur = std::io::Cursor::new(&wire0[..]);
-    assert_eq!(WitnessShare::read_wire(&mut cur).unwrap().sha256d, None);
-    assert_eq!(cur.position() as usize, wire0.len() - 12);
+    assert_eq!(WitnessShare::read_wire(&mut cur).unwrap().kheavy, None);
+    assert_eq!(cur.position() as usize, wire0.len() - 16);
     let job = ShareJob::new(&b, [0x31; 20], b"\x51", 77, &regtest).unwrap();
     let mined = job.mine_cpu(0, 1 << 16, &AtomicBool::new(false)).unwrap();
     assert_eq!(witness_share::verify_share(&WitnessShare { attested: b.block_hash(), ..mined.clone() }, &b, |_, _| [0; 32]),
                Err(ShareError::WrongScheme));
-    let gnb_form = WitnessShare { sha256d: None, ..mined.clone() };
+    let gnb_form = WitnessShare { kheavy: None, ..mined.clone() };
     assert_ne!(witness_share::share_id(&gnb_form), witness_share::share_id(&mined));
 
-    // SHA-256d.
-    assert_eq!(pow_scheme::set_node_pow_scheme(PowScheme::Sha256d(regtest)), Ok(()));
+    // kHeavyHash.
+    assert_eq!(pow_scheme::set_node_pow_scheme(PowScheme::KHeavyHash(regtest)), Ok(()));
     let mut cur = std::io::Cursor::new(&wire0[..]);
     assert_eq!(WitnessShare::read_wire(&mut cur).unwrap(), s0);
     assert_eq!(cur.position() as usize, wire0.len());
-    assert_eq!(b.block_hash(), b.header.sha256d_block_id());
+    assert_eq!(b.block_hash(), b.header.obb_block_id());
     assert_eq!(mined.attested, b.block_hash());
     let w = witness_share::verify_share(&mined, &b, panics).unwrap();
     assert_eq!(w, 15);
-    assert_eq!(witness_share::share_id(&mined), ws::share_id(&mined, &mined.sha256d.unwrap()));
+    assert_eq!(witness_share::share_id(&mined), ws::share_id(&mined, &mined.kheavy.unwrap()));
     assert_eq!(witness_share::verify_share(&gnb_form, &b, panics), Err(ShareError::WrongScheme));
     // Block-level rules use the dispatch too.
-    let other = job.mine_cpu(mined.sha256d.unwrap().nonce + 1, 1 << 16, &AtomicBool::new(false)).unwrap();
+    let other = job.mine_cpu(mined.kheavy.unwrap().nonce + 1, 1 << 16, &AtomicBool::new(false)).unwrap();
     assert_eq!(witness_share::verify_block_shares(41, &[(&mined, &b), (&other, &b)], panics), Ok(30));
     assert!(matches!(witness_share::verify_block_shares(41, &[(&mined, &b), (&mined, &b)], panics),
                      Err(ShareError::Duplicate(_))));

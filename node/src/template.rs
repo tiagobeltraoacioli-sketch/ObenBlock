@@ -55,9 +55,9 @@
 //!   height of a block that merges a tip with a greater DAG height than its
 //!   selected parent exceeds the selected tip's DAG height + 1, DAG-8).
 //!
-//! * SHA-256d (ObenBlock, `core::pow_scheme`): the header parent list must
+//! * kHeavyHash (ObenBlock, `core::pow_scheme`): the header parent list must
 //!   be sorted ascending (its `OBB-PARENTS-v1` commitment is part of the
-//!   80-byte header), so a template's `parents` are sorted once the PoWit
+//!   88-byte header), so a template's `parents` are sorted once the PoWit
 //!   section has been chosen on the selected parent, and [`assemble_block`]
 //!   writes the scheme's block version ([`header_version`]). Under GnB-SMH
 //!   both are as before (selected parent first, version 1).
@@ -147,7 +147,7 @@ pub fn external_coinbase_max_extra(prefix_len: usize, hardened: bool, reserve: u
 #[derive(Clone, Debug)]
 pub struct BlockTemplate {
     /// Parents, the selected parent first (GnB-SMH); sorted ascending under
-    /// the SHA-256d scheme, as its header requires.
+    /// the kHeavyHash scheme, as its header requires.
     pub parents: Vec<BlockHash>,
     /// Header height: max parent DAG height + 1 (the `accept_block` rule).
     pub height: u64,
@@ -242,12 +242,12 @@ impl BlockTemplate {
     /// tagged tree (hardened GnB) or Bitcoin's SHA-256d tree (GnB below the
     /// activation, and ObenBlock at every height: `core::pow_scheme`).
     pub fn header_tree_is_tagged(&self) -> bool {
-        self.hardened && core::pow_scheme::node_sha256d_params().is_none()
+        self.hardened && core::pow_scheme::node_kheavy_params().is_none()
     }
 
     /// The `merkle_rule` name of `getblocktemplate`.
     pub fn merkle_rule_name(&self) -> &'static str {
-        if core::pow_scheme::node_sha256d_params().is_some() {
+        if core::pow_scheme::node_kheavy_params().is_some() {
             "bitcoin-sha256d"
         } else if self.hardened {
             "gnb-tagged-v1"
@@ -597,11 +597,11 @@ pub fn build_block_template_with(
     if evicted > 0 {
         mempool.retain_valid(|e| !evict.contains(&e.tx.txid()));
     }
-    // SHA-256d: the header commits to the parent list sorted ascending
-    // (`sha256d::check_parents`). The PoWit section above was chosen on the
+    // kHeavyHash: the header commits to the parent list sorted ascending
+    // (`obb_pow::check_parents`). The PoWit section above was chosen on the
     // selected parent (`parents[0]`); nothing after this needs that order.
     let mut parents = parents;
-    if core::pow_scheme::node_sha256d_params().is_some() {
+    if core::pow_scheme::node_kheavy_params().is_some() {
         parents.sort_unstable();
     }
 
@@ -781,11 +781,11 @@ pub fn assemble_block(template: &BlockTemplate, coinbase: Transaction, timestamp
     Ok(block)
 }
 
-/// The header version of a block the node builds: the SHA-256d scheme's
+/// The header version of a block the node builds: the kHeavyHash scheme's
 /// block version (`0x20000000` on ObenBlock; BIP 320 lets miners roll bits
 /// 13 to 28 on top of it), 1 under GnB-SMH.
 pub fn header_version() -> u32 {
-    core::pow_scheme::node_sha256d_params().map_or(1, |p| p.block_version)
+    core::pow_scheme::node_kheavy_params().map_or(1, |p| p.block_version)
 }
 
 /// The template self-check on an assembled (not yet mined) block: every

@@ -2,7 +2,7 @@
 //! §10; the scenarios of reference/sim/partition_sim.py on ObenBlock
 //! regtest). Every block goes through the REAL acceptance pipeline
 //! (`accept::accept_block`, so `powit::block_state` and `apply_poci`) of
-//! real nodes, with real SHA-256d witness shares, real KES keys and v3
+//! real nodes, with real kHeavyHash witness shares, real KES keys and v3
 //! votes; nothing is synthetic.
 //!
 //! Two nodes share a chain until epoch 7 (PoW only for epochs 0..=3, `C_4`

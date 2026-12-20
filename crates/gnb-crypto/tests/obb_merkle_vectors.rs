@@ -6,7 +6,7 @@
 //! coinbase commitment carries the body commitment. Setting the scheme is
 //! irreversible, so this runs in its own test process (one test function).
 
-use gnb_crypto::core::pow_scheme::{self, PowScheme, Sha256dParams, OBB_BLOCK_VERSION};
+use gnb_crypto::core::pow_scheme::{self, PowScheme, KHeavyParams, OBB_BLOCK_VERSION};
 use gnb_crypto::core::{self, block_rules, Block, BlockHeader, MerkleRoot, Transaction, TxInput, TxOutput};
 use serde_json::Value;
 
@@ -118,7 +118,7 @@ fn obenblock_header_root_is_bitcoins_tree() {
     assert_eq!(gnb.body_merkle_root_at(0), block_rules::tx_merkle_root(&gnb.transactions, true));
     assert!(!block_rules::rules_apply(1, core::activation::NEVER));
 
-    pow_scheme::set_node_pow_scheme(PowScheme::Sha256d(Sha256dParams::obenblock_regtest(1_800_000_000))).unwrap();
+    pow_scheme::set_node_pow_scheme(PowScheme::KHeavyHash(KHeavyParams::obenblock_regtest(1_800_000_000))).unwrap();
 
     // The header root is Bitcoin's root of the txids at every activation
     // height, and the coinbase commitment carries the body commitment.

@@ -1,50 +1,50 @@
-//! The SHA-256d pool interface of `getblocktemplate` and `submitblock`
+//! The kHeavyHash pool interface of `getblocktemplate` and `submitblock`
 //! (ObenBlock, docs/DESIGN-obenblock.md §4.1, docs/OBENBLOCK-MINING.md).
 //!
-//! A Bitcoin ASIC hashes the 80-byte header
-//! `version ‖ parents_commitment ‖ merkle_root ‖ time ‖ bits ‖ nonce` and
-//! rolls the nonce, the BIP 320 version bits and the time. Stock Stratum V1
-//! firmware also rolls extranonce2 and rebuilds `merkle_root` itself as
-//! Bitcoin does: `SHA-256d(coinb1 ‖ extranonce1 ‖ extranonce2 ‖ coinb2)`
-//! folded up the job's merkle branch with `SHA-256d(cur ‖ sibling)`. That is
-//! ObenBlock's consensus header root (`core::pow_scheme::bitcoin_merkle_root`
-//! over the txids; the rest of the body is committed by the coinbase
-//! commitment), so a standard `mining.notify` mines ObenBlock unmodified.
+//! A kHeavyHash miner (Kaspa-class ASIC) is handed three things: the 32-byte
+//! `pre_pow_hash` of a candidate header (it commits to the version, the
+//! parents commitment, the Merkle root and the bits), the header `time`, and
+//! a target. It searches the 64-bit nonce of
+//! `kHeavyHash(pre_pow_hash, time, nonce)`. It cannot roll the version, the
+//! time or the coinbase itself: each of those changes the job (a new
+//! `pre_pow_hash` or `time` from the pool). Pools split work between miners
+//! by nonce prefix (Kaspa stratum's extranonce) or by coinbase extranonce.
 //! This module gives a pool what it needs:
 //!
-//! * [`template_fields`]: the `sha256d` object of `getblocktemplate`: the
-//!   header fields in their 80-byte order, the `bits` of the job's time and
-//!   the time window in which a rolled `ntime` keeps those bits
+//! * [`template_fields`]: the `kheavyhash` object of `getblocktemplate`: the
+//!   header fields in their 88-byte order, the `bits` of the job's time and
+//!   the time window in which a re-stamped `time` keeps those bits
 //!   ([`TimeWindow`], stall relief), and a header job on request;
 //! * [`header_job`]: on request (`getblocktemplate [{"header_job": {...}}]`),
-//!   a complete candidate block paying a pool's script, its 80-byte header,
-//!   the coinbase split around an [`EXTRANONCE_LEN`]-byte extranonce
-//!   (`coinb1 ‖ extranonce ‖ coinb2`), the Bitcoin merkle branch and the
-//!   fields of a Stratum V1 `mining.notify` ([`HeaderJob::stratum_json`];
-//!   reference: `reference/obb_job.py`);
+//!   a complete candidate block paying a pool's script, its 88-byte header,
+//!   its `pre_pow_hash`, and the coinbase split around an
+//!   [`EXTRANONCE_LEN`]-byte extranonce (`coinb1 ‖ extranonce ‖ coinb2`)
+//!   with the Merkle branch, so a pool can derive per-worker jobs (each
+//!   with its own `pre_pow_hash`) without asking the node again
+//!   (reference: `reference/obb_job.py`);
 //! * [`apply_submit_solution`]: `submitblock [block_hex, {"version", "time",
-//!   "nonce"[, "extranonce"]}]` writes a share's rolled header fields (and
-//!   its extranonce) into the block of its job before the usual submission
+//!   "nonce"[, "extranonce"]}]` writes a solution's header fields (and its
+//!   extranonce) into the block of its job before the usual submission
 //!   path.
 //!
 //! Nothing here is consensus: a block is judged by the same acceptance path
-//! whatever produced it. Under GnB-SMH (no SHA-256d scheme set)
+//! whatever produced it. Under GnB-SMH (no kHeavyHash scheme set)
 //! [`template_fields`] is `null` and [`apply_submit_solution`] ignores its
 //! argument, exactly as before.
 
 use serde_json::{json, Value};
 
-use crate::core::pow_scheme::{self, Sha256dParams};
+use crate::core::pow_scheme::{self, KHeavyParams};
 use crate::core::{self, Block, MerkleRoot, Transaction, TxInput};
 use crate::template::{self, BlockTemplate};
-use gnb_smh::sha256d;
+use gnb_smh::obb_pow;
 
 /// Bytes of the extranonce a header job's coinbase carries: stratum's
 /// `extranonce1 ‖ extranonce2` (a pool picks the split, e.g. 4 + 4).
 pub const EXTRANONCE_LEN: usize = 8;
 
 /// Miner bytes of a header job's coinbase before the extranonce, after the
-/// 80-byte coinbase commitment.
+/// coinbase commitment.
 pub const COINBASE_TAG: &[u8] = b"/obb/";
 
 /// The `merkle_rule` of an ObenBlock template: Bitcoin's SHA-256d tree.
@@ -57,22 +57,22 @@ pub fn merkle_rule(tmpl: &BlockTemplate) -> Result<&'static str, String> {
         return Err("header jobs need the hardening block rules at the template height \
                     (ObenBlock applies them from genesis)".into());
     }
-    if pow_scheme::node_sha256d_params().is_none() {
-        return Err("header jobs need the SHA-256d proof-of-work scheme".into());
+    if pow_scheme::node_kheavy_params().is_none() {
+        return Err("header jobs need the kHeavyHash proof-of-work scheme".into());
     }
     Ok(MERKLE_RULE)
 }
 
 /// The Bitcoin merkle branch of a block built from `tmpl`: the siblings of
 /// the coinbase (position 0) bottom-up, in the byte order they are hashed
-/// in (stratum's `merkle_branch`).
+/// in.
 pub fn merkle_branch(tmpl: &BlockTemplate) -> Vec<[u8; 32]> {
     tmpl.coinbase_merkle_branch()
 }
 
 /// The header Merkle root of a block built from `tmpl` whose coinbase has
 /// txid `coinbase_txid`: `cur = coinbase_txid; cur = SHA-256d(cur ‖ s)` for
-/// each `s` of [`merkle_branch`] (exactly what stratum firmware computes).
+/// each `s` of [`merkle_branch`].
 pub fn header_merkle_root(tmpl: &BlockTemplate, coinbase_txid: &[u8; 32]) -> Result<MerkleRoot, String> {
     merkle_rule(tmpl)?;
     Ok(core::block_rules::merkle_root_from_coinbase_branch(coinbase_txid, &merkle_branch(tmpl), false))
@@ -84,7 +84,7 @@ pub fn header_merkle_root(tmpl: &BlockTemplate, coinbase_txid: &[u8; 32]) -> Res
 /// has exactly those bits (same relief step, at or after the parents, at
 /// most `MAX_FUTURE_SECS` ahead of the answering node's clock). A pool must
 /// fetch a new job when its clock passes `maxtime` (the next step makes the
-/// target easier) and must never roll `ntime` outside the window.
+/// target easier) and must never stamp a job outside the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TimeWindow {
     pub curtime: u64,
@@ -102,11 +102,11 @@ pub struct TimeWindow {
 /// [`TimeWindow`] of a job from `tmpl` cut on a node whose clock reads `now`.
 pub fn time_window(tmpl: &BlockTemplate, now: u64) -> TimeWindow {
     let parent = tmpl.parent_timestamp;
-    let curtime = now.max(parent).min(u32::MAX as u64);
+    let curtime = now.max(parent);
     let liveness_height = core::liveness::liveness_activation_height();
     let bits = core::liveness::relieve_at(tmpl.bits, parent, tmpl.height, curtime, tmpl.activation_height,
                                           liveness_height);
-    let future = now.saturating_add(core::MAX_FUTURE_SECS).min(u32::MAX as u64);
+    let future = now.saturating_add(core::MAX_FUTURE_SECS);
     if !core::activation::is_active_at(tmpl.height, liveness_height) {
         return TimeWindow { curtime, mintime: parent, maxtime: future.max(curtime), bits, relief_step: 0,
                             next_bits_time: None };
@@ -129,14 +129,14 @@ pub fn time_window(tmpl: &BlockTemplate, now: u64) -> TimeWindow {
     }
 }
 
-/// The `sha256d` object of `getblocktemplate` (`Value::Null` under GnB-SMH):
-/// the 80-byte header fields of `tmpl`, the time window, and a header job
+/// The `kheavyhash` object of `getblocktemplate` (`Value::Null` under GnB-SMH):
+/// the 88-byte header fields of `tmpl`, the time window, and a header job
 /// when `request` (the call's params) asks for one ([`header_job_request`]).
 /// `bits` and `target` are those of `curtime` (stall relief applied, the
 /// same as the top-level `bits` and the header job's); `asert_bits` is the
 /// template's ASERT value before relief.
 pub fn template_fields(tmpl: &BlockTemplate, request: Option<&Value>, now: u64) -> Result<Value, String> {
-    let Some(params) = pow_scheme::node_sha256d_params() else { return Ok(Value::Null) };
+    let Some(params) = pow_scheme::node_kheavy_params() else { return Ok(Value::Null) };
     let job = match header_job_request(request)? {
         None => Value::Null,
         Some((spk, extranonce)) => {
@@ -144,19 +144,17 @@ pub fn template_fields(tmpl: &BlockTemplate, request: Option<&Value>, now: u64) 
             header_job(tmpl, &params, &spk, extranonce, now)?.to_json()
         }
     };
-    let commitment = sha256d::parents_commitment(&tmpl.parents);
-    let mut display = commitment;
-    display.reverse();
+    let commitment = obb_pow::parents_commitment(&tmpl.parents);
     let rule = merkle_rule(tmpl).unwrap_or("unsupported");
     let w = time_window(tmpl, now);
     Ok(json!({
-        "header_layout": "u32le version | parents_commitment[32] | merkle_root[32] | u32le time | u32le bits | u32le nonce",
+        "header_layout": "u32le version | parents_commitment[32] | merkle_root[32] | u64le time | u32le bits | u64le nonce",
+        "pre_pow_layout": "sha256d(\"OBB-PREPOW-v1\" | u32le version | parents_commitment[32] | merkle_root[32] | u32le bits)",
+        "pow": "kheavyhash(pre_pow_hash, time, nonce) <= target",
         "version": params.block_version,
-        "version_rolling_mask": format!("{:08x}", sha256d::BIP320_VERSION_MASK),
-        // In header byte order; `previousblockhash` is the same 32 bytes
-        // reversed, the order Bitcoin's getblocktemplate displays.
+        "version_rolling_mask": format!("{:08x}", obb_pow::BIP320_VERSION_MASK),
+        // In header byte order.
         "parents_commitment": hex::encode(commitment),
-        "previousblockhash": hex::encode(display),
         "bits": format!("{:08x}", w.bits),
         "target": hex::encode(core::bits_to_target(w.bits)),
         "asert_bits": format!("{:08x}", tmpl.bits),
@@ -165,7 +163,7 @@ pub fn template_fields(tmpl: &BlockTemplate, request: Option<&Value>, now: u64) 
         "maxtime": w.maxtime,
         "relief_step": w.relief_step,
         "next_bits_time": w.next_bits_time,
-        "noncerange": "00000000ffffffff",
+        "noncerange": "0000000000000000ffffffffffffffff",
         "merkle_root_rule": rule,
         "merkle_branch": merkle_branch(tmpl).iter().map(hex::encode).collect::<Vec<_>>(),
         "extranonce_bytes": EXTRANONCE_LEN,
@@ -208,7 +206,7 @@ fn parse_extranonce(v: &Value) -> Result<[u8; EXTRANONCE_LEN], String> {
 #[derive(Clone, Debug)]
 pub struct HeaderJob {
     pub block: Block,
-    pub header: [u8; sha256d::POW_HEADER_LEN],
+    pub header: [u8; obb_pow::POW_HEADER_LEN],
     /// Coinbase wire bytes (`Transaction::to_wire_bytes(true)`, which the
     /// txid hashes) before the extranonce.
     pub coinb1: Vec<u8>,
@@ -217,24 +215,15 @@ pub struct HeaderJob {
     pub extranonce: [u8; EXTRANONCE_LEN],
     /// Siblings of the coinbase in Bitcoin's tree, bottom-up.
     pub merkle_branch: Vec<[u8; 32]>,
-    /// The `ntime` window that keeps `block.header.bits`.
+    /// The time window that keeps `block.header.bits`.
     pub window: TimeWindow,
-}
-
-/// Stratum's `prevhash` encoding of 32 header bytes: each 4-byte word
-/// byte-reversed (the order stock firmware swaps back into the header).
-pub fn stratum_prevhash(header_bytes: &[u8; 32]) -> String {
-    let mut out = [0u8; 32];
-    for (dst, src) in out.chunks_exact_mut(4).zip(header_bytes.chunks_exact(4)) {
-        dst.copy_from_slice(&[src[3], src[2], src[1], src[0]]);
-    }
-    hex::encode(out)
 }
 
 impl HeaderJob {
     pub fn to_json(&self) -> Value {
         json!({
             "header": hex::encode(self.header),
+            "pre_pow_hash": hex::encode(self.block.header.obb_pre_pow_hash()),
             "block": hex::encode(self.block.to_wire_bytes()),
             "merkle_root": hex::encode(self.block.header.merkle_root.0),
             "time": self.block.header.timestamp,
@@ -246,42 +235,8 @@ impl HeaderJob {
             "extranonce": hex::encode(self.extranonce),
             "merkle_branch": self.merkle_branch.iter().map(hex::encode).collect::<Vec<_>>(),
             "coinbase_txid": hex::encode(self.block.transactions[0].txid()),
-            "stratum": self.stratum_json(),
         })
     }
-
-    /// The parameters of a Stratum V1 `mining.notify` for this job, in
-    /// stratum's encodings (docs/OBENBLOCK-MINING.md §4.1): `prevhash`
-    /// word-swapped, `version` / `nbits` / `ntime` as big-endian hex of the
-    /// u32, `merkle_branch` in hashing byte order, and the extranonce size
-    /// the pool splits into `extranonce1` (`mining.subscribe`) and
-    /// `extranonce2_size`.
-    pub fn stratum_json(&self) -> Value {
-        stratum_object(&self.header, &self.coinb1, &self.coinb2, &self.merkle_branch, &self.window)
-    }
-}
-
-/// The `stratum` object of a header job from its parts: the nonce-0 header
-/// (its version, parents commitment, time and bits), the coinbase split, the
-/// branch and the time window ([`HeaderJob::stratum_json`]).
-pub fn stratum_object(header: &[u8; sha256d::POW_HEADER_LEN], coinb1: &[u8], coinb2: &[u8], branch: &[[u8; 32]],
-                      window: &TimeWindow) -> Value {
-    let mut prev = [0u8; 32];
-    prev.copy_from_slice(&header[4..36]);
-    let word = |at: usize| u32::from_le_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]);
-    json!({
-        "prevhash": stratum_prevhash(&prev),
-        "coinb1": hex::encode(coinb1),
-        "coinb2": hex::encode(coinb2),
-        "merkle_branch": branch.iter().map(hex::encode).collect::<Vec<_>>(),
-        "version": format!("{:08x}", word(0)),
-        "nbits": format!("{:08x}", word(72)),
-        "ntime": format!("{:08x}", word(68)),
-        "extranonce_size": EXTRANONCE_LEN,
-        "ntime_min": window.mintime,
-        "ntime_max": window.maxtime,
-        "version_rolling_mask": format!("{:08x}", sha256d::BIP320_VERSION_MASK),
-    })
 }
 
 /// Build the [`HeaderJob`] of `tmpl` paying `script_pubkey` (an output kind
@@ -292,7 +247,7 @@ pub fn stratum_object(header: &[u8; sha256d::POW_HEADER_LEN], coinb1: &[u8], coi
 /// txid and root.
 pub fn header_job(
     tmpl: &BlockTemplate,
-    params: &Sha256dParams,
+    params: &KHeavyParams,
     script_pubkey: &[u8],
     extranonce: [u8; EXTRANONCE_LEN],
     now: u64,
@@ -303,8 +258,8 @@ pub fn header_job(
             "coinbase script_pubkey ({} bytes) is not a supported output (a 20-byte key hash or a 33-byte spend policy)",
             script_pubkey.len()));
     }
-    sha256d::check_parents(&tmpl.parents, core::MAX_PARENTS)
-        .map_err(|e| format!("template parents are not in SHA-256d header order: {e}"))?;
+    obb_pow::check_parents(&tmpl.parents, core::MAX_PARENTS)
+        .map_err(|e| format!("template parents are not in header order: {e}"))?;
     let window = time_window(tmpl, now);
     let mut script_sig = COINBASE_TAG.to_vec();
     script_sig.extend_from_slice(&extranonce);
@@ -319,13 +274,13 @@ pub fn header_job(
     if block.header.bits != window.bits {
         return Err("internal: job bits differ from the time window's".into());
     }
-    let header = block.header.sha256d_pow_bytes().map_err(|e| format!("header does not fit 80 bytes: {e}"))?;
+    let header = block.header.obb_header_bytes();
     let (coinb1, coinb2) = split_coinbase(&block.transactions[0])?;
     let txid = block.transactions[0].txid();
     let mut joined = coinb1.clone();
     joined.extend_from_slice(&extranonce);
     joined.extend_from_slice(&coinb2);
-    if sha256d::sha256d(&joined) != txid {
+    if obb_pow::sha256d(&joined) != txid {
         return Err("internal: coinbase split does not reproduce the coinbase txid".into());
     }
     if header_merkle_root(tmpl, &txid)? != block.header.merkle_root {
@@ -360,43 +315,58 @@ pub fn split_coinbase(cb: &Transaction) -> Result<(Vec<u8>, Vec<u8>), String> {
     Ok((a[..first].to_vec(), a[first + EXTRANONCE_LEN..].to_vec()))
 }
 
-/// The header fields a share rolls, and the extranonce of a stratum share.
+/// The header fields of a solution, and the coinbase extranonce of its job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeaderSolution {
     pub version: u32,
-    pub time: u32,
-    pub nonce: u32,
-    /// `extranonce1 ‖ extranonce2` of the share (`None`: the job's own).
+    pub time: u64,
+    pub nonce: u64,
+    /// The coinbase extranonce of the solved job (`None`: the block's own).
     pub extranonce: Option<[u8; EXTRANONCE_LEN]>,
 }
 
-/// Parse `{"version": u32, "time": u32, "nonce": u32[, "extranonce": hex]}`
-/// (the first three required, no other field).
+/// A u64 given as a JSON integer or as a hex string of 1 to 16 digits (for
+/// clients whose numbers lose precision above 2^53).
+fn parse_u64(v: &Value) -> Option<u64> {
+    match v {
+        Value::Number(n) => n.as_u64(),
+        Value::String(s) if !s.is_empty() && s.len() <= 16 && s.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            u64::from_str_radix(s, 16).ok()
+        }
+        _ => None,
+    }
+}
+
+/// Parse `{"version": u32, "time": u64, "nonce": u64[, "extranonce": hex]}`
+/// (the first three required, no other field; `time` and `nonce` may be hex
+/// strings, [`parse_u64`]).
 pub fn parse_solution(v: &Value) -> Result<HeaderSolution, String> {
     let obj = v.as_object().ok_or("solution must be an object {version, time, nonce[, extranonce]}")?;
     if let Some(k) = obj.keys().find(|k| !matches!(k.as_str(), "version" | "time" | "nonce" | "extranonce")) {
         return Err(format!("solution: unknown field {k:?}"));
     }
-    let field = |name: &str| -> Result<u32, String> {
-        obj.get(name).and_then(Value::as_u64).and_then(|x| u32::try_from(x).ok())
-            .ok_or_else(|| format!("solution.{name} must be an integer in 0..=4294967295"))
+    let version = obj.get("version").and_then(Value::as_u64).and_then(|x| u32::try_from(x).ok())
+        .ok_or("solution.version must be an integer in 0..=4294967295")?;
+    let wide = |name: &str| -> Result<u64, String> {
+        obj.get(name).and_then(parse_u64)
+            .ok_or_else(|| format!("solution.{name} must be a u64 (an integer, or 1 to 16 hex digits)"))
     };
     let extranonce = match obj.get("extranonce") {
         None => None,
         Some(v) => Some(parse_extranonce(v).map_err(|e| format!("solution.{e}"))?),
     };
-    Ok(HeaderSolution { version: field("version")?, time: field("time")?, nonce: field("nonce")?, extranonce })
+    Ok(HeaderSolution { version, time: wide("time")?, nonce: wide("nonce")?, extranonce })
 }
 
-/// `submitblock`'s optional second parameter under the SHA-256d scheme:
-/// write the share's rolled `version`, `time` and `nonce` into `block` (the
+/// `submitblock`'s optional second parameter under the kHeavyHash scheme:
+/// write the solution's `version`, `time` and `nonce` into `block` (the
 /// block of its header job) and, with `extranonce`, replace the last
 /// [`EXTRANONCE_LEN`] bytes of the coinbase `script_sig` (which must follow
 /// [`COINBASE_TAG`], as in every header job) and recompute the header root.
 /// The block is then judged as any other. Under GnB-SMH, or with no second
 /// parameter (or `null`), the block is unchanged.
 pub fn apply_submit_solution(block: &mut Block, solution: Option<&Value>) -> Result<(), String> {
-    if pow_scheme::node_sha256d_params().is_none() {
+    if pow_scheme::node_kheavy_params().is_none() {
         return Ok(());
     }
     let Some(v) = solution.filter(|v| !v.is_null()) else { return Ok(()) };
@@ -412,8 +382,8 @@ pub fn apply_submit_solution(block: &mut Block, solution: Option<&Value>) -> Res
         block.header.merkle_root = block.body_merkle_root();
     }
     block.header.version = s.version;
-    block.header.timestamp = s.time as u64;
-    block.header.nonce = s.nonce as u64;
+    block.header.timestamp = s.time;
+    block.header.nonce = s.nonce;
     Ok(())
 }
 
@@ -424,12 +394,18 @@ mod tests {
     #[test]
     fn solution_parsing_is_strict() {
         let ok = json!({"version": 0x2000_2000u32, "time": 1_800_000_000u32, "nonce": 7});
+        let wide = json!({"version": 1, "time": "6b49d200", "nonce": "ffffffffffffffff"});
+        assert_eq!(parse_solution(&wide), Ok(HeaderSolution { version: 1, time: 1_800_000_000, nonce: u64::MAX, extranonce: None }));
+        assert_eq!(parse_solution(&json!({"version": 1, "time": 2, "nonce": u64::MAX})).unwrap().nonce, u64::MAX);
         assert_eq!(parse_solution(&ok), Ok(HeaderSolution { version: 0x2000_2000, time: 1_800_000_000, nonce: 7, extranonce: None }));
         let en = json!({"version": 1, "time": 2, "nonce": 3, "extranonce": "0001020304050607"});
         assert_eq!(parse_solution(&en).unwrap().extranonce, Some([0, 1, 2, 3, 4, 5, 6, 7]));
         for bad in [
             json!({"version": 1, "time": 2}),
-            json!({"version": 1, "time": 2, "nonce": 4_294_967_296u64}),
+            json!({"version": 4_294_967_296u64, "time": 2, "nonce": 3}),
+            json!({"version": 1, "time": 2, "nonce": "10000000000000000"}),
+            json!({"version": 1, "time": 2, "nonce": "0x1"}),
+            json!({"version": 1, "time": 2, "nonce": ""}),
             json!({"version": -1, "time": 2, "nonce": 3}),
             json!({"version": "1", "time": 2, "nonce": 3}),
             json!({"version": 1, "time": 2, "nonce": 3, "extra": 0}),
@@ -438,16 +414,6 @@ mod tests {
         ] {
             assert!(parse_solution(&bad).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn stratum_prevhash_swaps_each_word() {
-        // slush's stratum example: display hash
-        // 00000000440b921e1b77c6c0487ae5616de67f788f44ae2a5af6e2194d16b6f8.
-        let mut header_order: [u8; 32] =
-            hex::decode("00000000440b921e1b77c6c0487ae5616de67f788f44ae2a5af6e2194d16b6f8").unwrap().try_into().unwrap();
-        header_order.reverse();
-        assert_eq!(stratum_prevhash(&header_order), "4d16b6f85af6e2198f44ae2a6de67f78487ae5611b77c6c0440b921e00000000");
     }
 
     #[test]
@@ -471,7 +437,7 @@ mod tests {
         }
     }
 
-    /// The lib test binary runs GnB-SMH: the SHA-256d interface is inert.
+    /// The lib test binary runs GnB-SMH: the kHeavyHash interface is inert.
     #[test]
     fn inert_under_gnb_smh() {
         let mut b = core::genesis_block();

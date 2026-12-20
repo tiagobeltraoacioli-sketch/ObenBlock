@@ -1,5 +1,5 @@
 // ObenBlock specifics of the explorer views, the wallet page and the Worker:
-// SHA-256d difficulty and hashrate units, PoWit finality views (hostile data
+// kHeavyHash difficulty and hashrate units, PoWit finality views (hostile data
 // stays inert), the wallet's node-network guard, OBB_* configuration and the
 // obenblock.xyz redirects.
 // node --test site/tests/*.test.mjs
@@ -13,6 +13,7 @@ import { installOrigins, envFor, N1 } from "./fake-origin.mjs";
 const EVIL = `"><img src=x onerror=alert(1)><script>alert(2)</script>" onmouseover="alert(3)`;
 const H = "ab".repeat(32);
 const H2 = "cd".repeat(32);
+const H3 = "ef".repeat(32);
 const A = "obb1q" + "cd".repeat(24);
 
 function assertInert(markup, where) {
@@ -22,11 +23,11 @@ function assertInert(markup, where) {
   }
 }
 
-test("SHA-256d difficulty is on Bitcoin's scale and hashrate reaches ASIC units", () => {
+test("kHeavyHash difficulty is relative to the pow limit and hashrate reaches ASIC units", () => {
   // The target of bits 0x1d00ffff (ObenBlock's pow limit) is difficulty 1.
   assert.equal(V.targetDifficulty("00000000ffff" + "0".repeat(52)), 1);
   assert.equal(V.targetDifficulty("0x00000000ffff" + "0".repeat(52)), 1);
-  // Bitcoin bits 0x1c00ffff: 256.
+  // Bits 0x1c00ffff: 256.
   assert.equal(V.targetDifficulty("0000000000ffff" + "0".repeat(50)), 256);
   for (const bad of ["", "zz", EVIL, null, "0"]) assert.equal(V.targetDifficulty(bad), 0, String(bad));
   assert.equal(V.hashrate(1.2e18), "1.20 EH/s");
@@ -40,12 +41,12 @@ test("SHA-256d difficulty is on Bitcoin's scale and hashrate reaches ASIC units"
 
 test("finality views render forged data inertly", () => {
   const block = {
-    hash: H, height: 7, colour: "chain", finality: EVIL, finalized_height: EVIL, pow_hash: EVIL, version: EVIL,
+    hash: H, height: 7, colour: "chain", finality: EVIL, finalized_height: EVIL, id_display: EVIL, pow_hash: EVIL, version: EVIL,
     bits: "0x1d00ffff", difficulty: 1, parents: [], mergeset_blues: [], mergeset_reds: [], transactions: [],
   };
   const full = { powit: { shares: EVIL, attestations: [{ witness: EVIL, source: { slot: EVIL }, target: EVIL, kes_epoch: EVIL }], evidence: [EVIL] } };
   assertInert(V.blockPage(block, full), "blockPage with PoWit");
-  assertInert(V.blockPage({ ...block, finality: "finalized", pow_hash: H2 }, { powit: EVIL }), "blockPage with forged powit");
+  assertInert(V.blockPage({ ...block, finality: "finalized", id_display: H2 }, { powit: EVIL }), "blockPage with forged powit");
   const pw = {
     finalized: { slot: EVIL, hash: EVIL, block_height: EVIL }, justified: EVIL, tip_height: EVIL, epoch: EVIL,
     params: { epoch_len: EVIL, checkpoint_interval: EVIL, max_witnesses: EVIL, window_epochs: EVIL },
@@ -64,12 +65,14 @@ test("finality views render forged data inertly", () => {
   assertInert(V.addressPage(A, { items: [{ height: 1, txid: H, direction: "in", amount: "1", finality: EVIL }] }, null, 0, 25), "addressPage");
 });
 
-test("valid finality and SHA-256d data render", () => {
-  const b = String(V.blockPage({ hash: H, height: 9, colour: "chain", finality: "finalized", finalized_height: 12, pow_hash: H2,
+test("valid finality and kHeavyHash block data render", () => {
+  const b = String(V.blockPage({ hash: H, height: 9, colour: "chain", finality: "finalized", finalized_height: 12, id_display: H2, pow_hash: H3,
     version: 0x20000000, nonce: 5, bits: "0x1d00ffff", difficulty: 1, parents: [], mergeset_blues: [], mergeset_reds: [], transactions: [] },
   { powit: { shares: [{}, {}], attestations: [{ witness: "ee".repeat(32), source: { slot: 96 }, target: { slot: 112 }, kes_epoch: 4 }], evidence: [] } }));
   assert.ok(b.includes("Finalized by PoWit"));
-  assert.ok(b.includes(H2), "the PoW hash in Bitcoin byte order");
+  assert.ok(b.includes(H2) && b.includes("Block id (reversed)"), "the block id in reversed byte order");
+  assert.ok(!b.includes(H3) && !b.includes("PoW hash"), "no pow_hash row: the API returns none, and the id is not the proof");
+  assert.ok(b.includes("kHeavyHash · 88-byte header"));
   assert.ok(b.includes("0x20000000"));
   assert.ok(b.includes("slot 96 → 112"));
   const pending = String(V.blockPage({ hash: H, height: 20, colour: "chain", finality: "pending", finalized_height: 12, parents: [], transactions: [] }));

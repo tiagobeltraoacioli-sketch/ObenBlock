@@ -1,14 +1,15 @@
-"""ObenBlock witness shares on SHA-256d and the long witness window --
+"""ObenBlock witness shares on kHeavyHash and the long witness window --
 executable reference specification.
 
 docs/DESIGN-obenblock.md §6. This file is the normative definition of the
-SHA-256d share (job chunk selection, job commitment, 80-byte share header,
+kHeavyHash share (job chunk selection, job commitment, share pre-pow hash,
 share target, work, id, wire encoding and the order of its checks) and of
-ObenBlock's witness-weight window. `crates/gnb-crypto/src/core/witness_share/sha256d.rs`
+ObenBlock's witness-weight window. `crates/gnb-crypto/src/core/witness_share/kheavy.rs`
 and `core::powit::obenblock_window` must reproduce `obb_shares_vectors.json`
 exactly (`crates/gnb-crypto/tests/obb_share_vectors.rs`). Written from the
-specification with hashlib only; compact bits are GnB's (`gnb_difficulty.py`),
-SHA-256d, the 80-byte layout and work are `obb_pow.py`'s, the witness set is
+specification with the standard library only; compact bits are GnB's
+(`gnb_difficulty.py`), SHA-256d and work are `obb_pow.py`'s, kHeavyHash is
+`kheavyhash.py`'s (Kaspa's function), the witness set is
 `powit_reference.py`'s.
 
     python3 reference/obb_shares.py            # regenerate obb_shares_vectors.json
@@ -21,24 +22,31 @@ SHA-256d, the 80-byte layout and work are `obb_pow.py`'s, the witness set is
                                     || u64le(job_nonce) || u8(k))[0:8]) mod n_chunks      k = 0..7
     job_commitment = SHA-256d("OBB-WSHARE-v1/job" || attested || witness || SHA-256d(payout)
                               || u64le(job_nonce) || chunk[idx_0] || ... || chunk[idx_7])
-    share_header   = u32le(version) || attested || job_commitment || u32le(time)
-                     || u32le(bits) || u32le(nonce)                                       80 bytes
+    share_pre_pow  = SHA-256d("OBB-WSHARE-v1/pre" || u32le(version) || attested
+                              || job_commitment || u32le(bits))
     share_target   = min(target(bits) * 16, 2^256 - 1)
-    valid         <=> le256(SHA-256d(share_header)) <= share_target
+    valid         <=> le256(kHeavyHash(share_pre_pow, time, nonce)) <= share_target
     work           = floor(2^256 / (share_target + 1))
     share_id       = SHA-256d("OBB-WSHARE-v1/id" || attested || witness || SHA-256d(payout)
                               || u32le(bits) || u64le(job_nonce) || u32le(version)
-                              || u32le(time) || u32le(nonce))
+                              || u32le(time) || u64le(nonce))
     wire           = attested || witness || varint(len(payout)) || payout || u32le(bits)
-                     || u64le(job_nonce) || u32le(version) || u32le(time) || u32le(nonce)
+                     || u64le(job_nonce) || u32le(version) || u32le(time) || u64le(nonce)
+
+The share proof is kHeavyHash over the same three values a block proof uses
+(a 32-byte pre-pow hash, a time, a 64-bit nonce), so a device that mines
+blocks mines shares; there is no share header. The pre-pow tag differs from a
+block's ("OBB-PREPOW-v1"), so a share proof is never a block proof.
 
 Checks, in this order (the first failing one names the verdict, the Rust
 `ShareError` variant): payout longer than 128 bytes (PayoutTooLong); no
-SHA-256d header fields (WrongScheme); attested differs from the attested
-block's id (WrongAttestedBlock); bits differ from the attested block's
-(WrongBits); version & ~0x1fffe000 != block version (Version, BIP 320);
-time != the attested block's timestamp (WrongTime); target(bits) == 0
-(BadTarget); the header misses the share target (InsufficientWork).
+kHeavyHash fields (WrongScheme); attested differs from the attested block's
+id (WrongAttestedBlock); bits differ from the attested block's (WrongBits);
+version != block version, exactly, no free bits (Version); nonce > 2^48 - 1
+(NonceRange); time != the attested block's timestamp (WrongTime; time is a
+u32); target(bits) == 0 (BadTarget); the proof misses the share target
+(InsufficientWork). The exact version, the fixed time and the 48-bit nonce
+keep one job (one set of eight chunks) at 2^48 attempts.
 
 Window: W(e) as in powit_reference.py with window_epochs = ban_epochs = 112
 (28 days of 6-hour epochs) on ObenBlock mainnet's clock.
@@ -51,6 +59,7 @@ import json
 from pathlib import Path
 
 import gnb_difficulty as d
+import kheavyhash as kh
 import obb_pow as o
 import powit_reference as pr
 
@@ -58,7 +67,9 @@ VECTOR_FILE = Path(__file__).with_name("obb_shares_vectors.json")
 
 DS_IDX = b"OBB-WSHARE-v1/idx"
 DS_JOB = b"OBB-WSHARE-v1/job"
+DS_PRE = b"OBB-WSHARE-v1/pre"
 DS_ID = b"OBB-WSHARE-v1/id"
+SHARE_NONCE_MAX = (1 << 48) - 1
 SHARE_TARGET_SHIFT = 4
 SAMPLE_CHUNKS = 8
 CHUNK_BYTES = 64
@@ -93,8 +104,9 @@ def job_commitment(attested: bytes, witness: bytes, payout: bytes, job_nonce: in
                    + b"".join(chunk(stream, i) for i in idx))
 
 
-def share_header(version: int, attested: bytes, job: bytes, time: int, bits: int, nonce: int) -> bytes:
-    return o.pow_header(version, attested, job, time, bits, nonce)
+def share_pre_pow(version: int, attested: bytes, job: bytes, bits: int) -> bytes:
+    assert len(attested) == 32 and len(job) == 32
+    return sha256d(DS_PRE + version.to_bytes(4, "little") + attested + job + bits.to_bytes(4, "little"))
 
 
 def share_target(block_target: int) -> int:
@@ -104,7 +116,7 @@ def share_target(block_target: int) -> int:
 def share_id(s: dict) -> bytes:
     return sha256d(DS_ID + s["attested"] + s["witness"] + sha256d(s["payout"]) + s["bits"].to_bytes(4, "little")
                    + s["job_nonce"].to_bytes(8, "little") + s["version"].to_bytes(4, "little")
-                   + s["time"].to_bytes(4, "little") + s["nonce"].to_bytes(4, "little"))
+                   + s["time"].to_bytes(4, "little") + s["nonce"].to_bytes(8, "little"))
 
 
 def varint(n: int) -> bytes:
@@ -120,18 +132,22 @@ def varint(n: int) -> bytes:
 def wire(s: dict) -> bytes:
     return (s["attested"] + s["witness"] + varint(len(s["payout"])) + s["payout"] + s["bits"].to_bytes(4, "little")
             + s["job_nonce"].to_bytes(8, "little") + s["version"].to_bytes(4, "little")
-            + s["time"].to_bytes(4, "little") + s["nonce"].to_bytes(4, "little"))
+            + s["time"].to_bytes(4, "little") + s["nonce"].to_bytes(8, "little"))
 
 
-def header_of(s: dict, stream: bytes) -> bytes:
+def pre_pow_of(s: dict, stream: bytes) -> bytes:
     job = job_commitment(s["attested"], s["witness"], s["payout"], s["job_nonce"], stream)
-    return share_header(s["version"], s["attested"], job, s["time"], s["bits"], s["nonce"])
+    return share_pre_pow(s["version"], s["attested"], job, s["bits"])
+
+
+def pow_hash_of(s: dict, stream: bytes) -> bytes | None:
+    return kh.kheavyhash(pre_pow_of(s, stream), s["time"], s["nonce"])
 
 
 def verify(s: dict, attested: dict, block_version: int = o.BLOCK_VERSION) -> tuple[str | None, int]:
     """(None, work) if the share is valid against the attested block's parts
     (id, bits, timestamp, stream), else (the first failing check, 0). A
-    share without header fields has s["version"] is None."""
+    share without kHeavyHash fields has s["version"] is None."""
     if len(s["payout"]) > MAX_PAYOUT_SCRIPT:
         return "PayoutTooLong", 0
     if s.get("version") is None:
@@ -140,15 +156,17 @@ def verify(s: dict, attested: dict, block_version: int = o.BLOCK_VERSION) -> tup
         return "WrongAttestedBlock", 0
     if s["bits"] != attested["bits"]:
         return "WrongBits", 0
-    if not o.version_ok(s["version"], block_version):
+    if s["version"] != block_version:
         return "Version", 0
+    if s["nonce"] > SHARE_NONCE_MAX:
+        return "NonceRange", 0
     if s["time"] != attested["timestamp"]:
         return "WrongTime", 0
     bt = d.bits_to_target_or_zero(s["bits"])
     if bt == 0:
         return "BadTarget", 0
     t = share_target(bt)
-    if not o.meets_target(sha256d(header_of(s, attested["stream"])), t):
+    if not o.meets_target(pow_hash_of(s, attested["stream"]), t):
         return "InsufficientWork", 0
     return None, o.work(t)
 
@@ -184,10 +202,10 @@ def job_cases() -> list:
     return out
 
 
-def grind(s: dict, attested: dict) -> dict:
+def grind(s: dict, attested: dict, step: int = 1) -> dict:
     s = dict(s)
     while verify(s, attested)[0] == "InsufficientWork":
-        s["nonce"] += 1
+        s["nonce"] += step
     return s
 
 
@@ -201,8 +219,8 @@ def share_cases() -> list:
                     "stream": stream}
         base = {"attested": attested["id"], "witness": rng.bytes(20), "payout": rng.bytes(1 + rng.below(30)),
                 "bits": bits, "job_nonce": rng.below(1 << 64),
-                "version": o.BLOCK_VERSION | (rng.below(1 << 16) << 13 if i % 2 else 0),
-                "time": attested["timestamp"], "nonce": rng.below(1 << 31)}
+                "version": o.BLOCK_VERSION,
+                "time": attested["timestamp"], "nonce": rng.below(1 << (47 if i % 2 else 31))}
         good = grind(base, attested) if bits != o.POW_LIMIT_BITS else base
         variants = [("mined" if bits != o.POW_LIMIT_BITS else "mainnet-unmined", good)]
         if i == 0:
@@ -212,13 +230,19 @@ def share_cases() -> list:
                 ("other-attested", dict(good, attested=bytes(32))),
                 ("other-bits", dict(good, bits=o.POW_LIMIT_BITS)),
                 ("version-bit-12", dict(good, version=good["version"] | 0x1000)),
+                ("version-bit-13-not-free", dict(good, version=good["version"] | 0x2000)),
                 ("version-bit-30", dict(good, version=good["version"] | 0x4000_0000)),
+                ("version-and-nonce-range", dict(good, version=1, nonce=SHARE_NONCE_MAX + 1)),
+                ("nonce-2^48", dict(good, nonce=SHARE_NONCE_MAX + 1)),
+                ("nonce-u64-max", dict(good, nonce=o.U64_MAX)),
+                ("nonce-range-and-time", dict(good, nonce=SHARE_NONCE_MAX + 1, time=good["time"] + 1)),
+                ("nonce-48-bits", grind(dict(good, nonce=SHARE_NONCE_MAX), attested, step=-1)),
+                ("nonce-plus-one", dict(good, nonce=good["nonce"] + 1)),
                 ("time-plus-one", dict(good, time=good["time"] + 1)),
                 ("time-minus-one", dict(good, time=good["time"] - 1)),
                 ("re-pointed-witness", dict(good, witness=b"\x77" * 20)),
                 ("next-job", dict(good, job_nonce=(good["job_nonce"] + 1) % (1 << 64))),
-                ("max-fields", grind(dict(good, job_nonce=(1 << 64) - 1, nonce=0,
-                                          version=o.BLOCK_VERSION | o.BIP320_VERSION_MASK), attested)),
+                ("max-job-nonce", grind(dict(good, job_nonce=(1 << 64) - 1, nonce=0), attested)),
             ]
             zero = dict(attested, bits=0)
             out.append(case("zero-target", dict(good, bits=0), zero))
@@ -236,7 +260,10 @@ def case(name: str, s: dict, attested: dict) -> dict:
         "share": {"attested_hex": s["attested"].hex(), "witness_hex": s["witness"].hex(),
                   "payout_hex": s["payout"].hex(), "bits": s["bits"], "job_nonce": str(s["job_nonce"]),
                   "version": s["version"], "time": s["time"], "nonce": s["nonce"]},
-        "header_hex": header_of(s, attested["stream"]).hex(),
+        "job_commitment_hex": job_commitment(s["attested"], s["witness"], s["payout"], s["job_nonce"],
+                                             attested["stream"]).hex(),
+        "pre_pow_hash_hex": pre_pow_of(s, attested["stream"]).hex(),
+        "pow_hash_hex": pow_hash_of(s, attested["stream"]).hex(),
         "share_id_hex": share_id(s).hex(),
         "wire_hex": wire(s).hex(),
         "verdict": verdict,
@@ -271,9 +298,10 @@ def window_cases() -> list:
 def generate() -> dict:
     return {
         "format": "obb-share-vectors-v1",
-        "description": "ObenBlock SHA-256d witness shares and the 112-epoch window (reference/obb_shares.py)",
+        "description": "ObenBlock kHeavyHash witness shares and the 112-epoch window (reference/obb_shares.py)",
         "constants": {
-            "ds_idx": DS_IDX.decode(), "ds_job": DS_JOB.decode(), "ds_id": DS_ID.decode(),
+            "ds_idx": DS_IDX.decode(), "ds_job": DS_JOB.decode(), "ds_pre": DS_PRE.decode(),
+            "ds_id": DS_ID.decode(), "share_nonce_max": SHARE_NONCE_MAX,
             "share_target_factor": 1 << SHARE_TARGET_SHIFT, "sample_chunks": SAMPLE_CHUNKS,
             "chunk_bytes": CHUNK_BYTES, "max_payout_script": MAX_PAYOUT_SCRIPT,
             "block_version": o.BLOCK_VERSION, "window_epochs": OBB_WINDOW_EPOCHS,

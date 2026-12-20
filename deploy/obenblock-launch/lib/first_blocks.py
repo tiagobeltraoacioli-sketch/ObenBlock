@@ -4,18 +4,19 @@
     first_blocks.py [--start-delay SECONDS] [--runs N] [HASHRATE ...]
 
 HASHRATE in hashes per second, with an optional k/M/G/T/P/E suffix
-(default: a table from 3 GH/s, the three CPU hosts, to 1 EH/s).
+(default: a table from 1 MH/s, CPU hosts, to 1 PH/s; the launch difficulty
+assumes 1 TH/s of kHeavyHash).
 --start-delay is how long after the genesis timestamp the hashrate starts.
 
 Model (docs/DESIGN-obenblock.md §4.2 and §5.1; consensus code in
 crates/gnb-smh/src/stall_relief.rs and the ASERT of gnb_smh::difficulty):
-  * ASERT anchored at the genesis with the launch bits 0x19009d69 (1 EH/s):
+  * ASERT anchored at the genesis with the launch bits 0x1b0961eb (1 TH/s):
     target(h) = launch * 2^((parent_time - T - 30 (h - 1)) / 7200);
   * stall relief: once a block is 180 s later than its parent its target
     doubles every 1,800 s of lateness, in 60 s steps;
-  * both capped at the pow limit 0x1d00ffff (difficulty 1).
-The block time a miner stamps is the moment it finds the block (a stratum
-proxy and the CPU miner use the current time). Monte Carlo over --runs runs;
+  * both capped at the pow limit 0x1d00ffff (about 2^32 hashes).
+The block time a miner stamps is the moment it finds the block (a pool and
+the CPU miner use the current time). Monte Carlo over --runs runs;
 medians are printed. The fixed-point details of the consensus code change
 the numbers by well under one percent. Standard library only.
 """
@@ -26,8 +27,8 @@ import statistics
 
 T_BLOCK, HALFLIFE = 30, 7200
 GRACE, STEP, RELIEF_HALFLIFE = 180, 60, 1800
-LAUNCH_WORK = 30_000_392_575_492_696_099      # sha256d_block_work(0x19009d69)
-LIMIT_WORK = 2 ** 256 // (0xFFFF * 2 ** (8 * (0x1D - 3)) + 1)  # difficulty 1, about 2^32
+LAUNCH_WORK = 30_000_022_888_137              # work of the launch bits 0x1b0961eb
+LIMIT_WORK = 2 ** 256 // (0xFFFF * 2 ** (8 * (0x1D - 3)) + 1)  # the pow limit, about 2^32
 SUFFIX = {"": 1, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12, "P": 1e15, "E": 1e18}
 
 
@@ -97,7 +98,7 @@ def main():
     ap.add_argument("--runs", type=int, default=200)
     ap.add_argument("rates", nargs="*")
     a = ap.parse_args()
-    rates = [parse_rate(r) for r in a.rates] or [3e9, 1e14, 1e15, 1e16, 1e17, 1e18]
+    rates = [parse_rate(r) for r in a.rates] or [1e6, 1e9, 1e10, 1e11, 1e12, 1e15]
     marks = (1, 10, 100, 1000)
     print("hashrate      block 1    block 10   block 100  block 1000  (median times after the genesis timestamp)")
     for r in rates:

@@ -14,6 +14,11 @@
 
 The tool only edits text it recognises exactly; anything unexpected (an
 already launched tree, a changed placeholder) is refused, never guessed.
+It does not check the proof of work: the block id is SHA-256d of the 88-byte
+header, not the kHeavyHash proof-of-work hash, so it shows no leading zeros.
+`reference/obb_genesis.py --write` recomputes the id and checks the proof
+(one kHeavyHash) and refuses constants that are not a solution; the Rust
+genesis tests check it again.
 Python 3.9 or later, standard library only.
 """
 import re
@@ -31,11 +36,12 @@ PLACEHOLDER_RS = {
     "hash": "pub const OBB_MAINNET_GENESIS_HASH: [u8; 32] = [0u8; 32];",
 }
 PLACEHOLDER_COMMENT_RS = (
-    "// LAUNCH PLACEHOLDER (owner decision, docs/DESIGN-obenblock.md §3: the\n"
-    "// mainnet genesis is mined at launch). The three values below and\n"
-    "// `OBB_MAINNET_GENESIS_HASH` are produced by\n"
-    "// `OBB_MAINNET_GENESIS_MINE_COMMAND` with the launch timestamp; until then\n"
-    "// the timestamp is 0 and a node refuses to start ObenBlock mainnet.\n"
+    "// LAUNCH PLACEHOLDER: the mainnet genesis is mined at launch with\n"
+    "// `OBB_MAINNET_GENESIS_MINE_COMMAND` (docs/OBENBLOCK-GENESIS.md). Until the\n"
+    "// four constants below are replaced by the values it prints, a node refuses\n"
+    "// to start ObenBlock mainnet (`launch_refusal`). The SHA-256d genesis of\n"
+    "// 2026-10-19 (000000002f515b31…) belongs to the abandoned SHA-256d chain and\n"
+    "// is not a block of this one.\n"
 )
 PLACEHOLDER_PY = '    "mainnet": {"bits": o.POW_LIMIT_BITS},\n'
 PLACEHOLDER_COMMENT_PY = (
@@ -65,7 +71,7 @@ def parse_log(text):
         raw = bytes(int(x, 16) for x in re.findall(r"0x([0-9a-fA-F]{2})", m.group(1)))
         if len(raw) == 32:
             out["hash"] = raw
-    m = re.search(r"genesis block id \(Bitcoin display order\): ([0-9a-f]{64})", text)
+    m = re.search(r"genesis block id \(display order, reversed\): ([0-9a-f]{64})", text)
     if m:
         out["display"] = m.group(1)
     missing = [k for k in ("timestamp", "version", "nonce", "hash", "display") if k not in out]
@@ -73,12 +79,13 @@ def parse_log(text):
         raise Refused("the mining log lacks " + ", ".join(missing) + " (not a finished mainnet run)")
     if out["hash"][::-1].hex() != out["display"]:
         raise Refused("the raw and display block ids in the log disagree")
-    if out["timestamp"] == 0 or out["timestamp"] >= 2 ** 32 or out["nonce"] >= 2 ** 32:
+    # The header's time and nonce are u64; a genesis time past 2106 is a typo.
+    if out["timestamp"] == 0 or out["timestamp"] >= 2 ** 32 or out["nonce"] >= 2 ** 64:
         raise Refused("timestamp or nonce out of range")
     if out["version"] & ~0x1FFFE000 != 0x20000000:
-        raise Refused("version 0x%08x breaks the BIP 320 rule" % out["version"])
-    if not out["display"].startswith("00000000"):
-        raise Refused("the block id does not meet difficulty 1")
+        raise Refused("version 0x%08x breaks the block version rule" % out["version"])
+    if out["hash"] == bytes(32):
+        raise Refused("the block id is all zero (the placeholder)")
     return out
 
 
@@ -118,12 +125,12 @@ def apply(src, c):
     rs = rs.replace(PLACEHOLDER_RS["version"], "pub const OBB_MAINNET_GENESIS_VERSION: u32 = 0x%08X;" % c["version"])
     rs = rs.replace(PLACEHOLDER_RS["nonce"], "pub const OBB_MAINNET_GENESIS_NONCE: u64 = %d;" % c["nonce"])
     rs = rs.replace(PLACEHOLDER_RS["hash"], "pub const OBB_MAINNET_GENESIS_HASH: [u8; 32] = %s;" % rust_bytes(c["hash"]))
-    rs = rs.replace("/// **0 = not launched (placeholder).**\n", "")
-    rs = rs.replace("/// BIP 320 bits the genesis search rolled. **Placeholder until launch.**",
-                    "/// BIP 320 bits the genesis search rolled.")
-    rs = rs.replace("/// Nonce of the mainnet genesis. **Placeholder until launch.**", "/// Nonce of the mainnet genesis.")
-    rs = rs.replace("/// Block id of the mainnet genesis. **All zero = not launched (placeholder).**",
-                    "/// Block id of the mainnet genesis (raw SHA-256d digest).")
+    rs = rs.replace("/// Unix time of the ObenBlock mainnet genesis (also the ASERT anchor time);\n"
+                    "/// 0 while the genesis is not mined.\n",
+                    "/// Unix time of the ObenBlock mainnet genesis (also the ASERT anchor time).\n")
+    rs = rs.replace("/// Block id of the mainnet genesis (raw SHA-256d digest of its header); all\n"
+                    "/// zero while the genesis is not mined.\n",
+                    "/// Block id of the mainnet genesis (raw SHA-256d digest of its header).\n")
 
     py = py.replace(PLACEHOLDER_COMMENT_PY, "    # LAUNCHED: the constants gnb-mine-genesis printed at launch.\n")
     py = py.replace(PLACEHOLDER_PY, '    "mainnet": {"bits": o.POW_LIMIT_BITS,\n'
@@ -138,7 +145,10 @@ def apply(src, c):
         d = doc.read_text()
         rows = {
             "| timestamp | **set at launch** |": "| timestamp | %d |" % c["timestamp"],
-            "| version | `0x20000000` + rolled BIP 320 bits, **set at launch** |": "| version | `0x%08x` |" % c["version"],
+            # The placeholder document states the version either way (the
+            # mined one may carry rolled bits 13 to 28).
+            ("| version | `0x20000000`, **set at launch** |" if "| version | `0x20000000`, **set at launch** |" in d
+             else "| version | `0x20000000` |"): "| version | `0x%08x` |" % c["version"],
             "| nonce | **set at launch** |": "| nonce | %d |" % c["nonce"],
             "| block id (display order) | **set at launch** |": "| block id (display order) | `%s` |" % c["display"],
         }

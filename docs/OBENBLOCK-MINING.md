@@ -1,60 +1,93 @@
-# ObenBlock mining: SHA-256d, getblocktemplate and stratum
+# ObenBlock mining: kHeavyHash, getblocktemplate and submitblock
 
-Status: implementation notes for package O3b (docs/DESIGN-obenblock.md §4,
-§9 O3). Everything here applies only when the node runs the SHA-256d proof
-of work scheme (`core::pow_scheme`, set at startup by the chain parameters).
-A GnB node is unchanged: its built-in miner is GnB-SMH and
-`getblocktemplate` has no `sha256d` object.
+Status: implementation notes (docs/DESIGN-obenblock.md §4; the proof of work
+is specified by [OBIP-14](obip/obip-0014.md)). Everything here applies only
+when the node runs the kHeavyHash proof of work scheme (`core::pow_scheme`,
+set at startup by the chain parameters). A GnB node is unchanged: its
+built-in miner is GnB-SMH and `getblocktemplate` has no `kheavyhash` object.
 
-Code: `node/src/pow/mod.rs` (CPU search), `node/src/mining/sha256d.rs`
-(pool interface), `node/src/template.rs` (block version, parent order).
-Reference: `reference/obb_job.py`, vectors `reference/obb_job_vectors.json`
-(produced by `node/tests/obb_sha256d_mining.rs`, recomputed by
-`reference/obb_job_test.py`, including from the `mining.notify` fields
-alone as stock firmware does). The header root is specified in
-docs/CONSENSUS.md, "Header Merkle root and body commitment (ObenBlock)"
-(`reference/obb_merkle.py`).
+This page replaces the SHA-256d interface of the abandoned first chain (the
+`sha256d` object, its `stratum` sub-object and `previousblockhash`). Those
+fields no longer exist.
 
-## 1. The header
+Code: `node/src/pow/mod.rs` (CPU search), `node/src/mining/kheavy.rs`
+(pool interface), `node/src/template.rs` (block version, parent order),
+`crates/gnb-smh/src/obb_pow.rs` and `crates/gnb-smh/src/kheavyhash.rs` (the
+proof). Reference: `reference/obb_job.py`, vectors
+`reference/obb_job_vectors.json` (produced by
+`node/tests/obb_kheavyhash_mining.rs`, recomputed by
+`reference/obb_job_test.py` from the job fields alone, the computation a
+pool does). The header root is specified in docs/CONSENSUS.md, "Header
+Merkle root and body commitment (ObenBlock)" (`reference/obb_merkle.py`).
+
+**What works today.** `getblocktemplate` header jobs and `submitblock`
+(section 3), and the built-in CPU miner on regtest and development chains
+(section 2). **What does not exist yet:** a stratum server. The node's
+Bitcoin-dialect Stratum V1 and V2 servers were removed, and a
+Kaspa-dialect bridge for kHeavyHash ASICs is only a draft
+([OBIP-15](obip/obip-0015.md), section 4). No real ASIC has been tested
+against ObenBlock; compatibility is established at the hash-function level
+(bit-exact against Kaspa's code).
+
+## 1. The header and the proof
 
 ```text
-offset  size  field                 source in getblocktemplate (sha256d object)
-     0     4  version, u32le        version (0x20000000) + BIP 320 bits in version_rolling_mask
+offset  size  field                 source in getblocktemplate (kheavyhash object)
+     0     4  version, u32le        version (0x20000000); the bits of version_rolling_mask are free
      4    32  parents_commitment    parents_commitment (header byte order)
-    36    32  merkle_root           Bitcoin's root, computed by the miner (section 3.3)
-    68     4  time, u32le           curtime, in [mintime, maxtime] (section 3.5)
-    72     4  bits, u32le           bits (hex, as Bitcoin's getblocktemplate)
-    76     4  nonce, u32le          noncerange 00000000ffffffff
+    36    32  merkle_root           Bitcoin's root of the txids (section 3.3)
+    68     8  time, u64le           curtime, in [mintime, maxtime] (section 3.5)
+    76     4  bits, u32le           bits (hex)
+    80     8  nonce, u64le          noncerange 0000000000000000ffffffffffffffff
+                                                                    = 88 bytes
 ```
 
-`block_id = SHA-256d(header)`, and the proof is valid when the id, read as
-a 256-bit little-endian integer, is at most `target` (big-endian hex in
-`target`). This is Bitcoin's header, byte for byte, with the parent list
-commitment in place of the previous block hash. `previousblockhash` is the
-same 32 bytes reversed, the order Bitcoin's `getblocktemplate` displays a
-hash in: a pool that already reverses `previousblockhash` into header order
-gets `parents_commitment`.
+```text
+block_id     = SHA-256d(header)
+pre_pow_hash = SHA-256d("OBB-PREPOW-v1" ‖ u32le(version) ‖ parents_commitment ‖ merkle_root ‖ u32le(bits))
+pow_hash     = kHeavyHash(pre_pow_hash, time, nonce)
+valid       <=> pow_hash, read as a 256-bit little-endian integer, <= target
+```
 
-- **version**: the bits outside `0x1fffe000` must equal `0x20000000`.
-  ASICs may roll the 16 bits of the mask (BIP 320; stratum's
-  `mining.configure` `version-rolling.mask` = `1fffe000`).
+`target` is big-endian hex in the template. kHeavyHash is Kaspa's function,
+bit for bit (DESIGN-obenblock.md §4.1; `reference/kheavyhash.py`; 32 vectors
+from rusty-kaspa's code in
+`crates/gnb-smh/tests/vectors/kheavyhash_kaspa.json`). The block id is not
+the proof-of-work hash: a block's id generally has no leading zeros.
+
+A kHeavyHash miner is given three things: the 32-byte `pre_pow_hash`, the
+`time` and a target. It searches the 64-bit nonce and never sees the
+header.
+
+- **version**: the bits outside `0x1fffe000` must equal `0x20000000`. A
+  pool or a software miner may set the 16 free bits, but the version is
+  inside `pre_pow_hash`: each value is a new job. A Kaspa-protocol miner
+  cannot roll it.
 - **time**: consensus requires at least the latest parent timestamp and at
   most 600 s ahead of the validating node's clock, and the time also
   selects the stall-relief step of `bits` (section 3.5). `[mintime,
-  maxtime]` is the range in which a rolled time keeps the job's `bits`.
-  The coinbase does not commit to the time, so a miner may roll it.
-- **parents**: the template's `parents`, sorted ascending (the SHA-256d
-  header rule). The full list travels in the block.
+  maxtime]` is the range in which a time keeps the job's `bits`. The time
+  is an input of kHeavyHash, so the pool, not the miner, chooses it: a new
+  time is a new job (with the same `pre_pow_hash`).
+- **merkle root**: inside `pre_pow_hash`. A new coinbase extranonce gives a
+  new root and so a new `pre_pow_hash`.
+- **nonce**: the full u64. Pools partition it between miners by nonce
+  prefix (section 4), as Kaspa stratum does.
+- **parents**: the template's `parents`, sorted ascending. The full list
+  travels in the block.
 
 ## 2. The built-in miner
 
-`--mine --miner-address …` mines with the CPU: one SHA-256 midstate per
-round, then the 32-bit nonce, 4,194,304 nonces per thread per round
-(`pow::SHA256D_ROUND_ATTEMPTS`), a fresh template after each round or at
-once on a new tip. It rolls neither version nor time; a new template
-carries a new time. It is meant for regtest (pow limit `0x207fffff`, about
-two hashes per block) and development. Mainnet starts at 1 EH/s
-(§4.2), which only ASICs reach.
+`--mine --miner-address …` mines with the CPU: it computes the kHeavyHash
+matrix and the first cSHAKE state once per header, then searches the 64-bit
+nonce, 262,144 nonces per thread per round (`pow::KHEAVY_ROUND_ATTEMPTS`),
+with a fresh template after each round or at once on a new tip. It rolls
+neither version nor time; a new template carries a new time. It is meant
+for regtest (pow limit `0x207fffff`, about two hashes per block) and
+development. One kHeavyHash is far slower on a CPU than one SHA-256d
+(hundreds of kH/s per core, not tens of MH/s). Mainnet starts at 1 TH/s
+(launch bits `0x1b0961eb`, DESIGN-obenblock.md §4.2), which a CPU does not
+reach.
 
 ## 3. Pool interface
 
@@ -62,22 +95,27 @@ two hashes per block) and development. Mainnet starts at 1 EH/s
 
 Everything a GnB template had stays (transactions, `depends`,
 `coinbase_script_sig_prefix`, `coinbase_outputs`, `powit`,
-`coinbase_merkle_branch`, size limits). Under SHA-256d, `pow` is `sha256d`,
-`pow_log2_n` is `null`, and the `sha256d` object adds:
+`coinbase_merkle_branch`, size limits). Under kHeavyHash, `pow` is
+`kheavyhash`, `pow_log2_n` is `null`, and the `kheavyhash` object adds:
 
 | Field | Meaning |
 | --- | --- |
-| `header_layout` | the six fields above |
-| `version`, `version_rolling_mask` | block version, BIP 320 mask (hex) |
-| `parents_commitment`, `previousblockhash` | header bytes 4..36; the same reversed |
+| `header_layout` | the six fields above, as text |
+| `pre_pow_layout` | the preimage of `pre_pow_hash`, as text |
+| `pow` | the validity rule, as text |
+| `version`, `version_rolling_mask` | block version (integer), BIP 320 mask (hex, `1fffe000`) |
+| `parents_commitment` | header bytes 4..36 (hex, header byte order) |
 | `bits`, `target` | compact bits (hex) and target (big-endian hex) of `curtime`: stall relief applied, the same value as the top-level `bits` and a header job's |
 | `asert_bits` | the template's ASERT bits before stall relief (hex; the top-level `asert_bits` as hex) |
-| `curtime`, `mintime`, `maxtime`, `noncerange` | the job time, the time window that keeps `bits` (3.5), nonce range |
+| `curtime`, `mintime`, `maxtime` | the job time and the time window that keeps `bits` (3.5) |
 | `relief_step`, `next_bits_time` | the stall-relief step of the window, the first time of the next step (`null` without stall relief) |
+| `noncerange` | `0000000000000000ffffffffffffffff` |
 | `merkle_root_rule` | `bitcoin-sha256d` |
 | `merkle_branch` | Bitcoin merkle branch of the coinbase (hex, hashing byte order); the same list as the top-level `coinbase_merkle_branch` |
 | `extranonce_bytes` | 8 |
 | `header_job` | `null`, or a job when one was requested (3.2) |
+
+There is no `previousblockhash` and no `stratum` object.
 
 The top-level `merkle_rule` is `bitcoin-sha256d` too, and
 `coinbase_script_sig_prefix` is the 80-byte coinbase commitment (its last
@@ -115,34 +153,45 @@ section, and a coinbase paying `coinbase_outputs` to the pool's script (a
 20-byte key hash or a 33-byte spend policy; anything else is refused before
 any hash is spent) with the `script_sig`
 `coinbase_commitment ‖ "/obb/" ‖ extranonce`. Without `extranonce` the node
-picks a random one. `header_job` returns:
+picks a random one. Any other field in `header_job` is an error.
+`header_job` returns:
 
 | Field | Meaning |
 | --- | --- |
-| `header` | the 80-byte header, nonce 0, `time` = `curtime` |
+| `header` | the 88-byte header, nonce 0, `time` = `curtime` |
+| `pre_pow_hash` | the `pre_pow_hash` of that header (hex, 32 bytes) |
 | `block` | the full block (`submitblock` wire hex), nonce 0 |
 | `merkle_root`, `coinbase_txid`, `time`, `bits` | of that block |
 | `mintime`, `maxtime` | the time window of `bits` (3.5) |
 | `coinb1`, `coinb2`, `extranonce` | the coinbase wire bytes around the extranonce |
 | `merkle_branch` | the Bitcoin merkle branch of the coinbase |
-| `stratum` | the parameters of a Stratum V1 `mining.notify` (section 4.1) |
 
 The extranonce is the last 8 bytes of the coinbase `script_sig`, so
 `coinb1` ends with `"/obb/"` and `coinb2` starts with the input's
-`sequence`. A pool splits the 8 bytes into `extranonce1` (per connection,
-`mining.subscribe`) and `extranonce2` (`extranonce2_size`, rolled by the
-device), for example 4 + 4. The answer is cached for 5 s per parameter set
-(the `getblocktemplate` gate, L-8). One job serves every device of a pool:
-each device's extranonce gives it its own Merkle root.
+`sequence`. The answer is cached for 5 s per parameter set (the
+`getblocktemplate` gate, L-8).
+
+One header job serves every worker of a pool. For each worker the pool
+picks an 8-byte extranonce, computes that worker's Merkle root (3.3) and
+its `pre_pow_hash`:
+
+```text
+version, parents_commitment, bits = header[0..4], header[4..36], header[76..80]
+pre_pow_hash = SHA-256d("OBB-PREPOW-v1" ‖ u32le(version) ‖ parents_commitment ‖ merkle_root ‖ u32le(bits))
+```
+
+and hands the worker `(pre_pow_hash, time, target)`. Alternatively, or in
+addition, a pool gives every worker the same `pre_pow_hash` and a distinct
+nonce prefix. The pool, not the miner, does the SHA-256d work: a miner
+only evaluates kHeavyHash.
 
 ### 3.3 The Merkle root
 
 The header root is Bitcoin's transaction Merkle root (consensus,
-docs/CONSENSUS.md "Header Merkle root and body commitment (ObenBlock)"),
-which is what stratum firmware computes:
+docs/CONSENSUS.md "Header Merkle root and body commitment (ObenBlock)"):
 
 ```text
-coinbase_txid = SHA-256d(coinb1 ‖ extranonce1 ‖ extranonce2 ‖ coinb2)
+coinbase_txid = SHA-256d(coinb1 ‖ extranonce ‖ coinb2)
 merkle_root   = fold: cur = coinbase_txid; cur = SHA-256d(cur ‖ s) for s in merkle_branch
 ```
 
@@ -150,33 +199,38 @@ merkle_root   = fold: cur = coinbase_txid; cur = SHA-256d(cur ‖ s) for s in me
 legacy transaction serialization, no segwit marker), and the coinbase txid
 is SHA-256d of exactly those bytes. The rest of the block (witnesses, the
 PoWit section) is committed by the coinbase commitment inside `coinb1`, so
-it never changes the branch. `reference/obb_job.py` is the executable
-form (`stock_firmware_header` builds the header from `mining.notify` alone).
+it never changes the branch. `reference/obb_job.py` is the executable form
+(`job_root`, `job_pre_pow_hash`, `job_header`).
 
 ### 3.4 `submitblock`
 
 ```text
-submitblock ["<block hex>", {"version": <u32>, "time": <u32>, "nonce": <u32>[, "extranonce": "<16 hex>"]}]
+submitblock ["<block hex>", {"version": <u32>, "time": <u64>, "nonce": <u64>[, "extranonce": "<16 hex>"]}]
 ```
 
-The optional second parameter writes a share's rolled fields into the
-`block` of its job: `version`, `time` and `nonce` into the header and, with
-`extranonce` (`extranonce1 ‖ extranonce2`, 8 bytes), the last 8 bytes of the
-coinbase `script_sig` (which must follow `"/obb/"`, as in every header job),
-after which the node recomputes the header root. Without it the block is
-submitted as given (a pool that patches the block itself, or any full
-block). The block then goes through the normal acceptance path; nothing is
-trusted from the solution. `version`, `time` and `nonce` are required, and
-any other field is an error. Under GnB-SMH the second parameter is ignored,
-as before.
+The optional second parameter writes a solution's fields into the `block`
+of its job: `version`, `time` and `nonce` into the header and, with
+`extranonce` (8 bytes), the last 8 bytes of the coinbase `script_sig`
+(which must follow `"/obb/"`, as in every header job), after which the node
+recomputes the header root. A pool that gave a worker its own extranonce
+must send it: without it the node submits the job's own coinbase, which is
+another Merkle root and not the block the miner solved.
 
-### 3.5 Time rolling and stall relief
+`time` and `nonce` are u64: a JSON integer, or a hex string of 1 to 16
+digits (for clients whose numbers lose precision above 2^53). `version` is
+a JSON integer. `version`, `time` and `nonce` are required, and any other
+field is an error. Without the second parameter the block is submitted as
+given (a pool that patches the block itself, or any full block). The block
+then goes through the normal acceptance path; nothing is trusted from the
+solution. Under GnB-SMH the second parameter is ignored, as before.
+
+### 3.5 Job time and stall relief
 
 A block's `bits` depend on its own time (DESIGN-obenblock.md §5.1): with
 `P` the latest parent timestamp, `step(t) = floor(max(0, t - P - 180) / 60)`,
 and every step relaxes the target. `bits` must equal the expected value
-exactly, so a share whose rolled time falls in another step than its job's
-is not a block. Every job therefore carries the window of its step:
+exactly, so a solution whose time falls in another step than its job's is
+not a block. Every job therefore carries the window of its step:
 
 ```text
 k        = step(curtime)
@@ -187,46 +241,44 @@ next_bits_time = P + 180 + 60 (k + 1)
 
 Rules for a pool:
 
-- never accept a share whose `ntime` is outside `[mintime, maxtime]`
-  (stratum firmware rolls `ntime` forward from the job's; how far is
-  firmware-specific, and a step is only 60 s, so the pool checks every
-  share, and sends jobs with `ntime` = `curtime`);
+- never stamp a job with a `time` outside `[mintime, maxtime]`. Within the
+  window a pool may re-stamp the time (the miner gets the same
+  `pre_pow_hash` with another `time`); the miner does not change it;
 - fetch a new template when its clock reaches `next_bits_time`: the next
-  step has an easier target, and the old job's window has ended. Send it
-  with `clean_jobs = false` (the old job's shares in its window are still
-  valid blocks), unless the parents changed;
+  step has an easier target and other `bits`, so another `pre_pow_hash`.
+  Solutions of the old job with a time in its window are still valid
+  blocks, unless the parents changed;
 - with no block for long, steps repeat every 60 s: one job per minute.
 
-## 4. Stratum notes
+## 4. Stratum
 
-The node's own V1 and V2 servers (`--stratum`, `--stratum-v2`) implement
-these notes: docs/STRATUM.md.
+The node has no stratum server. The Bitcoin-dialect Stratum V1 and V2
+servers of the first chain (`--stratum`, `--stratum-v2`) were removed
+together with SHA-256d: docs/STRATUM.md. Bitcoin Stratum firmware builds an
+80-byte header from `coinb1`, `coinb2` and a merkle branch and hashes it
+with SHA-256d; it cannot be given a `pre_pow_hash`.
 
-### 4.1 Stratum V1 (stock firmware)
+kHeavyHash ASICs speak Kaspa's stratum dialect, which maps onto the
+interface above:
 
-A pool serves an unmodified Bitcoin ASIC with the header job's `stratum`
-object:
-
-| Stratum V1 | Source |
+| Kaspa stratum | Source |
 | --- | --- |
-| `mining.subscribe` result `extranonce1`, `extranonce2_size` | the pool's split of `extranonce_size` (8): e.g. 4 bytes per connection + 4 |
-| `mining.configure` `version-rolling.mask` | `version_rolling_mask` (`1fffe000`, BIP 320) |
-| `mining.notify` `job_id` | the pool's |
-| `prevhash` | `stratum.prevhash`: `parents_commitment` with each 4-byte word byte-reversed (stratum's encoding of the header's bytes 4..36) |
-| `coinb1`, `coinb2` | `stratum.coinb1`, `stratum.coinb2` |
-| `merkle_branch` | `stratum.merkle_branch` (hex, hashing byte order, bottom-up) |
-| `version`, `nbits`, `ntime` | `stratum.version`, `stratum.nbits`, `stratum.ntime` (big-endian hex of the u32, as Bitcoin pools send them) |
-| `clean_jobs` | true when the template's `parents` changed |
+| `mining.notify(job_id, pre_pow_hash as four u64 words, timestamp)` | the worker's `pre_pow_hash` (3.2) and the job's `time` |
 | `mining.set_difficulty` | the pool's share difficulty |
-| `mining.submit` (`extranonce2`, `ntime`, `nonce`, version bits) | `submitblock [job.block, {"version": stratum.version | bits, "time": ntime, "nonce": nonce, "extranonce": extranonce1 ‖ extranonce2}]` when the share's id meets `target` |
+| extranonce (`mining.subscribe` / `set_extranonce`) | a nonce prefix: the pool fixes the high bytes of the 64-bit nonce per connection and the device rolls the rest |
+| `mining.submit(worker, job_id, nonce)` | `submitblock [job.block, {"version", "time", "nonce"[, "extranonce"]}]` when `kHeavyHash(pre_pow_hash, time, nonce)` meets `target` |
 
-`stratum.ntime_min` / `ntime_max` are the job's window (3.5). Shares below
-`target` are the pool's business (share difficulty as on Bitcoin). The
-device builds the header itself: `version ‖ prevhash (words swapped back) ‖
-merkle_root (3.3) ‖ ntime ‖ nbits ‖ nonce`, all little-endian, exactly as
-for Bitcoin. `node/tests/obb_sha256d_mining.rs`
-(`stock_stratum_v1_miner_finds_a_block_the_node_accepts`) and
-`reference/obb_job_test.py` simulate such a device end to end.
+A bridge that speaks this dialect on top of header jobs is specified as a
+draft in [OBIP-15](obip/obip-0015.md). It is not implemented, and no ASIC
+has been connected to ObenBlock. `node/tests/obb_kheavyhash_mining.rs`
+(`nonce_only_miner_finds_a_block_the_node_accepts`) simulates the flow in
+software on regtest: a pool derives a worker's `pre_pow_hash` from the
+job's JSON alone, a miner that knows only `(pre_pow_hash, time, target)`
+searches the nonce from a pool-assigned prefix, and the node accepts the
+block submitted with `submitblock`.
+
+`tools/obenblock-stratum` is the SHA-256d Stratum V1 pool proxy of the
+first chain. It does not work with kHeavyHash.
 
 Pools that build their own coinbase instead of using `header_job`: the
 coinbase `script_sig` is `coinbase_script_sig_prefix ‖ miner bytes` (at
@@ -235,25 +287,20 @@ the pool's script as the first one's, the transactions are the listed ones
 in order, and the block carries the template's `powit` section; the branch
 is `coinbase_merkle_branch`.
 
-### 4.2 Other protocols
+## 5. Witness shares
 
-- **Stratum V2, standard channels (header-only mining)**: maps directly.
-  `SetNewPrevHash.prev_hash` = `parents_commitment` (header byte order),
-  `nBits` = `bits`, `min_ntime` = `mintime`; `NewMiningJob.version` =
-  `version`, `version_rolling_allowed` = true, `merkle_root` = the job's
-  root. The device rolls nonce, version bits and time; the pool submits
-  with 3.4. Firmware that speaks SV2 (or any driver that takes an 80-byte
-  header, as `getwork` did) mines ObenBlock unmodified.
-- **SV2 extended channels**: the same coinbase prefix / suffix and merkle
-  path as Stratum V1 (4.1); the root is Bitcoin's, so they map directly.
-- **Stratum V1 server**: `tools/obenblock-stratum` (a solo-pool job server
-  and `obenblock-cpu-miner`) serves stock Stratum V1 jobs straight from the
-  header job's `stratum` object, rebuilds the coinbase per share and submits
-  blocks with their extranonce; its README has the details.
-- **Share difficulty**: pools set it as on Bitcoin; a share is a block when
-  its id meets `target`.
-- **Witness shares** (PoWit, §6 of the design) are a separate header and a
-  separate package (O5). Their header puts the job commitment where a block
-  header has `merkle_root`, so they need header-only mining (SV2 standard
-  channels or a driver that takes an 80-byte header); stock Stratum V1
-  firmware, which rebuilds that field from a coinbase, cannot mine them.
+Witness shares (PoWit, §6 of the design) use kHeavyHash too, over a
+separate pre-pow hash:
+
+```text
+share_pre_pow = SHA-256d("OBB-WSHARE-v1/pre" ‖ u32le(version) ‖ attested ‖ job_commitment ‖ u32le(bits))
+valid        <=> kHeavyHash(share_pre_pow, time, nonce) <= share target
+```
+
+The version must equal the block version exactly, `time` must equal the
+attested block's timestamp, and the nonce is limited to 2^48 − 1 per job
+(`core::witness_share::kheavy`, `reference/obb_shares.py`). A share job is
+again `(pre-pow hash, time, target)`, so the same kind of device can mine
+it, but the job server must hold the attested block's data to cut each
+job. `getblocktemplate` does not hand out share jobs; in this code shares
+are mined by a node that runs a witness key (docs/DESIGN-witness-shares.md).

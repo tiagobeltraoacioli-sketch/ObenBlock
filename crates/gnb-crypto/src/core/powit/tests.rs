@@ -280,7 +280,7 @@ fn wire_roundtrip() {
     let k = Key::new(9);
     let a = k.attest(cp(0, ACT), cp(0, ACT + 5));
     let body = PowitBody {
-        shares: vec![WitnessShare { attested: [3; 32], witness: [5; 20], payout: vec![7; 20], bits: 0x1f00_ffff, nonce: 42, sha256d: None }],
+        shares: vec![WitnessShare { attested: [3; 32], witness: [5; 20], payout: vec![7; 20], bits: 0x1f00_ffff, nonce: 42, kheavy: None }],
         attestations: vec![a.clone()],
         evidence: vec![Equivocation { a: a.clone(), b: k.attest(cp(0, ACT), cp(1, ACT + 5)) }],
         exits: Vec::new(), poci_evidence: Vec::new(), rejoins: Vec::new(),

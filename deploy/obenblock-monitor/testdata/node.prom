@@ -23,9 +23,9 @@ gnb_block_validation_seconds_bucket{le="0.1"} 900
 gnb_block_validation_seconds_bucket{le="+Inf"} 1001
 gnb_block_validation_seconds_sum 41.5
 gnb_block_validation_seconds_count 1001
-# HELP gnb_stratum_sessions_active Built-in stratum sessions open
+# HELP gnb_stratum_sessions_active Stratum sessions open now (by protocol)
 # TYPE gnb_stratum_sessions_active gauge
-gnb_stratum_sessions_active{proto="v1"} 1
-gnb_stratum_sessions_active{proto="v2"} 1
-gnb_stratum_blocks_found_total 4
+gnb_stratum_sessions_active{protocol="v1"} 0
+gnb_stratum_sessions_active{protocol="v2"} 0
+gnb_stratum_blocks_found_total{protocol="v1"} 0
 process_cpu_seconds_total 1234.5

@@ -2,15 +2,15 @@
 """Status of the ObenBlock services on this host, as one JSON line.
 
     status.py [--rpc-port 18210] [--metrics-port 18310] [--proc-name obenblock]
-              [--data-dir DIR] [--v2-key FILE] [--stratum-ports 3333,3334]
-              [--no-units]
+              [--data-dir DIR] [--no-units]
 
 Prints human lines, then one line `OBB-STATUS {json}` that obb-launch.sh
 verify (lib/verify_summary.py) reads. Reads only: the units' states, the
-processes (/proc), the node's loopback RPC and metrics, listening sockets,
-ufw (as root) and the PUBLIC fields of the Stratum V2 authority key file
-(`public_b58`, `fingerprint_hex`; the secret is never read into the output).
-obb-launch.sh runs it with sudo. Standard library only.
+processes (/proc), the node's loopback RPC and metrics, listening sockets
+and ufw (as root). The node has no Stratum server (kHeavyHash): the miner
+reported here is the node's own --mine, with the CPU time the process used
+between the two samples. obb-launch.sh runs it with sudo. Standard library
+only.
 """
 import argparse
 import json
@@ -20,9 +20,12 @@ import subprocess
 import time
 import urllib.request
 
-UNITS = ("obenblock-node", "obenblock-cpu-miner", "obenblock-explorer-api", "obenblock-explorer-firewall",
-         "obenblock-explorer-firewall-reapply.timer", "obenblock-stratum")
-PORTS = {18110, 18210, 18310, 3333, 3334, 3335, 9333, 2086, 2087}
+UNITS = ("obenblock-node", "obenblock-explorer-api", "obenblock-explorer-firewall",
+         "obenblock-explorer-firewall-reapply.timer")
+# Units of the abandoned SHA-256d releases (CPU miner through Stratum V1, the
+# external job server): reported so that verify can say one is still there.
+RETIRED_UNITS = ("obenblock-cpu-miner", "obenblock-stratum")
+PORTS = {18110, 18210, 18310, 2086, 2087}
 
 
 def sh(cmd, timeout=10):
@@ -75,40 +78,11 @@ def processes(comm, data_dir=None):
             exe = None
         out.append({"pid": int(pid), "threads": threads, "exe": exe, "mine": "--mine" in args,
                     "mine_threads": flag(args, "--mine-threads"), "miner_address": flag(args, "--miner-address"),
-                    "stratum": flag(args, "--stratum-addr") if "--stratum" in args else None,
-                    "stratum_v2": flag(args, "--stratum-v2-addr") if "--stratum-v2" in args else None,
-                    "stratum_v2_key": flag(args, "--stratum-v2-key"),
-                    "stratum_payout": flag(args, "--stratum-payout"),
+                    "cpu_ticks": cpu_ticks(pid),
                     "witness": "--witness-key" in args, "share_threads": flag(args, "--share-threads"),
                     "rpc_key": "--rpc-api-key-file" in args, "rpc_public": "--rpc-public" in args,
                     "peers": [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--peer"],
                     "data_dir": flag(args, "--data-dir")})
-    return out
-
-
-def miners(url_port=None):
-    """obenblock-cpu-miner processes (comm is cut to 15 characters: argv[0])."""
-    out = []
-    for pid in os.listdir("/proc"):
-        if not pid.isdigit():
-            continue
-        try:
-            args = proc_args(pid)
-            if not args or os.path.basename(args[0]) != "obenblock-cpu-miner" or "--bench" in args:
-                continue
-            threads = proc_threads(pid)
-        except (OSError, AttributeError):
-            continue
-        url = flag(args, "-o") or flag(args, "--url")
-        if url_port and not (url or "").endswith(f":{url_port}"):
-            continue
-        try:
-            exe = os.path.realpath(f"/proc/{pid}/exe")
-        except OSError:
-            exe = None
-        out.append({"pid": int(pid), "os_threads": threads, "exe": exe, "cpu_ticks": cpu_ticks(pid),
-                    "threads": flag(args, "-t") or flag(args, "--threads"),
-                    "url": url, "user": flag(args, "-u") or flag(args, "--user")})
     return out
 
 
@@ -148,8 +122,8 @@ def listening(ports):
 
 
 def node_metrics(port):
-    """The node's gnb_stratum_* series summed per (name, protocol), and the
-    PoWit signer alert, from its Prometheus endpoint; None when off."""
+    """The PoWit signer alert from the node's Prometheus endpoint; None when
+    the endpoint is off."""
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/debug/metrics/prometheus", timeout=4) as r:
             text = r.read(1 << 21).decode(errors="replace")
@@ -161,24 +135,11 @@ def node_metrics(port):
             return None
     out = {}
     for line in text.splitlines():
-        m = re.match(r'^(gnb_stratum_[a-z_]+|gnb_powit_signer_halted)(?:\{([^}]*)\})?\s+([0-9.eE+-]+)$', line)
-        if not m:
-            continue
-        name, labels, value = m.group(1), m.group(2) or "", float(m.group(3))
-        proto = re.search(r'protocol="([a-z0-9]+)"', labels)
-        result = re.search(r'result="([a-z_]+)"', labels)
-        key = name[len("gnb_"):] + (f".{proto.group(1)}" if proto else "") + (f".{result.group(1)}" if result else "")
-        out[key] = out.get(key, 0) + value
+        m = re.match(r'^(gnb_powit_signer_halted)(?:\{[^}]*\})?\s+([0-9.eE+-]+)$', line)
+        if m:
+            name = m.group(1)[len("gnb_"):]
+            out[name] = out.get(name, 0) + float(m.group(2))
     return out
-
-
-def v2_public(path):
-    try:
-        with open(path) as fh:
-            k = json.load(fh)
-        return {"public_b58": k.get("public_b58"), "fingerprint_hex": k.get("fingerprint_hex")}
-    except (OSError, ValueError):
-        return None
 
 
 def ufw_rules():
@@ -194,16 +155,13 @@ def main():
     ap.add_argument("--metrics-port", type=int, default=18310)
     ap.add_argument("--proc-name", default="obenblock")
     ap.add_argument("--data-dir", default=None, help="count only the node processes of this data dir (rehearsal)")
-    ap.add_argument("--v2-key", default="/var/lib/obenblock/stratum-v2-authority.json")
-    ap.add_argument("--stratum-ports", default="3333,3334")
     ap.add_argument("--rpc-key-file", default="/etc/obenblock/rpc.key")
     ap.add_argument("--release-dir", default="/opt/obenblock/current")
     ap.add_argument("--sample-secs", type=float, default=15.0,
-                    help="seconds between the two samples (tip, miner CPU time, shares)")
+                    help="seconds between the two samples (tip, the node's CPU time)")
     ap.add_argument("--no-units", action="store_true")
     a = ap.parse_args()
-    v1_port, v2_port = (int(x) for x in a.stratum_ports.split(","))
-    ports = PORTS | {a.rpc_port, a.metrics_port, v1_port, v2_port}
+    ports = PORTS | {a.rpc_port, a.metrics_port}
     try:
         with open(a.rpc_key_file) as fh:
             key = fh.readline().strip()
@@ -219,11 +177,11 @@ def main():
         pass
     if not a.no_units:
         st["units"] = {u: unit_state(u) for u in UNITS}
+        st["retired_units"] = {u: unit_state(u) for u in RETIRED_UNITS}
         st["gnb_node"] = unit_state("gnb-node")
         _, bl = sh(["systemctl", "list-units", "--type=service", "--state=active", "--no-legend", "bloch-*"])
         st["bloch_active_units"] = len([x for x in bl.splitlines() if x.strip()])
     st["node_processes"] = processes(a.proc_name, a.data_dir)
-    st["miner_processes"] = miners(v1_port)
     st["gnb_processes"] = len(processes("gnb")) if a.proc_name != "gnb" else None
     info = rpc(a.rpc_port, "getnetworkinfo")
     st["rpc_ok"] = isinstance(info, dict) and "error" not in info
@@ -276,23 +234,19 @@ def main():
                     "weight": next((w.get("weight") for w in top if w.get("key") == key), None)})
     else:
         st["rpc_error"] = info.get("error") if isinstance(info, dict) else str(info)
-    # Second sample: is the tip advancing, is the miner hashing?
+    # Second sample: is the tip advancing, is the node's miner hashing?
     if a.sample_secs > 0 and st["rpc_ok"]:
         time.sleep(a.sample_secs)
-        later = miners(v1_port)
-        before = {m["pid"]: m.get("cpu_ticks") for m in st["miner_processes"]}
         tick = os.sysconf("SC_CLK_TCK")
-        for m in st["miner_processes"]:
-            after = next((x.get("cpu_ticks") for x in later if x["pid"] == m["pid"]), None)
-            if after is not None and before.get(m["pid"]) is not None:
-                m["cpu_cores_busy"] = round((after - before[m["pid"]]) / tick / a.sample_secs, 2)
+        for p in st["node_processes"]:
+            after = cpu_ticks(p["pid"])
+            if after is not None and p.get("cpu_ticks") is not None:
+                p["cpu_cores_busy"] = round((after - p["cpu_ticks"]) / tick / a.sample_secs, 2)
         dag2 = rpc(a.rpc_port, "getdaginfo") or {}
         st["tip_later"] = dag2.get("tip_height") if isinstance(dag2, dict) else None
         st["sample_secs"] = a.sample_secs
     st["listening"] = listening(ports)
-    st["stratum_ports"] = [v1_port, v2_port]
     st["metrics"] = node_metrics(a.metrics_port)
-    st["stratum_v2_key"] = v2_public(a.v2_key)
     st["ufw"] = ufw_rules()
     if not a.no_units:
         code, _ = sh(["nft", "list", "table", "inet", "gnb_explorer"]) if os.geteuid() == 0 else (127, "")
@@ -301,10 +255,8 @@ def main():
         st["ntp_synchronized"] = ntp == "yes" if ntp else None
 
     for p in st["node_processes"]:
-        print(f"node pid {p['pid']}: stratum V1={p['stratum']} V2={p['stratum_v2']} witness={p['witness']} "
-              f"mine={p['mine']} os_threads={p['threads']} peers={p['peers']}")
-    for m in st["miner_processes"]:
-        print(f"cpu miner pid {m['pid']}: threads={m['threads']} busy_cores={m.get('cpu_cores_busy')} url={m['url']} user={m['user']}")
+        print(f"node pid {p['pid']}: mine={p['mine']} mine_threads={p['mine_threads']} busy_cores={p.get('cpu_cores_busy')} "
+              f"witness={p['witness']} os_threads={p['threads']} peers={p['peers']}")
     for w in st.get("witness") or []:
         print(f"witness {w['key']}: weight={w['weight']} votes_in_chain={w['votes_in_chain']} last_target={w['last_vote_target']} halted={w['halted']}")
     if st["rpc_ok"]:
@@ -314,8 +266,6 @@ def main():
               f"tip_height={st['tip']['tip_height']} finalized={f.get('pin_height')} genesis={st['genesis']}")
     else:
         print(f"RPC on 127.0.0.1:{a.rpc_port} not answering: {st.get('rpc_error')}")
-    if st["stratum_v2_key"]:
-        print(f"stratum V2 authority key {st['stratum_v2_key']['public_b58']}")
     print("OBB-STATUS " + json.dumps(st, sort_keys=True))
 
 

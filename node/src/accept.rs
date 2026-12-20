@@ -2262,9 +2262,9 @@ pub fn accept_block_tracking(
     //    only the cheap checks run again (`pow::proof_recorded_in_dag`, P5-G).
     let proof_ok = if replacing { pow::proof_recorded_in_dag(block) } else { block.validate_pow() };
     if !proof_ok {
-        // Name the scheme the block was judged under (ObenBlock: SHA-256d).
-        return Err(if core::pow_scheme::node_sha256d_params().is_some() {
-            "consensus rejection: invalid SHA-256d proof of work".into()
+        // Name the scheme the block was judged under (ObenBlock: kHeavyHash).
+        return Err(if core::pow_scheme::node_kheavy_params().is_some() {
+            "consensus rejection: invalid kHeavyHash proof of work".into()
         } else {
             "consensus rejection: invalid GnB-SMH proof of work".into()
         });

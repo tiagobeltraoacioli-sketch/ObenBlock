@@ -150,22 +150,23 @@ class Presentation(unittest.TestCase):
         self.assertEqual(api.gnb_address("bloch1t" + legacy("gnb1t", H20)[5:]), legacy("gnb1t", H20))
         self.assertEqual(api.obb_address("not an address"), "not an address")
 
-    def test_sha256d_difficulty_and_pow_hash(self):
-        self.assertEqual(api.sha256d_difficulty("0x1d00ffff"), 1.0)
-        self.assertEqual(api.sha256d_difficulty(0x1d00ffff), 1.0)
-        # Bitcoin block 32256 (bits 0x1d00d86a): difficulty 1.18.
-        self.assertAlmostEqual(api.sha256d_difficulty("0x1d00d86a"), 1.182899534312841, places=12)
-        self.assertAlmostEqual(api.sha256d_difficulty("0x1c00ffff"), 256.0)
+    def test_difficulty_and_id_display(self):
+        self.assertEqual(api.pow_difficulty("0x1d00ffff"), 1.0)
+        self.assertEqual(api.pow_difficulty(0x1d00ffff), 1.0)
+        # bits 0x1d00d86a: 0xffff / 0xd86a.
+        self.assertAlmostEqual(api.pow_difficulty("0x1d00d86a"), 1.182899534312841, places=12)
+        self.assertAlmostEqual(api.pow_difficulty("0x1c00ffff"), 256.0)
         for bad in ("0x1d80ffff", "0x00000000", "zz", None, True, 2**32):
-            self.assertIsNone(api.sha256d_difficulty(bad), bad)
-        self.assertEqual(api.pow_hash("00" * 31 + "ff"), "ff" + "00" * 31)
-        self.assertIsNone(api.pow_hash("xyz"))
+            self.assertIsNone(api.pow_difficulty(bad), bad)
+        self.assertEqual(api.id_display("00" * 31 + "ff"), "ff" + "00" * 31)
+        self.assertIsNone(api.id_display("xyz"))
 
     def test_block_answers(self):
         b = self.view("getblockdag", [CHAIN_HASH])
-        self.assertEqual(b["pow"], "sha256d")
-        self.assertEqual(b["difficulty"], 1.0, "Bitcoin scale, not the node's GnB-SMH figure")
-        self.assertEqual(b["pow_hash"], bytes.fromhex(CHAIN_HASH)[::-1].hex())
+        self.assertEqual(b["pow"], "kheavyhash")
+        self.assertEqual(b["difficulty"], 1.0, "relative to the pow limit, not the node's GnB-SMH figure")
+        self.assertEqual(b["id_display"], bytes.fromhex(CHAIN_HASH)[::-1].hex())
+        self.assertNotIn("pow_hash", b, "the block id is not the kHeavyHash proof-of-work hash")
         self.assertEqual(b["finality"], "pending", "height 101 > finalized 100")
         self.assertEqual(b["finalized_height"], 100)
         self.assertEqual(b["transactions"][0]["outputs"][0]["address"], legacy("obb1q", H20))
@@ -174,7 +175,7 @@ class Presentation(unittest.TestCase):
                          "a merged block is never 'finalized': ObenBlock never applies a mergeset")
         self.assertEqual(blue["difficulty"], 256.0)
         g = self.view("getblock", [CHAIN_HASH, False])
-        self.assertEqual(g["pow"], "sha256d")
+        self.assertEqual(g["pow"], "kheavyhash")
 
     def test_chain_history_and_transactions(self):
         c = self.view("getselectedchain", [0, 2])
@@ -201,7 +202,7 @@ class Presentation(unittest.TestCase):
     def test_network_powit_and_difficulty_history(self):
         n = self.view("getnetworkinfo")
         self.assertEqual((n["chain"], n["network"]), ("obenblock", "mainnet"))
-        self.assertEqual(self.view("getpowitinfo")["pow"], "sha256d")
+        self.assertEqual(self.view("getpowitinfo")["pow"], "kheavyhash")
         self.assertEqual(self.view("getdifficultyhistory", [100])["points"][0]["difficulty"], 1.0)
 
     def test_errors_pass_through(self):

@@ -1,11 +1,12 @@
-"""Independent checks of obb_shares.py: the share header is Bitcoin's layout,
-the share target and work, the per-job custody binding, the order of the
-checks, and the 112-epoch window."""
+"""Independent checks of obb_shares.py: the share proof is kHeavyHash over
+the share pre-pow hash, the share target and work, the per-job custody
+binding, the order of the checks, and the 112-epoch window."""
 
 import hashlib
 import unittest
 
 import gnb_difficulty as d
+import kheavyhash as kh
 import obb_pow as o
 import obb_shares as s
 import powit_reference as pr
@@ -22,12 +23,19 @@ ATTESTED = {"id": b"\x05" * 32, "bits": s.EASY_BITS, "timestamp": 1_800_000_123,
 
 
 class ShareTest(unittest.TestCase):
-    def test_header_is_bitcoin_layout(self):
-        h = s.share_header(0x2000_0000, b"\x01" * 32, b"\x02" * 32, 3, 0x1D00FFFF, 4)
-        self.assertEqual(len(h), 80)
-        self.assertEqual(h[4:36], b"\x01" * 32)        # hashPrevBlock position
-        self.assertEqual(h[36:68], b"\x02" * 32)       # hashMerkleRoot position
-        self.assertEqual(h[72:76], (0x1D00FFFF).to_bytes(4, "little"))
+    def test_pre_pow_and_proof(self):
+        a, j = b"\x01" * 32, b"\x02" * 32
+        pre = s.share_pre_pow(0x2000_0000, a, j, 0x1D00FFFF)
+        self.assertEqual(pre, hashlib.sha256(hashlib.sha256(
+            b"OBB-WSHARE-v1/pre" + bytes.fromhex("00000020") + a + j + bytes.fromhex("ffff001d")).digest()).digest())
+        # Never a block's pre-pow hash of the same four values.
+        self.assertNotEqual(pre, o.pre_pow_hash(0x2000_0000, a, j, 0x1D00FFFF))
+        sh = share(ATTESTED, nonce=5)
+        job = s.job_commitment(sh["attested"], sh["witness"], sh["payout"], sh["job_nonce"], ATTESTED["stream"])
+        self.assertEqual(s.pre_pow_of(sh, ATTESTED["stream"]),
+                         s.share_pre_pow(sh["version"], sh["attested"], job, sh["bits"]))
+        self.assertEqual(s.pow_hash_of(sh, ATTESTED["stream"]),
+                         kh.kheavyhash(s.pre_pow_of(sh, ATTESTED["stream"]), sh["time"], 5))
 
     def test_sha256d_is_double_sha256(self):
         self.assertEqual(s.sha256d(b"abc"), hashlib.sha256(hashlib.sha256(b"abc").digest()).digest())
@@ -62,7 +70,7 @@ class ShareTest(unittest.TestCase):
         self.assertEqual(w, 15)
         # Different block data under the same id: the job changes.
         other = dict(ATTESTED, stream=bytes(len(ATTESTED["stream"])))
-        self.assertNotEqual(s.header_of(good, ATTESTED["stream"]), s.header_of(good, other["stream"]))
+        self.assertNotEqual(s.pre_pow_of(good, ATTESTED["stream"]), s.pre_pow_of(good, other["stream"]))
 
     def test_check_order(self):
         good = s.grind(share(ATTESTED), ATTESTED)
@@ -70,19 +78,34 @@ class ShareTest(unittest.TestCase):
         self.assertEqual(s.verify(dict(good, version=None, attested=bytes(32)), ATTESTED)[0], "WrongScheme")
         self.assertEqual(s.verify(dict(good, attested=bytes(32), bits=1), ATTESTED)[0], "WrongAttestedBlock")
         self.assertEqual(s.verify(dict(good, bits=1, version=1), ATTESTED)[0], "WrongBits")
-        self.assertEqual(s.verify(dict(good, version=1, time=0), ATTESTED)[0], "Version")
-        self.assertEqual(s.verify(dict(good, time=0), ATTESTED)[0], "WrongTime")
-        rolled = s.grind(dict(good, version=o.BLOCK_VERSION | (0xABCD << 13)), ATTESTED)
-        self.assertIsNone(s.verify(rolled, ATTESTED)[0])
+        self.assertEqual(s.verify(dict(good, version=1, nonce=1 << 48), ATTESTED)[0], "Version")
+        self.assertEqual(s.verify(dict(good, nonce=1 << 48, time=0), ATTESTED)[0], "NonceRange")
+        self.assertEqual(s.verify(dict(good, time=0, bits=0), dict(ATTESTED, bits=0))[0], "WrongTime")
+        self.assertEqual(s.verify(dict(good, bits=0), dict(ATTESTED, bits=0))[0], "BadTarget")
+
+    def test_no_free_version_bits_and_48_bit_nonce(self):
+        good = s.grind(share(ATTESTED), ATTESTED)
+        # A block may set bits 13 to 28 of its version; a share may not.
+        for bit in (0, 12, 13, 28, 30):
+            self.assertEqual(s.verify(dict(good, version=o.BLOCK_VERSION | (1 << bit)), ATTESTED)[0], "Version")
+        self.assertEqual(s.SHARE_NONCE_MAX, 2 ** 48 - 1)
+        top = s.grind(share(ATTESTED, nonce=s.SHARE_NONCE_MAX), ATTESTED, step=-1)
+        self.assertIsNone(s.verify(top, ATTESTED)[0])
+        self.assertGreater(top["nonce"], 1 << 47)
+        self.assertEqual(s.verify(dict(good, nonce=s.SHARE_NONCE_MAX + 1), ATTESTED)[0], "NonceRange")
+        # The time is a u32 equal to the attested block's: a block later than
+        # 2106 has no valid share.
+        late = dict(ATTESTED, timestamp=1 << 32)
+        self.assertEqual(s.verify(dict(good, time=0), late)[0], "WrongTime")
 
     def test_id_and_wire(self):
         good = share(ATTESTED)
-        self.assertEqual(len(s.wire(good)), 32 + 20 + 1 + 3 + 4 + 8 + 12)
+        self.assertEqual(len(s.wire(good)), 32 + 20 + 1 + 3 + 4 + 8 + 16)
         ids = {s.share_id(dict(good, **{k: v})) for k, v in
-               (("nonce", 1), ("time", 1), ("version", 1), ("job_nonce", 1), ("bits", 1), ("payout", b"q"),
+               (("nonce", 1), ("nonce", 1 << 32), ("time", 1), ("version", 1), ("job_nonce", 1), ("bits", 1), ("payout", b"q"),
                 ("witness", bytes(20)), ("attested", bytes(32)))}
         ids.add(s.share_id(good))
-        self.assertEqual(len(ids), 9)
+        self.assertEqual(len(ids), 10)
 
 
 class WindowTest(unittest.TestCase):

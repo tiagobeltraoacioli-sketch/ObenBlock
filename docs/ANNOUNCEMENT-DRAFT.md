@@ -1,7 +1,9 @@
 # Announcement draft: ObenBlock mainnet
 
 Status: DRAFT, not published. Fill every `[AT LAUNCH: …]` value and check
-it against docs/LAUNCH.md §4 before anyone posts this. Do not post it
+it against docs/LAUNCH.md §4 before anyone posts this. This draft is for
+the relaunch on kHeavyHash with a new genesis; the SHA-256d chain mined on
+2026-10-19 is abandoned. Do not post it
 before block 1 is in and the launch nodes pass `verify`
 (deploy/obenblock-launch/LAUNCH-RUNBOOK.md, step 7, branch
 `obenblock/launch-kit`).
@@ -13,14 +15,15 @@ before block 1 is in and the launch nodes pass `verify`
 ObenBlock (OBB) mainnet started on `[AT LAUNCH: LAUNCH_TIME UTC]`.
 
 ObenBlock is a new proof-of-work chain built from the GnB-SMH code base. It
-starts from a clean genesis. Blocks are mined with SHA-256d on Bitcoin's
-header layout, so stock Bitcoin ASICs can mine it. Finality comes from
-PoWit witness votes weighted by share work, under the PoCI rules.
+starts from a clean genesis. Blocks are mined with kHeavyHash, bit-exact
+with Kaspa's function, so ASICs built for Kaspa compute its proof of work.
+Bitcoin ASICs cannot mine it. Finality comes from PoWit witness votes
+weighted by share work, under the PoCI rules.
 
 **Check before you use it**
 
 - Genesis block id (display order): `[AT LAUNCH: GENESIS_HASH]`
-- Release: 0.2.0, `[AT LAUNCH: GitHub release URL]`, checksums in
+- Release: `[AT LAUNCH: release tag]`, `[AT LAUNCH: GitHub release URL]`, checksums in
   `SHA256SUMS`
 - Chain id: `0x4F420001`
 - P2P port 18110, DNS seed `seed.obenblock.xyz`, peers
@@ -33,7 +36,7 @@ repository (`docs/OBENBLOCK-GENESIS.md`, `reference/obb_genesis.py
 
 **What is in it**
 
-- SHA-256d proof of work with 30 s blocks, ASERT, and stall relief that
+- kHeavyHash proof of work with 30 s blocks, ASERT, and stall relief that
   eases a late block's target, so block production recovers when hashrate
   leaves.
 - A slow start: the block subsidy ramps up over the first 5,760 blocks
@@ -47,8 +50,8 @@ repository (`docs/OBENBLOCK-GENESIS.md`, `reference/obb_genesis.py
 - PoCI finality: one frozen voter set per epoch, a strict two-thirds
   quorum, finality certificates, evidence against double votes, and no
   inactivity leak, so a network partition cannot finalize on both sides.
-- Built-in Stratum V1 (port 3333) and Stratum V2 (port 3334) servers in the
-  node, solo mining to the address in the worker name.
+- Mining through the node's `getblocktemplate` header jobs and
+  `submitblock`. There is no stratum server yet.
 
 **What to know first**
 
@@ -57,45 +60,43 @@ repository (`docs/OBENBLOCK-GENESIS.md`, `reference/obb_genesis.py
   every block as provisional. After that, credit deposits at "finalized"
   (`getfinalityinfo`), not at a number of blocks.
 - **The first block can take hours.** The launch difficulty is set for
-  1 EH/s. Below that, stall relief lowers the target over time. Median
-  times are in docs/MINING-ASIC.md §7.
-- **The Stratum servers are solo.** There is no pool payout and no fee
-  split.
-- **ASICs on Stratum V1 mine blocks, not witness shares.** Witness shares
-  need header-only mining, and in this release they are mined by nodes
-  that run a witness key.
+  1 TH/s of kHeavyHash. Below that, stall relief lowers the target over
+  time. Median times are in docs/MINING-ASIC.md §8.
+- **No stratum server and no pool.** kHeavyHash ASICs speak Kaspa's
+  stratum dialect. A bridge for it is specified as a draft (OBIP-15) and
+  is not implemented. Bitcoin Stratum V1/V2 firmware does not work.
+- **Witness shares are mined by nodes that run a witness key.** Nothing
+  hands witness-share jobs to ASICs in this release.
 - **Bloch anchors are advisory.** They raise alerts on a contradiction and
   never move a checkpoint.
-- **Not tested on real ASIC hardware yet.** The Stratum path is tested in
-  software. Connect one device first.
+- **Not tested on real ASIC hardware.** Compatibility with Kaspa-class
+  ASICs is established at the hash-function level only (bit-exact against
+  Kaspa's code).
 - There is no exchange listing, price or return implied by this
   announcement.
 
 **Mining**
 
-```text
-V1:  stratum+tcp://[AT LAUNCH: STRATUM_ENDPOINT]:3333
-     worker obb1<your address>[.label], password x
-V2:  stratum2+tcp://[AT LAUNCH: STRATUM_ENDPOINT]:3334/[AT LAUNCH: STRATUM_V2_AUTHORITY_PUBKEY]
-```
-
-Or run your own node with `--stratum` and point your miners at it. Guide:
-docs/MINING-ASIC.md.
+There is no public mining endpoint. Run your own node and mine through
+`getblocktemplate` header jobs and `submitblock`
+(docs/OBENBLOCK-MINING.md). What works today and what is missing for
+ASICs: docs/MINING-ASIC.md.
 
 **Links**
 
 - Site: https://obenblock.xyz
 - Code: https://github.com/gnb-smh/ObenBlock
 - Node guide: docs/LAUNCH.md
-- Release notes: docs/RELEASE-NOTES-0.2.0.md
+- Release notes: `[AT LAUNCH: release notes of the relaunch]`
 - Issues: https://github.com/gnb-smh/ObenBlock/issues
 
 ---
 
 ## Short version (for a post with a character limit)
 
-ObenBlock (OBB) mainnet is live. SHA-256d PoW on Bitcoin's header (stock
-ASICs work), PoCI finality from height 3,600, 12.5M cap, slow start.
+ObenBlock (OBB) mainnet is live. kHeavyHash PoW (Kaspa's function; no
+stratum server yet, ASICs untested), PoCI finality from height 3,600,
+12.5M cap, slow start.
 Genesis `[AT LAUNCH: first 16 hex of GENESIS_HASH]…`: verify it from
-several sources before you use it. Release 0.2.0 and guide:
+several sources before you use it. Release and guide:
 `[AT LAUNCH: GitHub release URL]`

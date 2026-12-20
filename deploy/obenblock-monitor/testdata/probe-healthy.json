@@ -1,28 +1,8 @@
 {
- "cpu_miner": null,
  "elapsed_ms": 412,
  "host": "obb-mainnet-136",
  "metrics": {
-  "node": null,
-  "stratum": {
-   "obb_stratum_blocks_accepted_total": 37.0,
-   "obb_stratum_blocks_found_total": 37.0,
-   "obb_stratum_blocks_rejected_total": 0.0,
-   "obb_stratum_rpc_failures_total": 0.0,
-   "obb_stratum_share_work_total": 1900000000.0,
-   "obb_stratum_shares_accepted_total": 4410.0,
-   "obb_stratum_shares_duplicate_total": 0.0,
-   "obb_stratum_shares_low_difficulty_total": 3.0,
-   "obb_stratum_shares_rejected_total": 12.0,
-   "obb_stratum_shares_stale_total": 9.0,
-   "obb_stratum_template_bits": 386000000.0,
-   "obb_stratum_template_height": 1001.0,
-   "obb_stratum_template_parent_count": 1.0,
-   "obb_stratum_templates_total": 2100.0,
-   "obb_stratum_workers_active": 2.0,
-   "obb_stratum_workers_authorized": 2.0,
-   "obb_stratum_workers_total": 5.0
-  }
+  "node": null
  },
  "probe_version": 1,
  "proc_name": "obenblock",
@@ -326,7 +306,7 @@
     "rejoins": 0,
     "shares": 4
    },
-   "pow": "sha256d",
+   "pow": "kheavyhash",
    "rules": "hardening2",
    "signer_halted": false,
    "signers": [
@@ -583,9 +563,7 @@
  },
  "time": 1793000000,
  "units": {
-  "obenblock-cpu-miner": "inactive",
   "obenblock-explorer-api": "active",
-  "obenblock-node": "active",
-  "obenblock-stratum": "active"
+  "obenblock-node": "active"
  }
 }

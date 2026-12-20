@@ -168,9 +168,6 @@ def summarize(label, p, cfg=None, now=None):
     if units.get("obenblock-node") not in (None, "active", "unknown"):
         # A node started by hand (no unit) still runs: a warning then.
         alert(WARN if procs else CRIT, "UNIT_NOT_ACTIVE", f"obenblock-node is {units.get('obenblock-node')}")
-    for u in ("obenblock-stratum", "obenblock-cpu-miner"):
-        if units.get(u) in ("failed", "activating"):
-            alert(WARN, "UNIT_NOT_ACTIVE", f"{u} is {units[u]}")
 
     # RPC reachability.
     ni = r.get("getnetworkinfo")
@@ -333,26 +330,17 @@ def summarize(label, p, cfg=None, now=None):
         elif bl.get("enabled") and bl.get("last_poll") and now - int(bl["last_poll"]) > 3 * 3600:
             alert(WARN, "BLOCH_ANCHOR_STALE", f"last Bloch poll {human_secs(now - int(bl['last_poll']))} ago")
 
-    # Hashrate, stratum, CPU miner.
+    # Hashrate and the node's own miner. No Stratum series is read or alerted
+    # on: the node has no Stratum server (kHeavyHash) and no job server is
+    # installed, so the node's `gnb_stratum_*` series (still exported, always
+    # zero) say nothing about the health of a host.
     hr = r.get("gethashrate")
     if ok(hr):
         s["network_hashrate"] = {"hs": hr.get("hashrate_hs"), "human": hr.get("hashrate_human"),
                                  "avg_block_secs": hr.get("avg_block_time_secs"),
                                  "difficulty": hr.get("current_difficulty")}
-    sm = g(p, "metrics", "stratum")
     nm = g(p, "metrics", "node")
-    st = {}
-    if isinstance(sm, dict) and sm:
-        st["proxy"] = {k[len("obb_stratum_"):]: v for k, v in sm.items() if k.startswith("obb_stratum_")}
-        if st["proxy"].get("blocks_rejected_total"):
-            alert(WARN, "STRATUM_BLOCKS_REJECTED",
-                  f"stratum proxy: {int(st['proxy']['blocks_rejected_total'])} submitted block(s) refused by the node")
-        if st["proxy"].get("rpc_failures_total"):
-            alert(INFO, "STRATUM_RPC_FAILURES", f"stratum proxy: {int(st['proxy']['rpc_failures_total'])} node RPC failure(s)")
     if isinstance(nm, dict) and nm:
-        builtin = {k[len("gnb_stratum_"):]: v for k, v in nm.items() if k.startswith("gnb_stratum_")}
-        if builtin:
-            st["builtin"] = builtin
         s["node_metrics"] = {k: nm.get(k) for k in ("gnb_finality_conflicts", "gnb_finality_anchor_unknown",
                                                     "gnb_powit_signer_halted", "gnb_bloch_anchor_conflict",
                                                     "gnb_deep_reorgs_total", "gnb_fork_depth",
@@ -361,21 +349,12 @@ def summarize(label, p, cfg=None, now=None):
             alert(WARN, "TASK_PANICS", f"{int(nm['gnb_task_panics_total'])} task panic(s) since start")
         if nm.get("gnb_deep_reorgs_total"):
             alert(WARN, "DEEP_REORGS", f"{int(nm['gnb_deep_reorgs_total'])} deep reorg(s) since start")
-    s["stratum"] = st or None
     proc = (procs or [None])[0] if procs else None
-    cm = p.get("cpu_miner")
     s["cpu_mining"] = {
         "node_miner": ("--mine" in (proc or {}).get("args", "").split()) if proc else None,
         "node_mine_threads": _flag((proc or {}).get("args", ""), "--mine-threads"),
         "node_pcpu": (proc or {}).get("pcpu"),
-        "cpu_miner_mhs": (cm or {}).get("mhs"),
-        "cpu_miner_kind": (cm or {}).get("kind"),
-        "cpu_miner_accepted": (cm or {}).get("accepted"),
-        "cpu_miner_rejected": (cm or {}).get("rejected"),
-        "cpu_miner_age_secs": (now - int(cm["at"])) if cm and cm.get("at") else None,
     }
-    if units.get("obenblock-cpu-miner") == "active" and cm and cm.get("at") and now - int(cm["at"]) > 300:
-        alert(WARN, "CPU_MINER_SILENT", f"CPU miner last reported {human_secs(now - int(cm['at']))} ago")
 
     # System.
     sysd = p.get("system") or {}
@@ -601,24 +580,9 @@ def render(sums, cross, now=None):
         if bl:
             out.append(f"   bloch    enabled {bl.get('enabled')}  status {bl.get('status')}  slot {bl.get('slot')}  "
                        f"corroborated {bl.get('corroborated_slot')}  alert {bl.get('alert')}")
-        st = s.get("stratum") or {}
-        for kind, m in st.items():
-            if kind == "proxy":
-                out.append(f"   stratum  proxy: workers {_i(m.get('workers_active'))} (auth {_i(m.get('workers_authorized'))})  "
-                           f"shares ok {_i(m.get('shares_accepted_total'))} rej {_i(m.get('shares_rejected_total'))} "
-                           f"stale {_i(m.get('shares_stale_total'))}  blocks found {_i(m.get('blocks_found_total'))} "
-                           f"acc {_i(m.get('blocks_accepted_total'))} rej {_i(m.get('blocks_rejected_total'))}  "
-                           f"job height {_i(m.get('template_height'))}")
-            else:
-                out.append(f"   stratum  built-in: sessions {_i(m.get('sessions_active'))} (total {_i(m.get('sessions_total'))})  "
-                           f"shares {_i(m.get('shares_submitted_total'))}  blocks {_i(m.get('blocks_found_total'))}")
-        if not st:
-            out.append("   stratum  no metrics endpoint answered")
         cm, nh = s.get("cpu_mining") or {}, s.get("network_hashrate") or {}
-        rate = f"{cm['cpu_miner_mhs']} MH/s ({cm.get('cpu_miner_kind')}, {human_secs(cm.get('cpu_miner_age_secs'))} ago)" \
-            if cm.get("cpu_miner_mhs") is not None else "n/a"
-        out.append(f"   mining   node --mine {cm.get('node_miner')} threads {cm.get('node_mine_threads')}  "
-                   f"cpu-miner {rate}  network {nh.get('human')}")
+        out.append(f"   mining   node --mine {cm.get('node_miner')} threads {cm.get('node_mine_threads')} "
+                   f"cpu {cm.get('node_pcpu')}%  network {nh.get('human')} (kHeavyHash)")
         sy = s.get("system") or {}
         mem = sy.get("mem") or {}
         disks = "  ".join(f"{d['path']} {d['used_pct']}% ({human_bytes(d['free'])} free)" for d in sy.get("disk") or [])

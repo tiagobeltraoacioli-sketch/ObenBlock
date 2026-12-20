@@ -4,8 +4,6 @@ launch placeholders) from the launch facts, and check it against the pages.
 
     site_launch.py --site <site dir> --genesis-hash <display hex>
                    --launch-ts <unix> --seeds "<ip> ..." [--p2p-port 18110]
-                   --stratum "<ip>=<v2 authority key b58> ..."
-                   [--v1-port 3333] [--v2-port 3334]
                    --release <id> --release-sha256 <hex> [--release-url URL]
                    [--dns-seed none|default] [--network mainnet|regtest]
                    [--out launch.json]
@@ -21,6 +19,11 @@ Every key that a page carries (data-launch="KEY" in index.html,
 downloads.html, brand.html) gets a value, and no other key is written, so
 `site-launch-fill.mjs launch.json <site> --strict` leaves nothing open.
 Values are plain text (the fill script escapes them). Standard library only.
+
+No Stratum endpoint is published: the node has no Stratum server (kHeavyHash
+proof of work; Bitcoin-dialect Stratum cannot carry it, and the Kaspa-dialect
+bridge of docs/obip/obip-0015.md is not shipped). The pages say so in fixed
+text; the launch answer below repeats it (MINING_NOTE).
 """
 import argparse
 import json
@@ -31,7 +34,9 @@ import time
 
 PAGES = ("index.html", "downloads.html", "brand.html")
 KEY_RE = re.compile(r'<(?:span|p|code|td)\b[^>]*?\sdata-launch="([A-Z0-9_]+)"')
-LAUNCH_BITS = "0x19009d69"
+LAUNCH_BITS = "0x1b0961eb"
+MINING_NOTE = ("Solo mining uses the node's getblocktemplate and submitblock RPC; pool and ASIC mining need a "
+               "kHeavyHash (Kaspa-dialect) stratum bridge, which is not shipped yet.")
 
 
 def page_keys(site):
@@ -51,28 +56,17 @@ def utc(ts):
 def build(a):
     if not re.fullmatch(r"[0-9a-f]{64}", a.genesis_hash):
         raise SystemExit(f"--genesis-hash must be 64 lowercase hex digits, got {a.genesis_hash!r}")
-    if a.network == "mainnet" and not a.genesis_hash.startswith("00000000"):
-        raise SystemExit("--genesis-hash: a mainnet genesis id starts with 00000000 (display order)")
+    # The id is SHA-256d of the 88-byte header, not the kHeavyHash
+    # proof-of-work hash: it has no leading zeros to check.
+    if a.genesis_hash == "0" * 64:
+        raise SystemExit("--genesis-hash: all zero is the not-launched placeholder")
     seeds = a.seeds.split()
     if not seeds or any(not re.fullmatch(r"[0-9.]+", s) for s in seeds):
         raise SystemExit("--seeds must be IPv4 addresses")
-    v2 = {}
-    for item in a.stratum.split():
-        ip, _, key = item.partition("=")
-        if ip not in seeds:
-            raise SystemExit(f"--stratum: {ip} is not one of the seeds")
-        if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{40,60}", key):
-            raise SystemExit(f"--stratum: {ip}: {key!r} is not a Base58 authority key (the node writes it on first start)")
-        v2[ip] = key
-    missing = [s for s in seeds if s not in v2]
-    if missing:
-        raise SystemExit("--stratum: no V2 authority key for " + ", ".join(missing))
     if not re.fullmatch(r"[0-9a-f]{64}", a.release_sha256):
         raise SystemExit("--release-sha256 must be 64 hex digits")
     when = utc(a.launch_ts)
     short = f"{a.genesis_hash[:8]}…{a.genesis_hash[-8:]}"
-    v1_list = ", ".join(f"stratum+tcp://{ip}:{a.v1_port}" for ip in seeds)
-    v2_list = ", ".join(f"stratum2+tcp://{ip}:{a.v2_port}/{v2[ip]}" for ip in seeds)
     release = f"{a.release} · tarball SHA-256 {a.release_sha256}" + (f" · {a.release_url}" if a.release_url else "")
     values = {
         "BANNER": f"OBENBLOCK · MAINNET LIVE SINCE {time.strftime('%d %b %Y', time.gmtime(a.launch_ts)).upper()} · GENESIS {short}",
@@ -81,13 +75,10 @@ def build(a):
         "GENESIS_HASH": a.genesis_hash,
         "SEED_NODES": " · ".join(f"{ip}:{a.p2p_port}" for ip in seeds),
         "DNS_SEED": "Live" if a.dns_seed == "default" else "Not live yet: use the seed nodes",
-        "STRATUM_ENDPOINT": (f"Stratum V1: {v1_list} · Stratum V2 (pin the key): {v2_list} · "
-                             f"worker = your obb1 address (optionally .rig name), password x, solo: "
-                             f"each block pays the worker's address"),
         "RELEASE": release,
-        "GENESIS_TARGET": f"bits {LAUNCH_BITS} (sized for 1 EH/s of SHA-256d at 30 s blocks)",
+        "GENESIS_TARGET": f"bits {LAUNCH_BITS} (sized for 1 TH/s of kHeavyHash at 30 s blocks)",
         "FAQ_LIVE": (f"Yes. ObenBlock mainnet launched at {when}. The genesis block is {a.genesis_hash}. "
-                     f"Seed nodes, the stratum endpoints and the release are listed under Mainnet launch. "
+                     f"Seed nodes and the release are listed under Mainnet launch. {MINING_NOTE} "
                      f"PoCI finality starts at block 3,600."),
         "FOOTER_STATUS": f"MAINNET LIVE SINCE {when.upper()} · GENESIS {short}",
     }
@@ -141,9 +132,6 @@ def main(argv):
     ap.add_argument("--launch-ts", type=int, required=True)
     ap.add_argument("--seeds", required=True)
     ap.add_argument("--p2p-port", type=int, default=18110)
-    ap.add_argument("--stratum", required=True)
-    ap.add_argument("--v1-port", type=int, default=3333)
-    ap.add_argument("--v2-port", type=int, default=3334)
     ap.add_argument("--release", required=True)
     ap.add_argument("--release-sha256", required=True)
     ap.add_argument("--release-url", default="")

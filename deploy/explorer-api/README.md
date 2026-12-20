@@ -33,9 +33,12 @@ GnB (`OBB_CHAIN=gnb`). Every `GNB_*` variable below may also be written
 - accepts `obb1q`/`obb1t`/`obb1m`/`obb1n` and v2 `obb1z`/`tobb1z` addresses,
   and the GnB and Bloch forms of the same script, and shows every legacy
   `gnb1…` string in an answer as its `obb1…` form;
-- adds SHA-256d fields: `difficulty` on Bitcoin's scale (1 = bits
-  `0x1d00ffff`, the pow limit), `pow: "sha256d"` and `pow_hash` (the block id
-  in the byte order Bitcoin tools display; `hash` stays the lookup key);
+- adds the proof-of-work fields: `difficulty` relative to the pow limit
+  (1 = bits `0x1d00ffff`, about 2^32 kHeavyHash hashes per block),
+  `pow: "kheavyhash"`, and on block answers `id_display`, the block id
+  (SHA-256d of the 88-byte header) in reversed byte order (`hash` stays the
+  lookup key). There is no `pow_hash`: the block id is not the kHeavyHash
+  proof-of-work hash, and the API does not compute that hash;
 - adds PoWit finality: `finality` (`finalized` / `pending` / `off-chain`) on
   blocks, chain pages, transactions and address history, from the finalized
   checkpoint of the node's `getpowitinfo`, and `finalized_height`,

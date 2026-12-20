@@ -1,45 +1,60 @@
-//! SHA-256d proof of work over an 80-byte, Bitcoin-ASIC-compatible header
-//! (ObenBlock, docs/DESIGN-obenblock.md §4). Not used by GnB, which stays on
+//! ObenBlock's proof of work: kHeavyHash (Kaspa's function) over an 88-byte
+//! header (docs/DESIGN-obenblock.md §4). Not used by GnB, which stays on
 //! GnB-SMH; a chain selects this scheme explicitly
 //! (`gnb_crypto::core::pow_scheme`).
 //!
 //! ```text
-//! pow_header = u32le(version) ‖ parents_commitment ‖ merkle_root
-//!            ‖ u32le(time) ‖ u32le(bits) ‖ u32le(nonce)                  80 bytes
+//! header       = u32le(version) ‖ parents_commitment ‖ merkle_root
+//!              ‖ u64le(time) ‖ u32le(bits) ‖ u64le(nonce)                 88 bytes
 //! parents_commitment = SHA-256d("OBB-PARENTS-v1" ‖ u32le(n) ‖ parent_0 ‖ … ‖ parent_{n-1})
-//! block_id   = SHA-256d(pow_header)
-//! valid     <=> le256(block_id) <= target(bits),   1 <= target
-//! work       = floor(2^256 / (target + 1))                     (Bitcoin's GetBlockProof)
+//! block_id     = SHA-256d(header)
+//! pre_pow_hash = SHA-256d("OBB-PREPOW-v1" ‖ u32le(version) ‖ parents_commitment
+//!                         ‖ merkle_root ‖ u32le(bits))
+//! pow_hash     = kHeavyHash(pre_pow_hash, time, nonce)             (crate::kheavyhash)
+//! valid       <=> le256(pow_hash) <= target(bits),   1 <= target
+//! work         = floor(2^256 / (target + 1))
 //! ```
 //!
-//! The layout is Bitcoin's block header with `hashPrevBlock` replaced by the
-//! commitment to the DAG parent list, so an unmodified SHA-256d ASIC and its
-//! stratum firmware mine it: the 32-bit nonce, BIP 320 version rolling
-//! ([`BIP320_VERSION_MASK`]) and an extranonce in the coinbase (which changes
-//! `merkle_root`). The comparison is Bitcoin's (`hash <= target`, the hash read
-//! as a little-endian integer), unlike GnB-SMH (`be256(out) < target`).
+//! As on Kaspa, the block id and the proof-of-work hash are different
+//! values: the id is a collision-resistant hash of every header field, and
+//! the proof is kHeavyHash over the three values a Kaspa miner works on, a
+//! 32-byte `pre_pow_hash` (everything of the header but the time and the
+//! nonce), the 64-bit time and the 64-bit nonce. A device built for Kaspa
+//! therefore computes ObenBlock's proof unchanged: it never sees the header,
+//! only those three values, and rolls the 64-bit nonce. The comparison is
+//! Kaspa's and Bitcoin's (`hash <= target`, the hash read as a little-endian
+//! integer), unlike GnB-SMH (`be256(out) < target`).
+//!
+//! SHA-256d stays the hash of every commitment inside the header (the parent
+//! list here, the transaction root and txids in `gnb_crypto`) and of the
+//! block id.
 //!
 //! The normative executable definition is `reference/obb_pow.py`;
-//! `reference/obb_pow_vectors.json` pins it and `tests/vectors_sha256d.rs`
-//! checks this module against those vectors (including Bitcoin's genesis
-//! header, which this serialization reproduces byte for byte).
+//! `reference/obb_pow_vectors.json` pins it and `tests/vectors_obb_pow.rs`
+//! checks this module against those vectors.
 
 use sha2::{Digest, Sha256};
 
 use crate::difficulty::{try_bits_to_target, Target};
+use crate::kheavyhash;
 
-/// Length of the serialized proof-of-work header.
-pub const POW_HEADER_LEN: usize = 80;
+/// Length of the serialized header.
+pub const POW_HEADER_LEN: usize = 88;
 
 /// Domain-separation tag of the parent-list commitment.
 pub const PARENTS_TAG: &[u8] = b"OBB-PARENTS-v1";
 
-/// Easiest target of the SHA-256d scheme on ObenBlock mainnet: Bitcoin's
-/// `0x1d00ffff` (difficulty 1, about 2^32 hashes per block).
+/// Domain-separation tag of the block `pre_pow_hash`.
+pub const PREPOW_TAG: &[u8] = b"OBB-PREPOW-v1";
+
+/// Easiest target of the scheme on ObenBlock mainnet: `0x1d00ffff` (about
+/// 2^32 hashes per block).
 pub const POW_LIMIT_BITS: u32 = 0x1D00_FFFF;
 
-/// BIP 320: the version bits a miner may roll freely (bits 13 to 28). Every
-/// other bit of a header's `version` must equal the chain's block version.
+/// The version bits a miner may set freely (bits 13 to 28, BIP 320's mask).
+/// Every other bit of a header's `version` must equal the chain's block
+/// version. A Kaspa-protocol miner never rolls them (it does not see the
+/// header); a software miner or a pool may.
 pub const BIP320_VERSION_MASK: u32 = 0x1FFF_E000;
 
 /// SHA-256(SHA-256(data)).
@@ -105,56 +120,85 @@ pub fn check_parents(parents: &[[u8; 32]], max_parents: usize) -> Result<(), Par
     Ok(())
 }
 
-/// The six fields of the 80-byte header, in serialization order.
+/// The six fields of the 88-byte header, in serialization order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PowHeader {
     pub version: u32,
     pub parents_commitment: [u8; 32],
     pub merkle_root: [u8; 32],
-    pub time: u32,
+    pub time: u64,
     pub bits: u32,
-    pub nonce: u32,
+    pub nonce: u64,
 }
 
 impl PowHeader {
-    /// The 80-byte serialization (Bitcoin's header layout).
+    /// The 88-byte serialization.
     pub fn to_bytes(&self) -> [u8; POW_HEADER_LEN] {
         let mut b = [0u8; POW_HEADER_LEN];
         b[0..4].copy_from_slice(&self.version.to_le_bytes());
         b[4..36].copy_from_slice(&self.parents_commitment);
         b[36..68].copy_from_slice(&self.merkle_root);
-        b[68..72].copy_from_slice(&self.time.to_le_bytes());
-        b[72..76].copy_from_slice(&self.bits.to_le_bytes());
-        b[76..80].copy_from_slice(&self.nonce.to_le_bytes());
+        b[68..76].copy_from_slice(&self.time.to_le_bytes());
+        b[76..80].copy_from_slice(&self.bits.to_le_bytes());
+        b[80..88].copy_from_slice(&self.nonce.to_le_bytes());
         b
     }
 
-    /// Inverse of [`PowHeader::to_bytes`] (every 80-byte string is a header).
+    /// Inverse of [`PowHeader::to_bytes`] (every 88-byte string is a header).
     pub fn from_bytes(b: &[u8; POW_HEADER_LEN]) -> Self {
-        let u32_at = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
         PowHeader {
-            version: u32_at(0),
+            version: u32::from_le_bytes(b[0..4].try_into().unwrap()),
             parents_commitment: b[4..36].try_into().unwrap(),
             merkle_root: b[36..68].try_into().unwrap(),
-            time: u32_at(68),
-            bits: u32_at(72),
-            nonce: u32_at(76),
+            time: u64::from_le_bytes(b[68..76].try_into().unwrap()),
+            bits: u32::from_le_bytes(b[76..80].try_into().unwrap()),
+            nonce: u64::from_le_bytes(b[80..88].try_into().unwrap()),
         }
     }
 
-    /// `SHA-256d(to_bytes())`: the block id and the proof-of-work hash.
+    /// `SHA-256d(to_bytes())`: the block id. It is not the proof-of-work
+    /// hash ([`PowHeader::pow_hash`]).
     pub fn id(&self) -> [u8; 32] {
         block_id(&self.to_bytes())
     }
+
+    /// The 32 bytes a miner receives: every field but the time and the nonce.
+    pub fn pre_pow_hash(&self) -> [u8; 32] {
+        pre_pow_hash(self.version, &self.parents_commitment, &self.merkle_root, self.bits)
+    }
+
+    /// `kHeavyHash(pre_pow_hash, time, nonce)`; `None` only for the
+    /// all-zero `pre_pow_hash` (unreachable without a SHA-256d preimage of
+    /// zero), which never validates.
+    pub fn pow_hash(&self) -> Option<[u8; 32]> {
+        kheavyhash::kheavyhash(&self.pre_pow_hash(), self.time, self.nonce)
+    }
+
+    /// The reusable search state of this header's `pre_pow_hash` and time.
+    pub fn pow_state(&self) -> Option<kheavyhash::State> {
+        kheavyhash::State::new(&self.pre_pow_hash(), self.time)
+    }
 }
 
-/// `SHA-256d(pow_header)`, as raw digest bytes (Bitcoin's internal byte
-/// order; Bitcoin displays it reversed).
-pub fn block_id(pow_header: &[u8; POW_HEADER_LEN]) -> [u8; 32] {
-    sha256d(pow_header)
+/// `SHA-256d(header)`, as raw digest bytes (hex strings show it reversed,
+/// as Bitcoin does).
+pub fn block_id(header: &[u8; POW_HEADER_LEN]) -> [u8; 32] {
+    sha256d(header)
 }
 
-/// The id read as a little-endian 256-bit integer, as a big-endian
+/// `SHA-256d("OBB-PREPOW-v1" ‖ u32le(version) ‖ parents_commitment ‖
+/// merkle_root ‖ u32le(bits))`.
+pub fn pre_pow_hash(version: u32, parents_commitment: &[u8; 32], merkle_root: &[u8; 32], bits: u32) -> [u8; 32] {
+    let mut b = [0u8; 13 + 4 + 32 + 32 + 4];
+    b[..13].copy_from_slice(PREPOW_TAG);
+    b[13..17].copy_from_slice(&version.to_le_bytes());
+    b[17..49].copy_from_slice(parents_commitment);
+    b[49..81].copy_from_slice(merkle_root);
+    b[81..85].copy_from_slice(&bits.to_le_bytes());
+    sha256d(&b)
+}
+
+/// A hash read as a little-endian 256-bit integer, as a big-endian
 /// [`Target`]-ordered value (the bytes reversed).
 pub fn id_as_target_order(id: &[u8; 32]) -> Target {
     let mut be = *id;
@@ -162,20 +206,21 @@ pub fn id_as_target_order(id: &[u8; 32]) -> Target {
     Target(be)
 }
 
-/// `le256(id) <= target`. A zero target never validates (consensus never
-/// produces it; malformed bits decode to it).
-pub fn meets_target(id: &[u8; 32], target: &Target) -> bool {
-    !target.is_zero() && id_as_target_order(id) <= *target
+/// `le256(pow_hash) <= target`. A zero target never validates (consensus
+/// never produces it; malformed bits decode to it).
+pub fn meets_target(pow_hash: &[u8; 32], target: &Target) -> bool {
+    !target.is_zero() && id_as_target_order(pow_hash) <= *target
 }
 
 /// Consensus proof check of one serialized header against its own `bits`
 /// field: the bits decode (any well-formed encoding; canonicality and the pow
-/// limit are the caller's rules, checked first) and the id meets the target.
-pub fn verify_header(pow_header: &[u8; POW_HEADER_LEN]) -> bool {
-    let bits = u32::from_le_bytes(pow_header[72..76].try_into().unwrap());
-    match try_bits_to_target(bits) {
-        Ok(t) => meets_target(&block_id(pow_header), &t),
-        Err(_) => false,
+/// limit are the caller's rules, checked first) and the proof-of-work hash
+/// meets the target.
+pub fn verify_header(header: &[u8; POW_HEADER_LEN]) -> bool {
+    let h = PowHeader::from_bytes(header);
+    match (try_bits_to_target(h.bits), h.pow_hash()) {
+        (Ok(t), Some(pow)) => meets_target(&pow, &t),
+        _ => false,
     }
 }
 
@@ -353,32 +398,68 @@ mod tests {
         b
     }
 
-    /// Bitcoin's genesis header, with `hashPrevBlock` (zero) in the
-    /// commitment slot: same bytes, same id, valid at `0x1d00ffff`.
+    fn header(nonce: u64) -> PowHeader {
+        PowHeader { version: 0x2000_0000, parents_commitment: [1; 32], merkle_root: [2; 32], time: 1_800_000_000,
+                    bits: 0x207F_FFFF, nonce }
+    }
+
     #[test]
-    fn bitcoin_genesis_header_reproduces() {
-        let h = PowHeader {
-            version: 1,
-            parents_commitment: [0u8; 32],
-            merkle_root: rev(hex32("4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b")),
-            time: 1_231_006_505,
-            bits: 0x1D00_FFFF,
-            nonce: 2_083_236_893,
-        };
-        let id = h.id();
-        assert_eq!(rev(id), hex32("000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f"));
-        assert!(verify_header(&h.to_bytes()));
-        assert_eq!(PowHeader::from_bytes(&h.to_bytes()), h);
-        let mut bad = h;
-        bad.nonce += 1;
-        assert!(!verify_header(&bad.to_bytes()));
+    fn header_round_trips_and_every_field_moves_the_id() {
+        let h = header(5);
+        let b = h.to_bytes();
+        assert_eq!(b.len(), 88);
+        assert_eq!(PowHeader::from_bytes(&b), h);
+        assert_eq!(h.id(), sha256d(&b));
+        let variants = [
+            PowHeader { version: h.version | 0x2000, ..h },
+            PowHeader { parents_commitment: [3; 32], ..h },
+            PowHeader { merkle_root: [3; 32], ..h },
+            PowHeader { time: h.time + 1, ..h },
+            PowHeader { time: h.time + (1 << 32), ..h },
+            PowHeader { bits: 0x207F_FFFE, ..h },
+            PowHeader { nonce: 6, ..h },
+            PowHeader { nonce: 5 + (1 << 32), ..h },
+        ];
+        for v in variants {
+            assert_ne!(v.id(), h.id(), "{v:?}");
+            assert_ne!(v.pow_hash(), h.pow_hash(), "{v:?}");
+        }
+    }
+
+    /// The time and the nonce are outside `pre_pow_hash` (a miner rolls the
+    /// nonce and the job fixes the time); everything else is inside.
+    #[test]
+    fn pre_pow_hash_covers_everything_but_time_and_nonce() {
+        let h = header(5);
+        assert_eq!(PowHeader { time: 1, nonce: 9, ..h }.pre_pow_hash(), h.pre_pow_hash());
+        assert_ne!(PowHeader { version: h.version | 0x2000, ..h }.pre_pow_hash(), h.pre_pow_hash());
+        assert_ne!(PowHeader { parents_commitment: [3; 32], ..h }.pre_pow_hash(), h.pre_pow_hash());
+        assert_ne!(PowHeader { merkle_root: [3; 32], ..h }.pre_pow_hash(), h.pre_pow_hash());
+        assert_ne!(PowHeader { bits: 0x207F_FFFE, ..h }.pre_pow_hash(), h.pre_pow_hash());
+        assert_eq!(h.pow_hash(), kheavyhash::kheavyhash(&h.pre_pow_hash(), h.time, h.nonce));
+        assert_eq!(h.pow_state().unwrap().pow_hash(77), PowHeader { nonce: 77, ..h }.pow_hash().unwrap());
+    }
+
+    /// At the regtest limit about one nonce in two wins; the verdict is the
+    /// proof hash against the header's own bits, never the id.
+    #[test]
+    fn verify_header_checks_the_pow_hash() {
+        let st = header(0).pow_state().unwrap();
+        let target = bits_to_target(0x207F_FFFF);
+        let win = (0u64..).find(|n| meets_target(&st.pow_hash(*n), &target)).unwrap();
+        let lose = (0u64..).find(|n| !meets_target(&st.pow_hash(*n), &target)).unwrap();
+        assert!(verify_header(&header(win).to_bytes()));
+        assert!(!verify_header(&header(lose).to_bytes()));
+        let mut malformed = header(win);
+        malformed.bits = 0xFF00_FFFF;
+        assert!(!verify_header(&malformed.to_bytes()));
     }
 
     #[test]
     fn comparison_is_little_endian_and_inclusive() {
         let target = Target(hex32("00000000ffff0000000000000000000000000000000000000000000000000000"));
         let at = rev(target.0); // le256(at) == target
-        assert!(meets_target(&at, &target), "hash == target is valid (Bitcoin's <=)");
+        assert!(meets_target(&at, &target), "hash == target is valid (<=)");
         let mut above = at;
         above[0] = 1; // le256 = target + 1
         assert!(!meets_target(&above, &target));

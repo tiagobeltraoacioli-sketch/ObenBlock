@@ -380,9 +380,5 @@
       "powit_root": "3fce85dd06fe7bafb34bce1dbf950c0705bc0519f67950f3d86d5be9f94f7fff",
       "body_commitment": "69dd8c9f28da339a9b55c462272600c565f2bfef57a3734a8811d6ca703b1fc5"
     }
-  ],
-  "stratum_prevhash": {
-    "header_bytes": "f8b6164d19e2f65a2aae448f787fe66d61e57a48c0c6771b1e920b4400000000",
-    "prevhash": "4d16b6f85af6e2198f44ae2a6de67f78487ae5611b77c6c0440b921e00000000"
-  }
+  ]
 }

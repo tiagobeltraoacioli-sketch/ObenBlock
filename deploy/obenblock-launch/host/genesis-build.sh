@@ -6,8 +6,8 @@
 #
 #   genesis-build.sh <src-dir> <launch unix time> [--full-tests]
 #
-# 1. builds gnb-mine-genesis and mines at the given timestamp (2^32
-#    SHA-256d on average, seconds on 32 threads);
+# 1. builds gnb-mine-genesis and mines the kHeavyHash proof at the given
+#    timestamp;
 # 2. writes the constants into crates/gnb-crypto/src/core/genesis.rs and
 #    reference/obb_genesis.py (lib/apply_genesis.py), then rewrites and
 #    checks reference/obb_genesis_vectors.json;
@@ -43,7 +43,7 @@ python3 reference/obb_genesis.py --check
 echo "== genesis and consensus tests"
 cargo test -q --release -p gnb-crypto genesis
 cargo test -q --release -p gnb-crypto --test obb_genesis_vectors --test obb_genesis_process_chain --test obb_genesis_regtest --test obb_merkle_vectors
-cargo test -q --release -p gnb --test obb_regtest_genesis --test obb_sha256d_mining
+cargo test -q --release -p gnb --test obb_regtest_genesis --test obb_kheavyhash_mining
 if [ "$FULL" = --full-tests ]; then
   echo "== workspace tests"
   cargo test -q --release --workspace

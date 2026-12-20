@@ -5,16 +5,16 @@
 //! `super::GENESIS_*`), shared by its mainnet and testnet. ObenBlock has one
 //! genesis per network, built here ([`chain_genesis`]):
 //!
-//! * **Header**: SHA-256d proof of work over the 80-byte header
-//!   (`super::pow_scheme`), version [`OBB_BLOCK_VERSION`] (BIP 320 bits may
-//!   be rolled), no parents, a `u32` timestamp and nonce. The header `bits`
-//!   are the network's pow limit ([`OBB_POW_LIMIT_BITS`], Bitcoin's
-//!   difficulty 1; regtest [`OBB_REGTEST_POW_LIMIT_BITS`]), so the genesis is
-//!   mined on a CPU in minutes. The ASERT anchor is the genesis block (its
-//!   height and timestamp) with the launch bits [`OBB_LAUNCH_BITS`] (1 EH/s,
-//!   §4.2 "start high"; regtest: the pow limit), so block 1 is already
+//! * **Header**: kHeavyHash proof of work over the 88-byte header
+//!   (`super::pow_scheme`), version [`OBB_BLOCK_VERSION`] (bits 13 to 28 are
+//!   the miner's), no parents, a 64-bit timestamp and nonce. The header
+//!   `bits` are the network's pow limit ([`OBB_POW_LIMIT_BITS`], 2^32
+//!   hashes; regtest [`OBB_REGTEST_POW_LIMIT_BITS`]), so the genesis is
+//!   mined on a CPU. The ASERT anchor is the genesis block (its height and
+//!   timestamp) with the launch bits [`OBB_LAUNCH_BITS`] (1 TH/s,
+//!   §4.2; regtest: the pow limit), so block 1 is already
 //!   expected at the launch difficulty
-//!   (`Sha256dParams::asert_anchor`).
+//!   (`KHeavyParams::asert_anchor`).
 //! * **Coinbase**: one input whose `script_sig` is the 80-byte coinbase
 //!   commitment of height 0 (`block_rules::coinbase_commitment` with the
 //!   ObenBlock body commitment, `pow_scheme::obb_body_commitment`, as every
@@ -43,8 +43,8 @@
 //!
 //! # Mainnet launch (owner decision: mined at launch)
 //!
-//! Everything of the mainnet genesis is fixed except its timestamp, the BIP
-//! 320 version bits the search rolls, and its nonce. Until the launch they are
+//! Everything of the mainnet genesis is fixed except its timestamp and its
+//! nonce. Until the launch they are
 //! the placeholders below ([`OBB_MAINNET_GENESIS_TIMESTAMP`] = 0) and a node
 //! refuses to start ObenBlock mainnet ([`launch_refusal`]). At launch, run
 //! [`OBB_MAINNET_GENESIS_MINE_COMMAND`] and follow
@@ -60,7 +60,7 @@
 //! * PoWit from height 0 (`super::powit_height`, which ignores the test
 //!   override on ObenBlock); the witness set is empty for the first two
 //!   epochs;
-//! * SHA-256d proof of work, bound to the chain id
+//! * kHeavyHash proof of work, bound to the chain id
 //!   (`super::set_node_chain_id`, [`pow_scheme_for`]; a process that only
 //!   selected the ObenBlock chain falls back to it too);
 //! * every block's witnesses are committed (the coinbase commitment) from
@@ -71,7 +71,7 @@
 //!   ([`OBB_MIN_CHAIN_WORK`]; the node's defaults).
 
 use super::chain::Chain;
-use super::pow_scheme::{PowScheme, Sha256dParams, OBB_BLOCK_VERSION, OBB_POW_LIMIT_BITS, OBB_REGTEST_POW_LIMIT_BITS};
+use super::pow_scheme::{PowScheme, KHeavyParams, OBB_BLOCK_VERSION, OBB_POW_LIMIT_BITS, OBB_REGTEST_POW_LIMIT_BITS};
 #[allow(unused_imports)] // rustdoc links
 use super::pow_scheme::OBB_LAUNCH_BITS;
 use super::{block_rules, pow_scheme, Block, BlockHeader, ChainId, MerkleRoot, Transaction, TxInput, TxOutput};
@@ -85,7 +85,7 @@ use super::{block_rules, pow_scheme, Block, BlockHeader, ChainId, MerkleRoot, Tr
 macro_rules! obb_genesis_text {
     ($network:literal) => {
         concat!(
-            "ObenBlock ", $network, " genesis: SHA-256d proof of work, PoWit finality, every rule from height 0, \
+            "ObenBlock ", $network, " genesis: kHeavyHash proof of work, PoWit finality, every rule from height 0, \
 12.5M OBB cap. Carryover Bloch G3 terminal snapshot sha3 3d67246e94881a17d302b464f79fee55886d8068794e76fed43081117fbe308d \
 3810744000 BLCH -> 1000000 OBB, the key hashes of GnB's genesis. \
 Team 1250000 + founder 1250000 OBB locked, 1y cliff + 36 monthly, keys sha3 \
@@ -99,24 +99,23 @@ pub const OBB_MAINNET_GENESIS_TEXT: &str = obb_genesis_text!("mainnet");
 /// Genesis text of ObenBlock regtest.
 pub const OBB_REGTEST_GENESIS_TEXT: &str = obb_genesis_text!("regtest");
 
-// LAUNCHED: mined with `OBB_MAINNET_GENESIS_MINE_COMMAND` at the launch
-// timestamp (docs/OBENBLOCK-GENESIS.md; deploy/obenblock-launch). Block id
-// 000000002f515b31fd21a057705d081567616836b529439184ce2196d756dda0 (display order).
-/// Unix time of the ObenBlock mainnet genesis (also the ASERT anchor time).
-pub const OBB_MAINNET_GENESIS_TIMESTAMP: u64 = 1792398411;
-/// Header version of the mainnet genesis: [`OBB_BLOCK_VERSION`] plus the
-/// BIP 320 bits the genesis search rolled.
-pub const OBB_MAINNET_GENESIS_VERSION: u32 = 0x20000000;
+// LAUNCH PLACEHOLDER: the mainnet genesis is mined at launch with
+// `OBB_MAINNET_GENESIS_MINE_COMMAND` (docs/OBENBLOCK-GENESIS.md). Until the
+// four constants below are replaced by the values it prints, a node refuses
+// to start ObenBlock mainnet (`launch_refusal`). The SHA-256d genesis of
+// 2026-10-19 (000000002f515b31…) belongs to the abandoned SHA-256d chain and
+// is not a block of this one.
+/// Unix time of the ObenBlock mainnet genesis (also the ASERT anchor time);
+/// 0 while the genesis is not mined.
+pub const OBB_MAINNET_GENESIS_TIMESTAMP: u64 = 0;
+/// Header version of the mainnet genesis.
+pub const OBB_MAINNET_GENESIS_VERSION: u32 = OBB_BLOCK_VERSION;
 /// Nonce of the mainnet genesis.
-pub const OBB_MAINNET_GENESIS_NONCE: u64 = 2042483606;
-/// Block id of the mainnet genesis (raw SHA-256d digest).
-pub const OBB_MAINNET_GENESIS_HASH: [u8; 32] = [
-    0xa0, 0xdd, 0x56, 0xd7, 0x96, 0x21, 0xce, 0x84,
-    0x91, 0x43, 0x29, 0xb5, 0x36, 0x68, 0x61, 0x67,
-    0x15, 0x08, 0x5d, 0x70, 0x57, 0xa0, 0x21, 0xfd,
-    0x31, 0x5b, 0x51, 0x2f, 0x00, 0x00, 0x00, 0x00,
-];
-/// Header bits of the mainnet genesis: the pow limit (difficulty 1).
+pub const OBB_MAINNET_GENESIS_NONCE: u64 = 0;
+/// Block id of the mainnet genesis (raw SHA-256d digest of its header); all
+/// zero while the genesis is not mined.
+pub const OBB_MAINNET_GENESIS_HASH: [u8; 32] = [0u8; 32];
+/// Header bits of the mainnet genesis: the pow limit (2^32 hashes).
 pub const OBB_MAINNET_GENESIS_BITS: u32 = OBB_POW_LIMIT_BITS;
 
 /// Unix time of the ObenBlock regtest genesis: 2026-10-18 00:00:00 UTC.
@@ -124,15 +123,15 @@ pub const OBB_REGTEST_GENESIS_TIMESTAMP: u64 = 1_792_281_600;
 /// Header version of the regtest genesis.
 pub const OBB_REGTEST_GENESIS_VERSION: u32 = OBB_BLOCK_VERSION;
 /// Nonce of the regtest genesis (`gnb-mine-genesis --chain obenblock --regtest`).
-pub const OBB_REGTEST_GENESIS_NONCE: u64 = 0;
-/// Block id of the regtest genesis (raw SHA-256d digest;
-/// 6918ae0c247b3c7475edd95f406b676e5fe42351c0df7c8488a51cfe0117163d in
-/// Bitcoin's display order).
+pub const OBB_REGTEST_GENESIS_NONCE: u64 = 1;
+/// Block id of the regtest genesis (raw SHA-256d digest of its header;
+/// eb3ffb60affaa9ca252556907b11f33683f2ce0f30eac8e293c56ccfd563277b in
+/// display order).
 pub const OBB_REGTEST_GENESIS_HASH: [u8; 32] = [
-    0x3d, 0x16, 0x17, 0x01, 0xfe, 0x1c, 0xa5, 0x88,
-    0x84, 0x7c, 0xdf, 0xc0, 0x51, 0x23, 0xe4, 0x5f,
-    0x6e, 0x67, 0x6b, 0x40, 0x5f, 0xd9, 0xed, 0x75,
-    0x74, 0x3c, 0x7b, 0x24, 0x0c, 0xae, 0x18, 0x69,
+    0x7b, 0x27, 0x63, 0xd5, 0xcf, 0x6c, 0xc5, 0x93,
+    0xe2, 0xc8, 0xea, 0x30, 0x0f, 0xce, 0xf2, 0x83,
+    0x36, 0xf3, 0x11, 0x7b, 0x90, 0x56, 0x25, 0x25,
+    0xca, 0xa9, 0xfa, 0xaf, 0x60, 0xfb, 0x3f, 0xeb,
 ];
 /// Header bits of the regtest genesis: the regtest pow limit.
 pub const OBB_REGTEST_GENESIS_BITS: u32 = OBB_REGTEST_POW_LIMIT_BITS;
@@ -301,14 +300,14 @@ pub fn obenblock_genesis_block(text: &str, version: u32, timestamp: u64, bits: u
 
 // ── Chain rules bound to the genesis ────────────────────────────────────────
 
-/// The proof-of-work scheme of the network `id`: GnB-SMH for GnB, SHA-256d
+/// The proof-of-work scheme of the network `id`: GnB-SMH for GnB, kHeavyHash
 /// anchored at the network's genesis for ObenBlock (ASERT anchor bits: the
 /// launch bits on mainnet, the pow limit on regtest).
 pub const fn pow_scheme_for(id: ChainId) -> PowScheme {
     match id {
         ChainId::Mainnet | ChainId::Testnet => PowScheme::GnbSmh,
-        ChainId::ObenBlockMainnet => PowScheme::Sha256d(Sha256dParams::obenblock_mainnet(OBB_MAINNET_GENESIS_TIMESTAMP)),
-        ChainId::ObenBlockRegtest => PowScheme::Sha256d(Sha256dParams::obenblock_regtest(OBB_REGTEST_GENESIS_TIMESTAMP)),
+        ChainId::ObenBlockMainnet => PowScheme::KHeavyHash(KHeavyParams::obenblock_mainnet(OBB_MAINNET_GENESIS_TIMESTAMP)),
+        ChainId::ObenBlockRegtest => PowScheme::KHeavyHash(KHeavyParams::obenblock_regtest(OBB_REGTEST_GENESIS_TIMESTAMP)),
     }
 }
 
@@ -336,6 +335,40 @@ pub fn launch_refusal(id: ChainId) -> Option<String> {
          use --regtest for local development",
         id.params().network_name, OBB_MAINNET_GENESIS_MINE_COMMAND,
     ))
+}
+
+/// The genesis text of `id` names the ledger this binary writes: it contains
+/// the hex of the carry-over snapshot hash (`carryover::CARRYOVER_SNAPSHOT_SHA3`),
+/// the hex of the vesting keys' hash (`vesting::VESTING_SPEC_SHA3`), the
+/// conversion and both locked allocations, each derived here from the
+/// consensus constants. The text is inside the genesis block id, the ledger
+/// constants are not, so without this check a binary whose constants were
+/// edited would keep the genesis id and run a different ledger. A node
+/// calls it before it writes or accepts a genesis ledger
+/// (`node/src/genesis_init.rs`).
+pub fn check_ledger_commitment(id: ChainId) -> Result<(), String> {
+    use super::tokenomics::{CARRYOVER_ALLOCATION_SAT, FOUNDER_ALLOCATION_SAT, SAT_PER_GNB, TEAM_ALLOCATION_SAT};
+    let text = chain_genesis(id).text;
+    let unit = match id.chain() {
+        Chain::Gnb => "GNB",
+        Chain::ObenBlock => "OBB",
+    };
+    let conversion = format!("{} BLCH -> {} {unit}", super::carryover::CARRYOVER_SOURCE_TOTAL_SAT / SAT_PER_GNB,
+                             CARRYOVER_ALLOCATION_SAT / SAT_PER_GNB);
+    let needles = [
+        ("carry-over snapshot hash", hex::encode(super::carryover::CARRYOVER_SNAPSHOT_SHA3)),
+        ("vesting keys hash", hex::encode(super::vesting::VESTING_SPEC_SHA3)),
+        ("carry-over conversion", conversion),
+        ("team allocation", format!("{}", TEAM_ALLOCATION_SAT / SAT_PER_GNB)),
+        ("founder allocation", format!("{}", FOUNDER_ALLOCATION_SAT / SAT_PER_GNB)),
+    ];
+    for (what, needle) in needles {
+        if !text.contains(&needle) {
+            return Err(format!("the genesis text does not commit to this binary's {what} ({needle}): \
+                                the ledger constants and the genesis block disagree"));
+        }
+    }
+    Ok(())
 }
 
 /// First height whose blocks must commit to their witnesses
@@ -408,18 +441,18 @@ mod tests {
             assert_eq!(&cb.inputs[0].script_sig[block_rules::COINBASE_COMMITMENT_LEN..], g.text.as_bytes());
             assert_eq!(b.header.merkle_root, obenblock_genesis_merkle_root(cb));
             assert_eq!(b.header.merkle_root.0, cb.txid(), "Bitcoin's root of one transaction is its txid");
-            // The header fits the 80-byte layout and the BIP 320 version rule.
-            assert!(b.header.sha256d_pow_bytes().is_ok() || g.is_placeholder());
-            assert!(gnb_smh::sha256d::version_ok(b.header.version, OBB_BLOCK_VERSION));
-            let PowScheme::Sha256d(p) = pow_scheme_for(id) else { panic!("ObenBlock is SHA-256d") };
+            // The 88-byte header and the version rule.
+            assert_eq!(b.header.obb_header_bytes().len(), 88);
+            assert!(gnb_smh::obb_pow::version_ok(b.header.version, OBB_BLOCK_VERSION));
+            let PowScheme::KHeavyHash(p) = pow_scheme_for(id) else { panic!("ObenBlock is kHeavyHash") };
             assert_eq!(p.genesis_timestamp, g.timestamp);
             assert_eq!(p.asert_anchor().height, 0);
         }
         // Mainnet anchors ASERT at the launch bits, above the genesis's own
         // (pow-limit) target; regtest at its pow limit.
-        let PowScheme::Sha256d(m) = pow_scheme_for(ChainId::ObenBlockMainnet) else { unreachable!() };
+        let PowScheme::KHeavyHash(m) = pow_scheme_for(ChainId::ObenBlockMainnet) else { unreachable!() };
         assert_eq!((m.genesis_bits, m.pow_limit_bits), (pow_scheme::OBB_LAUNCH_BITS, OBB_POW_LIMIT_BITS));
-        let PowScheme::Sha256d(r) = pow_scheme_for(ChainId::ObenBlockRegtest) else { unreachable!() };
+        let PowScheme::KHeavyHash(r) = pow_scheme_for(ChainId::ObenBlockRegtest) else { unreachable!() };
         assert_eq!((r.genesis_bits, r.pow_limit_bits), (OBB_REGTEST_POW_LIMIT_BITS, OBB_REGTEST_POW_LIMIT_BITS));
     }
 
@@ -434,17 +467,32 @@ mod tests {
             assert_eq!(m.expected_hash, [0u8; 32]);
         } else {
             assert_ne!(m.expected_hash, [0u8; 32], "a launched genesis pins its hash");
-            assert!(u32::try_from(m.timestamp).is_ok() && u32::try_from(m.nonce).is_ok());
+            let PowScheme::KHeavyHash(p) = pow_scheme_for(ChainId::ObenBlockMainnet) else { unreachable!() };
+            assert_eq!(pow_scheme::check_kheavyhash_pow(&m.block().header, &p), Ok(()));
+            assert_eq!(m.block().header.obb_block_id(), m.expected_hash);
         }
         let r = chain_genesis(ChainId::ObenBlockRegtest);
         assert!(!r.is_placeholder() && r.expected_hash != [0u8; 32]);
         assert_eq!(launch_refusal(ChainId::ObenBlockRegtest), None);
         // The regtest proof, under the regtest parameters (the scheme of
         // this process is GnB-SMH, so check the header directly).
-        let PowScheme::Sha256d(p) = pow_scheme_for(ChainId::ObenBlockRegtest) else { unreachable!() };
+        let PowScheme::KHeavyHash(p) = pow_scheme_for(ChainId::ObenBlockRegtest) else { unreachable!() };
         let b = r.block();
-        assert_eq!(pow_scheme::check_sha256d_pow(&b.header, &p), Ok(()));
-        assert_eq!(b.header.sha256d_block_id(), OBB_REGTEST_GENESIS_HASH);
+        assert_eq!(pow_scheme::check_kheavyhash_pow(&b.header, &p), Ok(()));
+        assert_eq!(b.header.obb_block_id(), OBB_REGTEST_GENESIS_HASH);
+    }
+
+    /// The genesis text of every network names this binary's ledger
+    /// constants (the check a node runs before it writes the ledger).
+    #[test]
+    fn genesis_text_is_bound_to_the_ledger_constants() {
+        for id in ChainId::ALL {
+            assert_eq!(check_ledger_commitment(id), Ok(()), "{id:?}");
+        }
+        for text in [OBB_MAINNET_GENESIS_TEXT, OBB_REGTEST_GENESIS_TEXT] {
+            assert!(text.contains("kHeavyHash proof of work") && text.contains("12.5M OBB cap"));
+            assert!(text.contains("Team 1250000 + founder 1250000 OBB locked"));
+        }
     }
 
     #[test]

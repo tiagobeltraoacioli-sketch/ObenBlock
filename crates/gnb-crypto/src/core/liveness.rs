@@ -122,12 +122,12 @@ pub fn expected_block_bits_at(parent_timestamp: u64, height: u64, time: u64, har
 }
 
 /// The easiest target of a block at `height` under the process's proof-of-work
-/// scheme: the SHA-256d pow limit of the chain on ObenBlock (`0x1d00ffff`
+/// scheme: the pow limit of the chain on ObenBlock (`0x1d00ffff`
 /// mainnet, `0x207fffff` regtest, at every height), else GnB's ASERT pow
 /// limit of `height` (`asert_params_at`). The stall relief is clamped to it,
 /// so a relaxed block never carries bits the PoW check refuses.
 pub fn scheme_pow_limit_at(height: u64, hardening_height: u64) -> gnb_smh::difficulty::Target {
-    match super::pow_scheme::node_sha256d_params() {
+    match super::pow_scheme::node_kheavy_params() {
         Some(p) => p.pow_limit(),
         None => super::asert_params_at(height, hardening_height).pow_limit,
     }
@@ -264,13 +264,14 @@ mod tests {
     }
 
     /// Regression (review, mainnet launch blocker): the stall relief of an
-    /// ObenBlock block is clamped to the SHA-256d pow limit, never to GnB's.
-    /// From the 1 EH/s launch bits the relief reaches `0x1d00ffff` after
-    /// about 16 h of lateness; at 20 h and 100 h it is exactly the limit, and
-    /// the SHA-256d PoW check accepts those bits (no `AbovePowLimit`).
+    /// ObenBlock block is clamped to the scheme's pow limit, never to GnB's.
+    /// From the 1 TH/s launch bits (about 2^12.8 below the limit) the relief
+    /// reaches `0x1d00ffff` after about 6.5 h of lateness; at 20 h and 100 h
+    /// it is exactly the limit, and the PoW check accepts those bits (no
+    /// `AbovePowLimit`).
     #[test]
-    fn sha256d_relief_is_clamped_to_the_scheme_pow_limit() {
-        use super::super::pow_scheme::{check_sha256d_pow, Sha256dHeaderError, Sha256dParams, OBB_BLOCK_VERSION,
+    fn relief_is_clamped_to_the_scheme_pow_limit() {
+        use super::super::pow_scheme::{check_kheavyhash_pow, PowHeaderError, KHeavyParams, OBB_BLOCK_VERSION,
                                        OBB_LAUNCH_BITS, OBB_POW_LIMIT_BITS, OBB_REGTEST_POW_LIMIT_BITS};
         use super::super::{BlockHeader, MerkleRoot};
         use gnb_smh::difficulty::{bits_to_target, target_to_bits};
@@ -278,40 +279,40 @@ mod tests {
         let header = |bits: u32, nonce: u64, timestamp: u64| BlockHeader {
             version: OBB_BLOCK_VERSION, parents: vec![[1; 32]], merkle_root: MerkleRoot([7; 32]), timestamp, bits, nonce,
         };
-        let main = Sha256dParams::obenblock_mainnet(g);
+        let main = KHeavyParams::obenblock_mainnet(g);
         let base = main.expected_bits(g, 1).unwrap();
         assert_eq!(base, OBB_LAUNCH_BITS);
         for late_h in [20u64, 100] {
             let t = g + late_h * 3_600;
             let bits = relieve_with_limit(base, g, t, &main.pow_limit());
             assert_eq!(bits, OBB_POW_LIMIT_BITS, "{late_h} h late");
-            assert!(matches!(check_sha256d_pow(&header(bits, 0, t), &main),
-                             Ok(()) | Err(Sha256dHeaderError::InsufficientWork)), "{late_h} h late");
+            assert!(matches!(check_kheavyhash_pow(&header(bits, 0, t), &main),
+                             Ok(()) | Err(PowHeaderError::InsufficientWork)), "{late_h} h late");
             let reference = relieved_reference_with_limit(&bits_to_target(base).0, g, t, &main.pow_limit());
             assert_eq!(target_to_bits(&gnb_smh::difficulty::Target(reference)), OBB_POW_LIMIT_BITS);
             // The bug: GnB's (hardened) limit lets the relief run past the
-            // SHA-256d limit, into bits every ObenBlock node refuses.
+            // scheme's limit, into bits every ObenBlock node refuses.
             let gnb_limit = super::super::asert_params_at(1, 0).pow_limit;
             let wrong = relieve_with_limit(base, g, t, &gnb_limit);
-            assert_eq!(check_sha256d_pow(&header(wrong, 0, t), &main), Err(Sha256dHeaderError::AbovePowLimit));
+            assert_eq!(check_kheavyhash_pow(&header(wrong, 0, t), &main), Err(PowHeaderError::AbovePowLimit));
         }
-        // Not yet at the limit 15 h late (the relief still binds), at it by 17 h.
-        assert!(bits_to_target(relieve_with_limit(base, g, g + 15 * 3_600, &main.pow_limit())) < main.pow_limit());
-        assert_eq!(relieve_with_limit(base, g, g + 17 * 3_600, &main.pow_limit()), OBB_POW_LIMIT_BITS);
+        // Not yet at the limit 6 h late (the relief still binds), at it by 7 h.
+        assert!(bits_to_target(relieve_with_limit(base, g, g + 6 * 3_600, &main.pow_limit())) < main.pow_limit());
+        assert_eq!(relieve_with_limit(base, g, g + 7 * 3_600, &main.pow_limit()), OBB_POW_LIMIT_BITS);
 
         // Regtest: genesis bits are the limit; relief never exceeds it, and a
         // late block at those bits is mined and accepted.
-        let reg = Sha256dParams::obenblock_regtest(g);
+        let reg = KHeavyParams::obenblock_regtest(g);
         let base = reg.expected_bits(g, 1).unwrap();
         for late_h in [20u64, 100] {
             let t = g + late_h * 3_600;
             let bits = relieve_with_limit(base, g, t, &reg.pow_limit());
             assert_eq!(bits, OBB_REGTEST_POW_LIMIT_BITS);
             let mut h = header(bits, 0, t);
-            while check_sha256d_pow(&h, &reg) == Err(Sha256dHeaderError::InsufficientWork) {
+            while check_kheavyhash_pow(&h, &reg) == Err(PowHeaderError::InsufficientWork) {
                 h.nonce += 1;
             }
-            assert_eq!(check_sha256d_pow(&h, &reg), Ok(()));
+            assert_eq!(check_kheavyhash_pow(&h, &reg), Ok(()));
         }
     }
 

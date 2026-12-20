@@ -13,8 +13,9 @@
 //!    .cargo/audit.toml were removed with the move to libp2p 0.57. Keep
 //!    hickory at a fixed release (>= 0.26.1).
 //!
-//! 3. Audit CRY-6: crates removed from the build stay removed; secp256k1
-//!    comes back only under the scoped Stratum V2 exception.
+//! 3. Audit CRY-6: crates removed from the build stay removed. (The scoped
+//!    secp256k1 exception of the built-in Stratum V2 server went with that
+//!    server, OBIP-14.)
 //!
 //! Plain string parsing on purpose: a TOML crate here would itself add
 //! dependency-graph surface.
@@ -120,37 +121,11 @@ fn hickory_is_at_a_fixed_release() {
 /// `cargo test`.
 const REMOVED_CRATES: &[&str] = &["blst", "secp256k1", "secp256k1-sys"];
 
-/// The one reviewed exception (ObenBlock Stratum V2, docs/STRATUM.md, the
-/// matching `wrappers` entries of deny.toml): the SV2 Noise NX handshake is
-/// defined over secp256k1, so exactly these releases may appear, and only as
-/// a dependency of exactly these packages. Any other release, or any other
-/// parent, is a re-added crate. cargo-deny matches a ban by name and exact
-/// version, so the "every other release" half of the ban lives here.
-const SV2_EXCEPTIONS: &[(&str, &str, &[&str])] = &[
-    ("secp256k1", "0.28.2", &["noise_sv2", "gnb"]),
-    ("secp256k1-sys", "0.9.2", &["secp256k1"]),
-];
-
-/// Whether `p` is allowed by [`SV2_EXCEPTIONS`]: its exact release, and every
-/// package of the lockfile that depends on it is an allowed parent.
-fn sv2_exception_allows(p: &LockPackage, packages: &[LockPackage]) -> bool {
-    let Some((_, _, parents)) = SV2_EXCEPTIONS.iter().find(|(n, v, _)| *n == p.name && *v == p.version) else {
-        return false;
-    };
-    // A lock dependency is "name" or "name version" (when several releases exist).
-    let depends_on_p = |q: &LockPackage| q.dependencies.iter().any(|d| {
-        let mut it = d.split(' ');
-        it.next() == Some(p.name.as_str()) && it.next().is_none_or(|v| v == p.version)
-    });
-    packages.iter().filter(|q| depends_on_p(q)).all(|q| parents.contains(&q.name.as_str()))
-}
-
-/// The removed crates (name and version) among a lockfile's packages, minus
-/// the Stratum V2 exception.
+/// The removed crates (name and version) among a lockfile's packages.
 fn removed_crates_in(packages: &[LockPackage]) -> Vec<String> {
     packages
         .iter()
-        .filter(|p| REMOVED_CRATES.contains(&p.name.as_str()) && !sv2_exception_allows(p, packages))
+        .filter(|p| REMOVED_CRATES.contains(&p.name.as_str()))
         .map(|p| format!("{} {}", p.name, p.version))
         .collect()
 }
@@ -187,53 +162,35 @@ fn the_cry6_guard_catches_a_re_added_crate() {
     }
 }
 
-/// The Stratum V2 exception is exactly as wide as written: the allowed
-/// release under the allowed parents passes; the same release under another
-/// parent, or another release under an allowed parent, is caught.
+/// There is no exception: any release under any parent is caught (the
+/// built-in Stratum V2 server, once the only allowed user of secp256k1, was
+/// removed with the SHA-256d proof of work).
 #[test]
-fn the_sv2_exception_is_scoped_to_its_release_and_parents() {
+fn no_parent_or_release_excuses_a_removed_crate() {
     let pkg = |name: &str, version: &str, deps: &[&str]| -> String {
         let deps: String = deps.iter().map(|d| format!(" \"{d}\",\n")).collect();
         format!("[[package]]\nname = \"{name}\"\nversion = \"{version}\"\ndependencies = [\n{deps}]\n\n")
     };
-    let allowed = format!("version = 4\n\n{}{}{}{}",
+    let lock = format!("version = 4\n\n{}{}{}{}",
         pkg("gnb", "0.1.2", &["noise_sv2", "secp256k1"]),
         pkg("noise_sv2", "1.4.2", &["secp256k1"]),
         pkg("secp256k1", "0.28.2", &["secp256k1-sys"]),
         pkg("secp256k1-sys", "0.9.2", &[]));
-    assert_eq!(removed_crates_in(&parse_lock(&allowed)), Vec::<String>::new());
-
-    let other_parent = format!("{allowed}{}", pkg("some-wallet-crate", "1.0.0", &["secp256k1"]));
-    assert_eq!(removed_crates_in(&parse_lock(&other_parent)), ["secp256k1 0.28.2"]);
-
-    let other_release = format!("version = 4\n\n{}{}{}",
-        pkg("noise_sv2", "1.4.2", &["secp256k1"]),
-        pkg("secp256k1", "0.29.1", &["secp256k1-sys"]),
-        pkg("secp256k1-sys", "0.10.1", &[]));
-    assert_eq!(removed_crates_in(&parse_lock(&other_release)), ["secp256k1 0.29.1", "secp256k1-sys 0.10.1"]);
-
-    let sys_elsewhere = format!("{allowed}{}", pkg("bindings", "0.1.0", &["secp256k1-sys"]));
-    assert_eq!(removed_crates_in(&parse_lock(&sys_elsewhere)), ["secp256k1-sys 0.9.2"]);
+    assert_eq!(removed_crates_in(&parse_lock(&lock)), ["secp256k1 0.28.2", "secp256k1-sys 0.9.2"]);
 }
 
 /// deny.toml keeps the matching `[bans] deny` entries, so `cargo deny`
-/// fails on a re-add, also through a new transitive dependency: `blst`
-/// outright, secp256k1 and its C library only under the Stratum V2 wrappers.
+/// fails on a re-add, also through a new transitive dependency.
 #[test]
 fn deny_toml_bans_the_removed_crates() {
     let deny = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../deny.toml"))
         .expect("read deny.toml");
     let bans = deny.split_once("\n[bans]").expect("deny.toml has a [bans] table").1;
     let bans = bans.split("\n[").next().unwrap_or("");
-    assert!(bans.contains("{ crate = \"blst\","), "deny.toml [bans] must deny blst (audit CRY-6)");
-    for (name, version, parents) in SV2_EXCEPTIONS {
-        let wrappers: Vec<String> = parents.iter().map(|p| format!("\"{p}\"")).collect();
-        let entry = format!("{{ crate = \"{name}@={version}\", wrappers = [{}],", wrappers.join(", "));
-        assert!(bans.contains(&entry), "deny.toml [bans] must carry {entry} (audit CRY-6, Stratum V2 exception)");
-    }
-    // No unscoped secp256k1 entry may widen or shadow the exception.
-    for name in ["secp256k1", "secp256k1-sys"] {
-        assert!(!bans.contains(&format!("{{ crate = \"{name}\"")), "deny.toml: unscoped {name} entry");
+    for name in REMOVED_CRATES {
+        assert!(bans.contains(&format!("{{ crate = \"{name}\",")), "deny.toml [bans] must deny {name} (audit CRY-6)");
+        // No scoped entry (`name@=version`, `wrappers`) may reopen it.
+        assert!(!bans.contains(&format!("{{ crate = \"{name}@")), "deny.toml: scoped {name} entry");
     }
 }
 
@@ -279,23 +236,17 @@ fn rust_sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// The Stratum V2 exception at source level (pre-launch review): the lock
-/// guard allows secp256k1 as a dependency of the whole `gnb` crate, so a use
-/// outside the SV2 server (consensus, wallet, RPC) would pass it. Only
-/// node/src/stratum_v2/ may name the crate in code.
+/// At source level: no file of the node or of the crates names secp256k1
+/// (transactions are ML-DSA-65 + Falcon-1024 only).
 #[test]
-fn secp256k1_is_used_only_by_the_stratum_v2_server() {
+fn secp256k1_is_used_nowhere() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut files = Vec::new();
     rust_sources(&root.join("node/src"), &mut files);
     rust_sources(&root.join("crates"), &mut files);
     assert!(files.len() > 50, "source walk looks broken: {} files", files.len());
-    let allowed = root.join("node/src/stratum_v2");
     let mut offenders = Vec::new();
     for f in files {
-        if f.starts_with(&allowed) {
-            continue;
-        }
         let text = std::fs::read_to_string(&f).unwrap_or_default();
         for (i, line) in text.lines().enumerate() {
             let code = line.split("//").next().unwrap_or("");
@@ -304,5 +255,5 @@ fn secp256k1_is_used_only_by_the_stratum_v2_server() {
             }
         }
     }
-    assert!(offenders.is_empty(), "secp256k1 used outside node/src/stratum_v2: {offenders:?}");
+    assert!(offenders.is_empty(), "secp256k1 used in: {offenders:?}");
 }

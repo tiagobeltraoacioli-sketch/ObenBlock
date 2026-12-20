@@ -3,7 +3,7 @@
 //! main.rs runs) writes the real genesis ledger (the shipped Bloch Genesis-3
 //! snapshot, converted exactly as on GnB, plus the locked team and founder
 //! tranches) and the mined regtest genesis; then blocks are mined on it
-//! through the real template builder, a SHA-256d nonce search and
+//! through the real template builder, a kHeavyHash nonce search and
 //! `accept::accept_block`, with every rule of the chain from height 0 (PoWit
 //! on the genesis, slow-start subsidy); then the node restarts on the same
 //! data directory.
@@ -53,7 +53,7 @@ fn node_on(tmp: tempfile::TempDir, store: Arc<Storage>, dag: Arc<RwLock<GhostDAG
 }
 
 /// One block on the node's tip, as the built-in miner builds it: template,
-/// coinbase, `assemble_block`, then a SHA-256d nonce search at the regtest
+/// coinbase, `assemble_block`, then a kHeavyHash nonce search at the regtest
 /// pow limit (about two hashes).
 fn mine_one(n: &Node, spk: &[u8], ts: u64) -> core::Block {
     let tmpl = template::build_block_template(&n.dag, &n.store, &n.mempool, template::miner_coinbase_reserve(spk))
@@ -72,7 +72,7 @@ fn mine_one(n: &Node, spk: &[u8], ts: u64) -> core::Block {
 #[test]
 fn regtest_boots_from_its_genesis_and_mines() {
     core::set_node_chain_id(ChainId::ObenBlockRegtest).expect("fresh process");
-    assert!(pow_scheme::node_sha256d_params().is_some(), "SHA-256d bound to the chain id");
+    assert!(pow_scheme::node_kheavy_params().is_some(), "kHeavyHash bound to the chain id");
     // §3: no minimum chain work and no assumed-valid block at launch.
     assert_eq!(ingress::minimum_chain_work(), OBB_MIN_CHAIN_WORK);
     assert_eq!(ingress::OBENBLOCK_MINIMUM_CHAIN_WORK, OBB_MIN_CHAIN_WORK);
@@ -148,7 +148,7 @@ fn regtest_boots_from_its_genesis_and_mines() {
     assert_eq!((st.activation, st.justified, st.finalized), (0, slot0, slot0));
     assert!(gnb::powit::load_state(&n.store, &tips[3]).is_some());
 
-    // A header outside the SHA-256d layout (GnB's version 1) is refused.
+    // A header outside the ObenBlock header rules (GnB's version 1) is refused.
     let mut bad = mine_one(&n, &k.spk, t0 + 10);
     bad.header.version = 1;
     assert!(accept(&n, &bad).is_err());
