@@ -112,7 +112,9 @@ struct Cli {
     /// §2). Selects the chain id, the default ports, data dir, DNS seed and
     /// P2P protocol ids.
     #[arg(long, value_parser = core::chain::Chain::parse)] chain: Option<core::chain::Chain>,
-    /// GnB's public testnet (refused with `--chain obenblock`).
+    /// The chain's public test network: GnB's testnet, or with `--chain
+    /// obenblock` ObenBlock's (chain id 0x4F420003, ports 18112 / 18212 /
+    /// 18312, test coins).
     #[arg(long)]                                         testnet: bool,
     /// ObenBlock's local regtest (needs `--chain obenblock`).
     #[arg(long)]                                         regtest: bool,
@@ -407,11 +409,23 @@ mod resolve_network_tests {
         assert_eq!(p.chain_id, core::ChainId::ObenBlockRegtest);
         assert_eq!((cli.rpc_port, cli.listen.as_str(), cli.data_dir.as_str()), (1, "/ip4/127.0.0.1/tcp/2", "d"));
         assert!(cli.dns_seed.is_empty());
+        // The public test network: its own ports, data directory and no
+        // seed name; never regtest's or mainnet's.
+        let (cli, p) = resolve(&["--chain", "obenblock", "--testnet"]).unwrap();
+        assert_eq!(p.chain_id, core::ChainId::ObenBlockTestnet);
+        assert_eq!((cli.rpc_port, cli.metrics_port), (18212, 18312));
+        assert_eq!(cli.listen, "/ip4/0.0.0.0/tcp/18112");
+        assert_eq!(cli.data_dir, "./obenblock-testnet-data");
+        assert!(cli.dns_seed.is_empty());
     }
 
     #[test]
     fn contradictory_flags_are_refused() {
-        assert!(resolve(&["--chain", "obenblock", "--testnet"]).err().unwrap().contains("no public testnet"));
+        // `--chain obenblock --testnet` was refused here ("no public
+        // testnet") until that network existed; it is now the public test
+        // network (the test above). Both test flags at once stay refused.
+        assert!(resolve(&["--chain", "obenblock", "--testnet", "--regtest"]).err().unwrap().contains("mutually exclusive"));
+        assert!(resolve(&["--testnet", "--regtest"]).err().unwrap().contains("mutually exclusive"));
         assert!(resolve(&["--regtest"]).err().unwrap().contains("no regtest"));
         assert!(resolve(&["--chain", "bloch"]).is_err());
     }
@@ -429,7 +443,8 @@ mod resolve_network_tests {
             let (cli, p) = resolve(args)?;
             versions(p.chain_id, cli.p2p_min_handshake_version, cli.p2p_max_handshake_version)
         };
-        for chain in [&[][..], &["--testnet"][..], &["--chain", "obenblock"][..], &["--chain", "obenblock", "--regtest"][..]] {
+        for chain in [&[][..], &["--testnet"][..], &["--chain", "obenblock"][..], &["--chain", "obenblock", "--regtest"][..],
+                      &["--chain", "obenblock", "--testnet"][..]] {
             let (cli, _) = resolve(chain).unwrap();
             assert_eq!((cli.p2p_min_handshake_version, cli.p2p_max_handshake_version), (None, None), "{chain:?}");
             assert_eq!(offered(chain), Ok(V::V2_AND_V3), "{chain:?}: version 2 stays accepted by default");
@@ -669,6 +684,18 @@ mod address_to_script_pubkey_tests {
 ///   off the network with worthless blocks) and runs on `--testnet`, which is
 ///   what the functional tests (test/functional) need;
 /// - a build without it passes everywhere.
+/// The networks a debug `test-pow-limit` build may run on: GnB's testnet
+/// (the functional tests) and ObenBlock's local regtest. A public network
+/// that others mine is not one of them: mainnet, and ObenBlock's public
+/// test network, where such a node would fork itself off exactly as on
+/// mainnet.
+fn runs_test_pow_limit_builds(id: core::ChainId) -> bool {
+    match id {
+        core::ChainId::Testnet | core::ChainId::ObenBlockRegtest => true,
+        core::ChainId::Mainnet | core::ChainId::ObenBlockMainnet | core::ChainId::ObenBlockTestnet => false,
+    }
+}
+
 fn test_pow_limit_guard(test_pow_limit: bool, testnet: bool, debug_assertions: bool) -> Result<(), &'static str> {
     if test_pow_limit && !debug_assertions {
         return Err("this binary is an optimised build with gnb-crypto's test-pow-limit feature \
@@ -677,8 +704,8 @@ fn test_pow_limit_guard(test_pow_limit: bool, testnet: bool, debug_assertions: b
     }
     if test_pow_limit && !testnet {
         return Err("this binary was built with the test-pow-limit feature (functional tests \
-                    only: every target is the pow limit) and refuses to run on mainnet; \
-                    start it with --testnet");
+                    only: every target is the pow limit) and refuses to run on mainnet and on \
+                    ObenBlock's public test network; start it with --testnet (GnB) or --regtest (ObenBlock)");
     }
     Ok(())
 }
@@ -728,6 +755,28 @@ mod test_pow_limit_guard_tests {
         }
     }
 
+    /// Which networks count as "testnet" for the guard: GnB's testnet and
+    /// ObenBlock's regtest, as before. ObenBlock's public test network is
+    /// refused like mainnet, though its addresses are of the test family.
+    #[test]
+    fn a_test_build_refuses_the_public_obenblock_test_network() {
+        use super::{core::ChainId, runs_test_pow_limit_builds};
+        for id in ChainId::ALL {
+            let runs = runs_test_pow_limit_builds(id);
+            assert_eq!(runs, matches!(id, ChainId::Testnet | ChainId::ObenBlockRegtest), "{id:?}");
+            assert_eq!(test_pow_limit_guard(true, runs, true).is_ok(), runs, "{id:?}");
+            // Before the public test network existed the guard read the
+            // address family, which this network shares with regtest.
+            if id == ChainId::ObenBlockTestnet {
+                assert!(id.is_test_network() && !runs);
+                let refusal = test_pow_limit_guard(true, runs, true).unwrap_err();
+                assert!(refusal.contains("public test network") && refusal.contains("--regtest"), "{refusal}");
+            }
+            // A production build runs everywhere.
+            assert_eq!(test_pow_limit_guard(false, runs, false), Ok(()));
+        }
+    }
+
     #[test]
     fn production_build_runs_on_both_networks_in_every_profile() {
         for debug_assertions in [false, true] {
@@ -761,7 +810,8 @@ async fn main() {
     };
     let test_network = net_params.chain_id.is_test_network();
 
-    if let Err(refusal) = test_pow_limit_guard(core::TEST_POW_LIMIT, test_network, cfg!(debug_assertions)) {
+    if let Err(refusal) = test_pow_limit_guard(core::TEST_POW_LIMIT, runs_test_pow_limit_builds(net_params.chain_id),
+                                               cfg!(debug_assertions)) {
         eprintln!("❌ {refusal}");
         std::process::exit(2);
     }
@@ -787,7 +837,7 @@ async fn main() {
     }
     if let Some(h) = cli.powit_height {
         if net_params.chain == core::chain::Chain::ObenBlock {
-            eprintln!("--powit-height is refused on ObenBlock: PoWit applies from height 0 on both its networks");
+            eprintln!("--powit-height is refused on ObenBlock: PoWit applies from height 0 on every network of it");
             std::process::exit(2);
         }
         if !test_network {

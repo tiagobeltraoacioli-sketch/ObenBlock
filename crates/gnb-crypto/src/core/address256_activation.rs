@@ -95,7 +95,7 @@ pub const fn address256_activation_height_for_network(net: ActivationNetwork) ->
         ActivationNetwork::Mainnet => MAINNET_ADDRESS256_ACTIVATION_HEIGHT,
         ActivationNetwork::Testnet => TESTNET_ADDRESS256_ACTIVATION_HEIGHT,
         ActivationNetwork::Regtest => REGTEST_ADDRESS256_ACTIVATION_HEIGHT,
-        ActivationNetwork::ObenBlockMainnet => OBENBLOCK_ADDRESS256_ACTIVATION_HEIGHT,
+        ActivationNetwork::ObenBlockMainnet | ActivationNetwork::ObenBlockTestnet => OBENBLOCK_ADDRESS256_ACTIVATION_HEIGHT,
     }
 }
 
@@ -104,7 +104,7 @@ pub const fn address256_activation_height_for_chain(id: ChainId) -> u64 {
     match id {
         ChainId::Mainnet => MAINNET_ADDRESS256_ACTIVATION_HEIGHT,
         ChainId::Testnet => TESTNET_ADDRESS256_ACTIVATION_HEIGHT,
-        ChainId::ObenBlockMainnet => OBENBLOCK_ADDRESS256_ACTIVATION_HEIGHT,
+        ChainId::ObenBlockMainnet | ChainId::ObenBlockTestnet => OBENBLOCK_ADDRESS256_ACTIVATION_HEIGHT,
         ChainId::ObenBlockRegtest => REGTEST_ADDRESS256_ACTIVATION_HEIGHT,
     }
 }

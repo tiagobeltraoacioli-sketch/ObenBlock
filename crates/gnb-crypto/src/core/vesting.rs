@@ -100,7 +100,9 @@ const DOMAIN: &[u8] = b"GNB-VESTING-v1";
 pub const fn founder_key_hash(id: ChainId) -> [u8; 20] {
     match id {
         ChainId::Mainnet | ChainId::Testnet => GNB_FOUNDER_KEY_HASH,
-        ChainId::ObenBlockMainnet => OBB_MAINNET_FOUNDER_KEY_HASH,
+        // The public test network locks its founder tranches on the same
+        // key as mainnet (the mainnet construction under the test chain id).
+        ChainId::ObenBlockMainnet | ChainId::ObenBlockTestnet => OBB_MAINNET_FOUNDER_KEY_HASH,
         ChainId::ObenBlockRegtest => OBB_REGTEST_FOUNDER_KEY_HASH,
     }
 }
@@ -109,7 +111,7 @@ pub const fn founder_key_hash(id: ChainId) -> [u8; 20] {
 pub const fn founder_spec(id: ChainId) -> &'static str {
     match id {
         ChainId::Mainnet | ChainId::Testnet => GNB_SPEC,
-        ChainId::ObenBlockMainnet => OBB_MAINNET_SPEC,
+        ChainId::ObenBlockMainnet | ChainId::ObenBlockTestnet => OBB_MAINNET_SPEC,
         ChainId::ObenBlockRegtest => OBB_REGTEST_SPEC,
     }
 }

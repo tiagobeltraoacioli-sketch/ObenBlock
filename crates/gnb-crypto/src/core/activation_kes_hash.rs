@@ -59,7 +59,8 @@ pub const LEGACY_KES_SUNSET_HEIGHT: u64 = NEVER;
 pub const fn kes_hash_activation_height_for_chain(id: ChainId) -> u64 {
     match id {
         ChainId::Mainnet | ChainId::Testnet => GNB_KES_HASH_ACTIVATION_HEIGHT,
-        ChainId::ObenBlockMainnet => OBENBLOCK_MAINNET_KES_HASH_ACTIVATION_HEIGHT,
+        // The public test network: the witness key format of mainnet.
+        ChainId::ObenBlockMainnet | ChainId::ObenBlockTestnet => OBENBLOCK_MAINNET_KES_HASH_ACTIVATION_HEIGHT,
         ChainId::ObenBlockRegtest => OBENBLOCK_REGTEST_KES_HASH_ACTIVATION_HEIGHT,
     }
 }
@@ -67,14 +68,14 @@ pub const fn kes_hash_activation_height_for_chain(id: ChainId) -> u64 {
 /// Height from which version 1 witness keys are refused on a chain.
 pub const fn legacy_kes_sunset_height_for_chain(id: ChainId) -> u64 {
     match id {
-        ChainId::Mainnet | ChainId::Testnet | ChainId::ObenBlockMainnet | ChainId::ObenBlockRegtest => {
-            LEGACY_KES_SUNSET_HEIGHT
-        }
+        ChainId::Mainnet | ChainId::Testnet | ChainId::ObenBlockMainnet | ChainId::ObenBlockRegtest
+        | ChainId::ObenBlockTestnet => LEGACY_KES_SUNSET_HEIGHT,
     }
 }
 
 // The mainnet defaults this round must ship with.
 const _: () = assert!(kes_hash_activation_height_for_chain(ChainId::ObenBlockMainnet) == NEVER);
+const _: () = assert!(kes_hash_activation_height_for_chain(ChainId::ObenBlockTestnet) == NEVER);
 const _: () = assert!(kes_hash_activation_height_for_chain(ChainId::Mainnet) == NEVER);
 const _: () = assert!(kes_hash_activation_height_for_chain(ChainId::Testnet) == NEVER);
 const _: () = assert!(legacy_kes_sunset_height_for_chain(ChainId::ObenBlockMainnet) == NEVER);

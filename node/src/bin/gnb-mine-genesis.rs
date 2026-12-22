@@ -48,6 +48,10 @@ struct Cli {
     /// ObenBlock regtest instead of mainnet (needs `--chain obenblock`).
     #[arg(long)]
     regtest: bool,
+    /// ObenBlock's public test network instead of mainnet (needs `--chain
+    /// obenblock`; `--timestamp` required, as for mainnet).
+    #[arg(long, conflicts_with = "regtest")]
+    testnet: bool,
     /// Genesis timestamp (unix seconds). GnB: defaults to
     /// core::GENESIS_TIMESTAMP. ObenBlock mainnet: required (the launch
     /// time); regtest: defaults to its baked timestamp.
@@ -83,6 +87,7 @@ fn main() {
         .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1))
         .max(1);
     match (cli.chain.unwrap_or(Chain::Gnb), cli.regtest) {
+        (Chain::Gnb, _) if cli.testnet => fail("--testnet needs --chain obenblock (GnB's genesis is one for both its networks)"),
         (Chain::Gnb, false) if !cli.rehearsal => mine_gnb(&cli, threads),
         (Chain::Gnb, true) => fail("--regtest needs --chain obenblock (GnB has no regtest)"),
         (Chain::Gnb, false) => fail("--rehearsal is an ObenBlock option"),
@@ -90,7 +95,11 @@ fn main() {
             if cli.bits.is_some() || cli.start_nonce != 0 {
                 fail("--bits and --start-nonce are GnB options; ObenBlock's genesis bits are fixed per network");
             }
-            let id = if regtest { ChainId::ObenBlockRegtest } else { ChainId::ObenBlockMainnet };
+            let id = match (regtest, cli.testnet) {
+                (true, _) => ChainId::ObenBlockRegtest,
+                (false, true) => ChainId::ObenBlockTestnet,
+                (false, false) => ChainId::ObenBlockMainnet,
+            };
             if let Some(why) = core::genesis::mining_refusal(id, cli.rehearsal) {
                 fail(&why);
             }
@@ -149,7 +158,7 @@ fn mine_obenblock(id: ChainId, timestamp: Option<u64>, threads: usize, rehearsal
     let timestamp = match (id, timestamp) {
         (_, Some(t)) => t,
         (ChainId::ObenBlockRegtest, None) => constants.timestamp,
-        _ => fail("ObenBlock mainnet needs --timestamp <launch unix time> (for example $(date -u +%s))"),
+        _ => fail("ObenBlock mainnet and testnet need --timestamp <launch unix time> (for example $(date -u +%s))"),
     };
     if u32::try_from(timestamp).is_err() || timestamp == 0 {
         fail("the timestamp must be a non-zero u32 (seconds until 2106)");
@@ -190,6 +199,9 @@ fn mine_obenblock(id: ChainId, timestamp: Option<u64>, threads: usize, rehearsal
     let hash = block.header.sha256d_block_id();
     let (prefix, file) = match id {
         ChainId::ObenBlockMainnet => ("OBB_MAINNET", "crates/gnb-crypto/src/core/genesis.rs (replace the LAUNCH PLACEHOLDER)"),
+        ChainId::ObenBlockTestnet => {
+            ("OBB_TESTNET", "crates/gnb-crypto/src/core/genesis.rs (replace the TEST NETWORK GENESIS PLACEHOLDER)")
+        }
         _ => ("OBB_REGTEST", "crates/gnb-crypto/src/core/genesis.rs"),
     };
     println!();

@@ -78,14 +78,14 @@ struct Cli {
     /// (docs/DESIGN-obenblock.md §2). Also selects the default RPC port.
     #[arg(long, global = true, value_parser = crate::core::chain::Chain::parse)]
     chain: Option<crate::core::chain::Chain>,
-    /// ObenBlock's test network (with `--chain obenblock`), as `--testnet`
-    /// is GnB's.
+    /// ObenBlock's local regtest (with `--chain obenblock`). `--testnet`
+    /// is the public test network of either chain.
     #[arg(long, global = true, conflicts_with = "mainnet")]
     regtest: bool,
     /// Node RPC endpoint: http://host:port, or https://host[:port] (TLS,
     /// certificate verified; GNB_RPC_CA=<PEM/DER file> for a private CA).
     /// Default: http://127.0.0.1 with the chain's RPC port (GnB 17210,
-    /// ObenBlock 18210, ObenBlock regtest 18211).
+    /// ObenBlock 18210, ObenBlock regtest 18211, ObenBlock testnet 18212).
     #[arg(long = "rpc", global = true)]
     rpc_arg: Option<String>,
     #[arg(skip)]
@@ -281,9 +281,10 @@ fn suite_algorithm(suite: crate::crypto::KeySuite) -> &'static str {
 pub fn main() {
     let mut cli = Cli::parse();
     let net_params = cli.resolve_network().unwrap_or_else(|e| err(&e));
-    // Every signature this process makes uses the selected chain's ids
+    // Every signature this process makes uses the selected chain's ids, and
+    // a key of the test family signs for the test network selected here
     // (`ChainId::for_network`).
-    crate::core::chain::set_process_chain(net_params.chain).expect("process chain is set once");
+    crate::core::chain::set_process_network(net_params).unwrap_or_else(|e| err(&e));
     banner();
 
     match cli.cmd {

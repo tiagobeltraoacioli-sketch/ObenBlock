@@ -68,10 +68,12 @@ fn main() {
         die("--mainnet and --testnet/--regtest are mutually exclusive");
     }
     let net_params = gnb::core::chain::select_flags(chain, testnet, regtest).unwrap_or_else(|e| die(&e));
-    // Every signature this process makes uses the selected chain's ids.
-    gnb::core::chain::set_process_chain(net_params.chain).expect("process chain is set once");
-    // From here `testnet` means the chain's test network (GnB testnet or
-    // ObenBlock regtest): the address network both use.
+    // Every signature this process makes uses the selected chain's ids, and
+    // a key of the test family signs for the test network selected here
+    // (`--testnet`, or `--regtest` on ObenBlock).
+    gnb::core::chain::set_process_network(net_params).unwrap_or_else(|e| die(&e));
+    // From here `testnet` means the test address family (GnB testnet,
+    // ObenBlock regtest, ObenBlock testnet).
     let testnet = testnet || regtest;
     let rpc_port = rpc_port.unwrap_or(net_params.rpc_port);
     let stated_network = match (testnet, mainnet) {
@@ -436,14 +438,16 @@ fn main() {
         // obenblock, obenblock-regtest or a raw ObenBlock chain id (0x...).
         // Evolves the key file.
         "powitrejoin" => {
-            require_params(params, 3, "powitrejoin <witness-key.json> <obenblock|obenblock-regtest|0xCHAINID> <epoch>");
+            require_params(params, 3, "powitrejoin <witness-key.json> <obenblock|obenblock-regtest|obenblock-testnet|0xCHAINID> <epoch>");
             let chain = match params[1] {
                 "obenblock" => gnb::core::ChainId::ObenBlockMainnet,
                 "obenblock-regtest" => gnb::core::ChainId::ObenBlockRegtest,
+                "obenblock-testnet" => gnb::core::ChainId::ObenBlockTestnet,
                 raw => match u32::from_str_radix(raw.trim_start_matches("0x"), 16) {
                     Ok(v) if v == gnb::core::ChainId::ObenBlockMainnet.to_u32() => gnb::core::ChainId::ObenBlockMainnet,
                     Ok(v) if v == gnb::core::ChainId::ObenBlockRegtest.to_u32() => gnb::core::ChainId::ObenBlockRegtest,
-                    _ => { eprintln!("chain must be obenblock, obenblock-regtest or an ObenBlock 0xCHAINID"); process::exit(1) }
+                    Ok(v) if v == gnb::core::ChainId::ObenBlockTestnet.to_u32() => gnb::core::ChainId::ObenBlockTestnet,
+                    _ => { eprintln!("chain must be obenblock, obenblock-regtest, obenblock-testnet or an ObenBlock 0xCHAINID"); process::exit(1) }
                 },
             };
             let Some(pp) = gnb::core::powit::poci::PociParams::for_chain(chain) else {

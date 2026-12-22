@@ -189,6 +189,41 @@ async fn two_testnet_nodes_exchange_gossip() {
     assert!(mesh_carries(&a, &b, 0xC1, 10).await, "testnet -> testnet gossip works");
 }
 
+/// ObenBlock's public test network (chain id 0x4F42_0003, added 2026-12-22)
+/// against ObenBlock's two other networks. Its nodes exchange gossip with
+/// each other; a mainnet node and a regtest node that dial a test network
+/// node receive nothing from it, and nothing of theirs reaches it (every
+/// identifier differs, the transport one included).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_obenblock_public_test_network_exchanges_gossip_with_itself_only() {
+    let test_a = spawn_node(ChainId::ObenBlockTestnet, vec![]).await;
+    let test_b = spawn_node(ChainId::ObenBlockTestnet, vec![full_addr(&test_a)]).await;
+    let main_c = spawn_node(ChainId::ObenBlockMainnet, vec![full_addr(&test_a)]).await;
+    let reg_d = spawn_node(ChainId::ObenBlockRegtest, vec![full_addr(&test_a)]).await;
+    // Two test network nodes: the mesh carries blocks (the harness works).
+    assert!(mesh_carries(&test_a, &test_b, 0xD1, 10).await, "test network -> test network gossip works");
+    let mut x = [0xD2; 32];
+    for i in 0..3u8 {
+        x[31] = i;
+        publish_block(&test_a, x, 100 + i as u64).await;
+        assert!(arrives(&test_b, x, 10).await, "the test network peer receives it");
+    }
+    assert!(!arrives(&main_c, x, 5).await, "a mainnet node received a test network block");
+    assert!(!arrives(&reg_d, x, 1).await, "a regtest node received a test network block");
+    // The other way: mainnet and regtest gossip never reaches the test network.
+    let (mut y, mut z) = ([0xD3; 32], [0xD4; 32]);
+    for i in 0..3u8 {
+        y[31] = i;
+        z[31] = i;
+        publish_block(&main_c, y, 200 + i as u64).await;
+        publish_block(&reg_d, z, 300 + i as u64).await;
+    }
+    assert!(!arrives(&test_a, y, 5).await, "a test network node received a mainnet block");
+    assert!(!arrives(&test_b, y, 1).await, "a test network node received a mainnet block");
+    assert!(!arrives(&test_a, z, 1).await, "a test network node received a regtest block");
+    assert!(!arrives(&test_b, z, 1).await, "a test network node received a regtest block");
+}
+
 /// Wait until `cond` holds on `h`'s reports, for at most `secs`.
 async fn reports_reach(h: &Harness, secs: u64, cond: impl Fn(&[(usize, Vec<String>)]) -> bool) -> bool {
     tokio::time::timeout(Duration::from_secs(secs), async {

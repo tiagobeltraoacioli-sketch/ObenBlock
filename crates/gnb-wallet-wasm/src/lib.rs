@@ -548,8 +548,12 @@ fn open_keypair(req: &Value) -> Result<Keypair, String> {
 }
 
 /// `network` of a request: "mainnet" (the default) or "regtest". "testnet"
-/// is accepted as regtest's older name (ObenBlock has no public testnet;
-/// its regtest uses the `Testnet` address network).
+/// is accepted as regtest's older name (regtest uses the `Testnet` address
+/// network). ObenBlock's public test network (chain id 0x4F42_0003, added
+/// 2026-12-22) shares that address network and is NOT selectable here yet:
+/// this module never calls `chain::set_process_network`, so a key of the
+/// test family signs for regtest, and such a transaction is invalid on the
+/// public test network.
 fn parse_network(req: &Value) -> Result<Network, String> {
     match req.get("network") {
         None => Ok(Network::Mainnet),

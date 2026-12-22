@@ -103,6 +103,10 @@ Mined 720000 OBB. No other allocation."
 pub const OBB_MAINNET_GENESIS_TEXT: &str = obb_genesis_text!("mainnet", "e986db5149cff7499b282a048272a09aff0af4ff");
 /// Genesis text of ObenBlock regtest.
 pub const OBB_REGTEST_GENESIS_TEXT: &str = obb_genesis_text!("regtest", "874a0e204b16987f57735de89cdf3b183a4e61b9");
+/// Genesis text of the ObenBlock public test network: the ledger statements
+/// of mainnet (the same construction on the same keys) under the name
+/// "testnet", so its genesis id is its own.
+pub const OBB_TESTNET_GENESIS_TEXT: &str = obb_genesis_text!("testnet", "e986db5149cff7499b282a048272a09aff0af4ff");
 
 // History: a mainnet genesis was mined and launched on 2026-10-25 (timestamp
 // 1792968604, version 0x20002000, nonce 3658528418, block id
@@ -150,6 +154,30 @@ pub const OBB_REGTEST_GENESIS_HASH: [u8; 32] = [
 ];
 /// Header bits of the regtest genesis: the regtest pow limit.
 pub const OBB_REGTEST_GENESIS_BITS: u32 = OBB_REGTEST_POW_LIMIT_BITS;
+
+// TEST NETWORK GENESIS PLACEHOLDER. The genesis of the public test network
+// is not mined yet: its launch bits wait for a bench on a host
+// (`pow_scheme::OBB_TESTNET_LAUNCH_BITS`) and its text may still gain a
+// commitment. The three values below and `OBB_TESTNET_GENESIS_HASH` are
+// produced by `OBB_TESTNET_GENESIS_MINE_COMMAND` with the launch timestamp;
+// until then the timestamp is 0 and a node refuses to start the network.
+/// Unix time of the ObenBlock testnet genesis (also its ASERT anchor time).
+/// **0 = not launched (placeholder).**
+pub const OBB_TESTNET_GENESIS_TIMESTAMP: u64 = 0;
+/// Header version of the testnet genesis: [`OBB_BLOCK_VERSION`] plus the
+/// BIP 320 bits the genesis search rolled. **Placeholder until launch.**
+pub const OBB_TESTNET_GENESIS_VERSION: u32 = OBB_BLOCK_VERSION;
+/// Nonce of the testnet genesis. **Placeholder until launch.**
+pub const OBB_TESTNET_GENESIS_NONCE: u64 = 0;
+/// Block id of the testnet genesis. **All zero = not launched (placeholder).**
+pub const OBB_TESTNET_GENESIS_HASH: [u8; 32] = [0u8; 32];
+/// Header bits of the testnet genesis: the pow limit (difficulty 1), as on
+/// mainnet; block 1 is at the network's launch bits.
+pub const OBB_TESTNET_GENESIS_BITS: u32 = OBB_POW_LIMIT_BITS;
+
+/// The command that mines the testnet genesis at its launch.
+pub const OBB_TESTNET_GENESIS_MINE_COMMAND: &str =
+    "cargo run --release -p gnb --bin gnb-mine-genesis -- --chain obenblock --testnet --timestamp <launch unix time>";
 
 /// The command that mines the mainnet genesis at launch (replace the
 /// timestamp with the launch time, `date -u +%s`); it prints the constants
@@ -210,12 +238,21 @@ pub const fn chain_genesis(id: ChainId) -> ChainGenesis {
             nonce: OBB_REGTEST_GENESIS_NONCE,
             expected_hash: OBB_REGTEST_GENESIS_HASH,
         },
+        ChainId::ObenBlockTestnet => ChainGenesis {
+            chain_id: id,
+            text: OBB_TESTNET_GENESIS_TEXT,
+            version: OBB_TESTNET_GENESIS_VERSION,
+            timestamp: OBB_TESTNET_GENESIS_TIMESTAMP,
+            bits: OBB_TESTNET_GENESIS_BITS,
+            nonce: OBB_TESTNET_GENESIS_NONCE,
+            expected_hash: OBB_TESTNET_GENESIS_HASH,
+        },
     }
 }
 
 impl ChainGenesis {
     /// Whether the constants are still the launch placeholder (ObenBlock
-    /// mainnet before it is mined).
+    /// mainnet or testnet before it is mined).
     pub const fn is_placeholder(&self) -> bool {
         self.timestamp == 0
     }
@@ -317,12 +354,14 @@ pub fn obenblock_genesis_block(text: &str, version: u32, timestamp: u64, bits: u
 
 /// The proof-of-work scheme of the network `id`: GnB-SMH for GnB, SHA-256d
 /// anchored at the network's genesis for ObenBlock (ASERT anchor bits: the
-/// launch bits on mainnet, the pow limit on regtest).
+/// launch bits of the network on mainnet and on the test network, the pow
+/// limit on regtest).
 pub const fn pow_scheme_for(id: ChainId) -> PowScheme {
     match id {
         ChainId::Mainnet | ChainId::Testnet => PowScheme::GnbSmh,
         ChainId::ObenBlockMainnet => PowScheme::Sha256d(Sha256dParams::obenblock_mainnet(OBB_MAINNET_GENESIS_TIMESTAMP)),
         ChainId::ObenBlockRegtest => PowScheme::Sha256d(Sha256dParams::obenblock_regtest(OBB_REGTEST_GENESIS_TIMESTAMP)),
+        ChainId::ObenBlockTestnet => PowScheme::Sha256d(Sha256dParams::obenblock_testnet(OBB_TESTNET_GENESIS_TIMESTAMP)),
     }
 }
 
@@ -337,10 +376,10 @@ pub(super) fn bind_pow_scheme(id: ChainId) -> Result<(), PowScheme> {
 }
 
 /// Why a node must not start on `id` with this binary's constants: the
-/// ObenBlock mainnet genesis is still the launch placeholder, or the founder
-/// public key of its genesis ledger is still pending
-/// (`vesting::founder_key_pending`), or both. `None` for every network
-/// whose genesis and founder key are fixed.
+/// genesis of the network (ObenBlock mainnet, ObenBlock testnet) is still
+/// the launch placeholder, or the founder public key of its genesis ledger
+/// is still pending (`vesting::founder_key_pending`), or both. `None` for
+/// every network whose genesis and founder key are fixed.
 pub fn launch_refusal(id: ChainId) -> Option<String> {
     let founder_key = super::vesting::founder_key_pending(id).then(|| format!(
         "the founder public key of the {} genesis ledger is not set (the key file holds {}): print it with \
@@ -356,7 +395,7 @@ pub fn launch_refusal(id: ChainId) -> Option<String> {
         "the {} genesis is not mined yet (launch placeholder in crates/gnb-crypto/src/core/genesis.rs). \
          Mine it at launch with `{}` and paste the printed constants (docs/OBENBLOCK-GENESIS.md); \
          use --regtest for local development{}",
-        id.params().network_name, OBB_MAINNET_GENESIS_MINE_COMMAND,
+        id.params().network_name, genesis_mine_command(id),
         founder_key.map(|w| format!(". Before that: {w}")).unwrap_or_default(),
     ))
 }
@@ -393,6 +432,17 @@ fn cap_in_millions() -> String {
         whole.to_string()
     } else {
         format!("{whole}.{}", format!("{rest:06}").trim_end_matches('0'))
+    }
+}
+
+/// The command that mines the genesis of `id` at its launch: the test
+/// network's own, otherwise mainnet's.
+pub const fn genesis_mine_command(id: ChainId) -> &'static str {
+    match id {
+        ChainId::ObenBlockTestnet => OBB_TESTNET_GENESIS_MINE_COMMAND,
+        ChainId::Mainnet | ChainId::Testnet | ChainId::ObenBlockMainnet | ChainId::ObenBlockRegtest => {
+            OBB_MAINNET_GENESIS_MINE_COMMAND
+        }
     }
 }
 
@@ -456,7 +506,9 @@ pub const OBB_MAINNET_GENESIS_BLOCKERS: &[GenesisBlocker] = &[
 pub const fn genesis_blockers(id: ChainId) -> &'static [GenesisBlocker] {
     match id {
         ChainId::ObenBlockMainnet => OBB_MAINNET_GENESIS_BLOCKERS,
-        ChainId::Mainnet | ChainId::Testnet | ChainId::ObenBlockRegtest => &[],
+        // The latch is mainnet's alone: regtest and the test network are
+        // not concerned.
+        ChainId::Mainnet | ChainId::Testnet | ChainId::ObenBlockRegtest | ChainId::ObenBlockTestnet => &[],
     }
 }
 
@@ -562,7 +614,8 @@ mod tests {
     #[test]
     fn genesis_texts_commit_to_the_snapshot_and_the_founder_key() {
         for (id, text, net) in [(ChainId::ObenBlockMainnet, OBB_MAINNET_GENESIS_TEXT, "mainnet"),
-                                (ChainId::ObenBlockRegtest, OBB_REGTEST_GENESIS_TEXT, "regtest")] {
+                                (ChainId::ObenBlockRegtest, OBB_REGTEST_GENESIS_TEXT, "regtest"),
+                                (ChainId::ObenBlockTestnet, OBB_TESTNET_GENESIS_TEXT, "testnet")] {
             assert!(text.starts_with(&format!("ObenBlock {net} genesis: ")), "{text}");
             assert!(text.contains(&hex::encode(carryover::CARRYOVER_SNAPSHOT_SHA3)));
             assert!(text.contains("3810744000 BLCH -> 180000 OBB"));
@@ -582,18 +635,24 @@ mod tests {
         assert!(OBB_MAINNET_GENESIS_TEXT.contains("key hash e986db5149cff7499b282a048272a09aff0af4ff."));
         assert_ne!(OBB_MAINNET_GENESIS_TEXT, OBB_REGTEST_GENESIS_TEXT);
         assert_ne!(vesting::founder_key_hash(ChainId::ObenBlockMainnet), vesting::founder_key_hash(ChainId::ObenBlockRegtest));
+        // The public test network: mainnet's text with the network's name,
+        // so its coinbase, its txid and its genesis are its own.
+        assert_eq!(OBB_TESTNET_GENESIS_TEXT,
+                   OBB_MAINNET_GENESIS_TEXT.replacen("ObenBlock mainnet genesis: ", "ObenBlock testnet genesis: ", 1));
+        assert_ne!(OBB_TESTNET_GENESIS_TEXT, OBB_MAINNET_GENESIS_TEXT);
+        assert_ne!(OBB_TESTNET_GENESIS_TEXT, OBB_REGTEST_GENESIS_TEXT);
     }
 
     /// The coinbase carries the height-0 commitment, pays nothing, and the
     /// header root is Bitcoin's root, the coinbase txid.
     #[test]
     fn obenblock_genesis_structure() {
-        for id in [ChainId::ObenBlockMainnet, ChainId::ObenBlockRegtest] {
+        for id in [ChainId::ObenBlockMainnet, ChainId::ObenBlockRegtest, ChainId::ObenBlockTestnet] {
             let g = chain_genesis(id);
             let b = g.block();
             assert_eq!((b.height, b.blue_score), (0, 0));
             assert!(b.header.parents.is_empty() && b.shielded_transactions.is_empty() && b.powit.is_empty());
-            assert_eq!(b.header.bits, if id == ChainId::ObenBlockMainnet { OBB_POW_LIMIT_BITS } else { OBB_REGTEST_POW_LIMIT_BITS });
+            assert_eq!(b.header.bits, if id == ChainId::ObenBlockRegtest { OBB_REGTEST_POW_LIMIT_BITS } else { OBB_POW_LIMIT_BITS });
             assert!(b.validate_coinbase_format());
             assert_eq!(b.transactions.len(), 1);
             let cb = &b.transactions[0];
@@ -688,6 +747,62 @@ mod tests {
 
     /// Until the launch the mainnet genesis is a placeholder and the node is
     /// told how to mine it; regtest is mined.
+    ///
+    /// The public test network (chain id 0x4F42_0003) is a placeholder of
+    /// its own: a node is refused and told that network's command, its
+    /// proof of work is mainnet's with its own launch bits, and its ledger
+    /// is mainnet's construction (the same founder key, the same tranches)
+    /// under the test chain id. The mining latch (the open blockers) is
+    /// mainnet's alone.
+    #[test]
+    fn the_public_test_network_is_a_launch_placeholder_of_its_own() {
+        let id = ChainId::ObenBlockTestnet;
+        let t = chain_genesis(id);
+        assert!(t.is_placeholder(), "the test network genesis is not mined yet");
+        assert_eq!((OBB_TESTNET_GENESIS_TIMESTAMP, OBB_TESTNET_GENESIS_NONCE, OBB_TESTNET_GENESIS_HASH), (0, 0, [0u8; 32]));
+        assert_eq!((t.expected_hash, t.bits, t.text), ([0u8; 32], OBB_POW_LIMIT_BITS, OBB_TESTNET_GENESIS_TEXT));
+        let why = launch_refusal(id).expect("the placeholder is refused");
+        assert!(why.starts_with("the testnet genesis is not mined yet"), "{why}");
+        assert!(why.contains(OBB_TESTNET_GENESIS_MINE_COMMAND) && why.contains("OBENBLOCK-GENESIS.md"), "{why}");
+        assert!(OBB_TESTNET_GENESIS_MINE_COMMAND.contains("-- --chain obenblock --testnet --timestamp "));
+        assert!(!why.contains(OBB_MAINNET_GENESIS_MINE_COMMAND), "not mainnet's command: {why}");
+        assert_eq!(genesis_mine_command(id), OBB_TESTNET_GENESIS_MINE_COMMAND);
+        assert_eq!(genesis_mine_command(ChainId::ObenBlockMainnet), OBB_MAINNET_GENESIS_MINE_COMMAND);
+        assert!(launch_refusal(ChainId::ObenBlockMainnet).is_none_or(|w| !w.contains("--testnet")));
+
+        // Proof of work: mainnet's rules and limit, its own launch bits.
+        let PowScheme::Sha256d(p) = pow_scheme_for(id) else { panic!("ObenBlock is SHA-256d") };
+        let PowScheme::Sha256d(m) = pow_scheme_for(ChainId::ObenBlockMainnet) else { panic!("ObenBlock is SHA-256d") };
+        assert_eq!(p, pow_scheme::Sha256dParams::obenblock_testnet(OBB_TESTNET_GENESIS_TIMESTAMP));
+        assert_eq!((p.pow_limit_bits, p.block_version), (m.pow_limit_bits, m.block_version));
+        assert_eq!(p.pow_limit_bits, OBB_POW_LIMIT_BITS);
+        assert_eq!(p.genesis_bits, pow_scheme::OBB_TESTNET_LAUNCH_BITS);
+        assert_eq!(m.genesis_bits, pow_scheme::OBB_LAUNCH_BITS);
+        assert_ne!(p.genesis_bits, m.genesis_bits);
+
+        // The ledger: the mainnet construction under the test chain id.
+        assert_eq!(vesting::founder_key_hash(id), vesting::founder_key_hash(ChainId::ObenBlockMainnet));
+        assert!(!vesting::founder_key_pending(id));
+        let (ours, mainnet) = (vesting::genesis_tranches_for(id).unwrap(), vesting::genesis_tranches_for(ChainId::ObenBlockMainnet).unwrap());
+        assert_eq!(ours.len(), mainnet.len());
+        assert_eq!(ours.len() as u32, crate::core::tokenomics::VESTING_TRANCHES);
+        for (a, b) in ours.iter().zip(&mainnet) {
+            assert_eq!((a.output.value, &a.output.script_pubkey, a.unlock_height), (b.output.value, &b.output.script_pubkey, b.unlock_height));
+        }
+        assert_eq!(check_ledger_commitment(id), Ok(()));
+        // The genesis itself differs from mainnet's: another text, so
+        // another coinbase and another header root.
+        let (tb, mb) = (t.block_with(OBB_BLOCK_VERSION, 1, 0), chain_genesis(ChainId::ObenBlockMainnet).block_with(OBB_BLOCK_VERSION, 1, 0));
+        assert_ne!(tb.header.merkle_root, mb.header.merkle_root);
+        assert_ne!(tb.transactions[0].txid(), mb.transactions[0].txid());
+
+        // The latch on the search is mainnet's: this network has no list.
+        assert!(genesis_blockers(id).is_empty());
+        for rehearsal in [false, true] {
+            assert_eq!(mining_refusal(id, rehearsal), None);
+        }
+    }
+
     #[test]
     fn mainnet_is_a_launch_placeholder_and_regtest_is_mined() {
         let m = chain_genesis(ChainId::ObenBlockMainnet);
@@ -745,7 +860,8 @@ mod tests {
         use crate::core::tokenomics::{CARRYOVER_ALLOCATION_SAT, FOUNDER_ALLOCATION_SAT, MAX_SUPPLY_SAT,
                                       MINING_ALLOCATION_SAT, SAT_PER_GNB};
         for (id, text) in [(ChainId::ObenBlockMainnet, OBB_MAINNET_GENESIS_TEXT),
-                           (ChainId::ObenBlockRegtest, OBB_REGTEST_GENESIS_TEXT)] {
+                           (ChainId::ObenBlockRegtest, OBB_REGTEST_GENESIS_TEXT),
+                           (ChainId::ObenBlockTestnet, OBB_TESTNET_GENESIS_TEXT)] {
             assert_eq!(check_ledger_commitment(id), Ok(()), "{id:?}");
             assert!(text.contains("SHA-256d proof of work") && text.contains("1M OBB cap"));
             assert!(text.contains("3810744000 BLCH -> 180000 OBB"));

@@ -47,7 +47,8 @@ CHAIN_IDS = {'mainnet': '0x474E0001', 'testnet': '0x474E0002'}
 # --chain obenblock (default: gnb). Per chain: the chain id the signer's own node must report for
 # the vault's network, the prefix of a release recipient, and the flags that select the chain in
 # every gnb-cli call. A vault file names the address network: on ObenBlock "testnet" is the local
-# regtest (ObenBlock has no public test network). Nothing else differs between the chains here:
+# regtest. ObenBlock's public test network (chain id 0x4F420003, added 2026-12-22, same address
+# network) is NOT selectable in this tool yet. Nothing else differs between the chains here:
 # the JSON fields keep their names (INTERFACE-PONTE-BLOCH-GNB.md is read by the Bloch half).
 CHAINS = {
     'gnb': {'ids': CHAIN_IDS, 'prefix': 'gnb1', 'cli': {'mainnet': [], 'testnet': []}},

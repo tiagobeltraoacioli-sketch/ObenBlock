@@ -51,7 +51,9 @@ pub const MAX_EXITS_PER_BLOCK: usize = 4;
 pub const fn liveness_activation_height_for_chain(id: ChainId) -> u64 {
     match id {
         ChainId::Mainnet | ChainId::Testnet => GNB_LIVENESS_ACTIVATION_HEIGHT,
-        ChainId::ObenBlockMainnet | ChainId::ObenBlockRegtest => OBENBLOCK_LIVENESS_ACTIVATION_HEIGHT,
+        ChainId::ObenBlockMainnet | ChainId::ObenBlockRegtest | ChainId::ObenBlockTestnet => {
+            OBENBLOCK_LIVENESS_ACTIVATION_HEIGHT
+        }
     }
 }
 

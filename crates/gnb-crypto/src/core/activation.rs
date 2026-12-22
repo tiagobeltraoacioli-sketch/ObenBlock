@@ -188,13 +188,16 @@ pub const NEVER: u64 = u64::MAX;
 /// The networks an activation schedule (and the node-local release values
 /// keyed by it: minimum chain work, assumed-valid block) is defined for.
 /// `Mainnet` and `Testnet` are GnB's; ObenBlock's regtest chain id maps to
-/// [`ActivationNetwork::Regtest`].
+/// [`ActivationNetwork::Regtest`]. ObenBlock's public test network has its
+/// own entry and, in every schedule, ObenBlock mainnet's value: it is
+/// mainnet's rules under another chain id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ActivationNetwork {
     Mainnet,
     Testnet,
     Regtest,
     ObenBlockMainnet,
+    ObenBlockTestnet,
 }
 
 impl From<ChainId> for ActivationNetwork {
@@ -204,6 +207,7 @@ impl From<ChainId> for ActivationNetwork {
             ChainId::Testnet => ActivationNetwork::Testnet,
             ChainId::ObenBlockMainnet => ActivationNetwork::ObenBlockMainnet,
             ChainId::ObenBlockRegtest => ActivationNetwork::Regtest,
+            ChainId::ObenBlockTestnet => ActivationNetwork::ObenBlockTestnet,
         }
     }
 }
@@ -214,7 +218,7 @@ pub const fn hardening_activation_height_for_network(net: ActivationNetwork) -> 
         ActivationNetwork::Mainnet => MAINNET_HARDENING_ACTIVATION_HEIGHT,
         ActivationNetwork::Testnet => TESTNET_HARDENING_ACTIVATION_HEIGHT,
         ActivationNetwork::Regtest => REGTEST_HARDENING_ACTIVATION_HEIGHT,
-        ActivationNetwork::ObenBlockMainnet => OBENBLOCK_HARDENING_ACTIVATION_HEIGHT,
+        ActivationNetwork::ObenBlockMainnet | ActivationNetwork::ObenBlockTestnet => OBENBLOCK_HARDENING_ACTIVATION_HEIGHT,
     }
 }
 
@@ -223,7 +227,7 @@ pub const fn hardening_activation_height_for_chain(id: ChainId) -> u64 {
     match id {
         ChainId::Mainnet => MAINNET_HARDENING_ACTIVATION_HEIGHT,
         ChainId::Testnet => TESTNET_HARDENING_ACTIVATION_HEIGHT,
-        ChainId::ObenBlockMainnet => OBENBLOCK_HARDENING_ACTIVATION_HEIGHT,
+        ChainId::ObenBlockMainnet | ChainId::ObenBlockTestnet => OBENBLOCK_HARDENING_ACTIVATION_HEIGHT,
         ChainId::ObenBlockRegtest => REGTEST_HARDENING_ACTIVATION_HEIGHT,
     }
 }
@@ -330,7 +334,7 @@ pub const fn hardening2_activation_height_for_network(net: ActivationNetwork) ->
         ActivationNetwork::Mainnet => MAINNET_HARDENING2_ACTIVATION_HEIGHT,
         ActivationNetwork::Testnet => TESTNET_HARDENING2_ACTIVATION_HEIGHT,
         ActivationNetwork::Regtest => REGTEST_HARDENING2_ACTIVATION_HEIGHT,
-        ActivationNetwork::ObenBlockMainnet => OBENBLOCK_HARDENING2_ACTIVATION_HEIGHT,
+        ActivationNetwork::ObenBlockMainnet | ActivationNetwork::ObenBlockTestnet => OBENBLOCK_HARDENING2_ACTIVATION_HEIGHT,
     }
 }
 
@@ -339,7 +343,7 @@ pub const fn hardening2_activation_height_for_chain(id: ChainId) -> u64 {
     match id {
         ChainId::Mainnet => MAINNET_HARDENING2_ACTIVATION_HEIGHT,
         ChainId::Testnet => TESTNET_HARDENING2_ACTIVATION_HEIGHT,
-        ChainId::ObenBlockMainnet => OBENBLOCK_HARDENING2_ACTIVATION_HEIGHT,
+        ChainId::ObenBlockMainnet | ChainId::ObenBlockTestnet => OBENBLOCK_HARDENING2_ACTIVATION_HEIGHT,
         ChainId::ObenBlockRegtest => REGTEST_HARDENING2_ACTIVATION_HEIGHT,
     }
 }
@@ -411,7 +415,7 @@ mod tests {
             let via_chain = match net {
                 ActivationNetwork::Mainnet => Some(ChainId::Mainnet),
                 ActivationNetwork::Testnet => Some(ChainId::Testnet),
-                ActivationNetwork::Regtest | ActivationNetwork::ObenBlockMainnet => None,
+                ActivationNetwork::Regtest | ActivationNetwork::ObenBlockMainnet | ActivationNetwork::ObenBlockTestnet => None,
             };
             if let Some(id) = via_chain {
                 assert_eq!(ActivationNetwork::from(id), net);

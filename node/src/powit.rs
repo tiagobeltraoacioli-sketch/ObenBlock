@@ -2142,7 +2142,7 @@ pub fn release_finality_checkpoint() -> Option<ReleaseCheckpoint> {
             core::ChainId::Mainnet => MAINNET_FINALITY_CHECKPOINT,
             core::ChainId::Testnet => TESTNET_FINALITY_CHECKPOINT,
             // A clean chain from genesis: no release checkpoint yet.
-            core::ChainId::ObenBlockMainnet | core::ChainId::ObenBlockRegtest => None,
+            core::ChainId::ObenBlockMainnet | core::ChainId::ObenBlockRegtest | core::ChainId::ObenBlockTestnet => None,
         },
     }
 }

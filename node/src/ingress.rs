@@ -316,6 +316,8 @@ pub const REGTEST_MINIMUM_CHAIN_WORK: u128 = 0;
 /// ObenBlock mainnet: 0 at launch (docs/DESIGN-obenblock.md §3); each
 /// release sets it from independent nodes (`tools/release/min_chain_work.py`).
 pub const OBENBLOCK_MINIMUM_CHAIN_WORK: u128 = 0;
+/// ObenBlock's public test network: 0 (reset at will; no requirement).
+pub const OBENBLOCK_TESTNET_MINIMUM_CHAIN_WORK: u128 = 0;
 
 /// The default minimum chain work of a network.
 pub const fn default_minimum_chain_work(net: core::activation::ActivationNetwork) -> u128 {
@@ -324,6 +326,7 @@ pub const fn default_minimum_chain_work(net: core::activation::ActivationNetwork
         core::activation::ActivationNetwork::Testnet => TESTNET_MINIMUM_CHAIN_WORK,
         core::activation::ActivationNetwork::Regtest => REGTEST_MINIMUM_CHAIN_WORK,
         core::activation::ActivationNetwork::ObenBlockMainnet => OBENBLOCK_MINIMUM_CHAIN_WORK,
+        core::activation::ActivationNetwork::ObenBlockTestnet => OBENBLOCK_TESTNET_MINIMUM_CHAIN_WORK,
     }
 }
 

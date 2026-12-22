@@ -168,6 +168,15 @@ pub const OBB_REGTEST_POCI: PociParams = PociParams {
     ..OBB_MAINNET_POCI
 };
 
+/// The ObenBlock public test network: mainnet's clock (720 / 60 / ttl 720)
+/// and every other mainnet value, under its own chain id (the digest of the
+/// parameters commits to the chain id, so a vote of one network is no vote
+/// of the other).
+pub const OBB_TESTNET_POCI: PociParams = PociParams {
+    chain_id: ChainId::ObenBlockTestnet.to_u32(),
+    ..OBB_MAINNET_POCI
+};
+
 /// §9: the launch checkpoint is buried by exactly one epoch.
 pub const fn launch_bury_is_one_epoch(p: &PociParams) -> bool {
     p.launch_bury == p.epoch_len
@@ -175,6 +184,7 @@ pub const fn launch_bury_is_one_epoch(p: &PociParams) -> bool {
 
 const _: () = assert!(launch_bury_is_one_epoch(&OBB_MAINNET_POCI));
 const _: () = assert!(launch_bury_is_one_epoch(&OBB_REGTEST_POCI));
+const _: () = assert!(launch_bury_is_one_epoch(&OBB_TESTNET_POCI));
 
 /// What [`PociState::trim_seen`] relies on: a checkpoint finalized by a
 /// block lies less than two epochs below it (`vote_ttl + checkpoint_interval
@@ -185,6 +195,7 @@ pub const fn params_bound_the_finalized_lag(p: &PociParams) -> bool {
 
 const _: () = assert!(params_bound_the_finalized_lag(&OBB_MAINNET_POCI));
 const _: () = assert!(params_bound_the_finalized_lag(&OBB_REGTEST_POCI));
+const _: () = assert!(params_bound_the_finalized_lag(&OBB_TESTNET_POCI));
 
 impl PociParams {
     /// The PoCI parameters of `chain`; `None` for GnB, which keeps PoWit.
@@ -192,6 +203,7 @@ impl PociParams {
         match chain {
             ChainId::ObenBlockMainnet => Some(OBB_MAINNET_POCI),
             ChainId::ObenBlockRegtest => Some(OBB_REGTEST_POCI),
+            ChainId::ObenBlockTestnet => Some(OBB_TESTNET_POCI),
             ChainId::Mainnet | ChainId::Testnet => None,
         }
     }

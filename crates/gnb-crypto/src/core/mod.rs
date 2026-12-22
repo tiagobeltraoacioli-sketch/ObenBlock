@@ -79,8 +79,12 @@ pub enum ChainId {
     Testnet = 0x474E_0002,
     /// ObenBlock mainnet.
     ObenBlockMainnet = 0x4F42_0001,
-    /// ObenBlock regtest (local development; ObenBlock has no public testnet).
+    /// ObenBlock regtest (local development).
     ObenBlockRegtest = 0x4F42_0002,
+    /// ObenBlock public test network (`--chain obenblock --testnet`; test
+    /// coins, ticker tOBB). Mainnet's rules and ledger construction under
+    /// its own chain id.
+    ObenBlockTestnet = 0x4F42_0003,
 }
 
 impl ChainId {
@@ -98,20 +102,36 @@ pub mod chain;
 static NODE_CHAIN_ID: std::sync::OnceLock<ChainId> = std::sync::OnceLock::new();
 
 /// Set the process-wide node chain-id (idempotent for the same value). Also
-/// fixes the process chain (`chain::set_process_chain`) to the id's chain.
+/// fixes the process chain and, for a test network, the test network of the
+/// process (`chain::set_process_network`) to the id's.
 /// Returns `Err(existing)` if already set to a different value, or if the
 /// process chain was already fixed to the other chain.
 pub fn set_node_chain_id(id: ChainId) -> Result<(), ChainId> {
-    if chain::set_process_chain(id.chain()).is_err() || genesis::bind_pow_scheme(id).is_err() { // ObenBlock: SHA-256d
+    if chain::set_process_chain(id.chain()).is_err() {
         return Err(node_chain_id());
     }
-    match NODE_CHAIN_ID.set(id) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            let cur = *NODE_CHAIN_ID.get().expect("OnceLock set");
-            if cur == id { Ok(()) } else { Err(cur) }
+    // A process that already selected another test network is not this
+    // node. Checked before anything is bound, so that the refusal leaves
+    // the process as it was (the proof-of-work parameters differ between
+    // the test networks of a chain).
+    if id.is_test_network() && chain::process_test_network().is_some_and(|t| t != id) {
+        return Err(node_chain_id());
+    }
+    if genesis::bind_pow_scheme(id).is_err() { // ObenBlock: SHA-256d
+        return Err(node_chain_id());
+    }
+    if NODE_CHAIN_ID.set(id).is_err() {
+        let cur = *NODE_CHAIN_ID.get().expect("OnceLock set");
+        if cur != id {
+            return Err(cur);
         }
     }
+    // The test network of the process is the node's own, so that a key of
+    // the test address family signs for this network (`ChainId::for_network`).
+    if id.is_test_network() {
+        chain::set_process_network(chain::params(id)).map_err(|_| node_chain_id())?;
+    }
+    Ok(())
 }
 
 /// The node-level chain-id. Until `set_node_chain_id`, the mainnet of the
@@ -159,7 +179,7 @@ pub fn powit_height() -> u64 { if node_chain_id().chain() == chain::Chain::ObenB
     POWIT_HEIGHT_OVERRIDE.get().copied().unwrap_or(match node_chain_id() {
         ChainId::Mainnet => POWIT_HEIGHT_MAINNET,
         ChainId::Testnet => POWIT_HEIGHT_TESTNET,
-        ChainId::ObenBlockMainnet | ChainId::ObenBlockRegtest => POWIT_HEIGHT_OBENBLOCK,
+        ChainId::ObenBlockMainnet | ChainId::ObenBlockRegtest | ChainId::ObenBlockTestnet => POWIT_HEIGHT_OBENBLOCK,
     })
 }
 

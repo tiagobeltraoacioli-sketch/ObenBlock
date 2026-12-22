@@ -176,6 +176,8 @@ pub const TESTNET_ASSUME_VALID: Option<AssumedValidBlock> = None;
 pub const REGTEST_ASSUME_VALID: Option<AssumedValidBlock> = None;
 /// ObenBlock mainnet: none at launch (docs/DESIGN-obenblock.md §3).
 pub const OBENBLOCK_ASSUME_VALID: Option<AssumedValidBlock> = None;
+/// ObenBlock's public test network: none (reset at will).
+pub const OBENBLOCK_TESTNET_ASSUME_VALID: Option<AssumedValidBlock> = None;
 
 /// The default assumed-valid block of a network.
 pub const fn default_assume_valid(net: core::activation::ActivationNetwork) -> Option<AssumedValidBlock> {
@@ -184,6 +186,7 @@ pub const fn default_assume_valid(net: core::activation::ActivationNetwork) -> O
         core::activation::ActivationNetwork::Testnet => TESTNET_ASSUME_VALID,
         core::activation::ActivationNetwork::Regtest => REGTEST_ASSUME_VALID,
         core::activation::ActivationNetwork::ObenBlockMainnet => OBENBLOCK_ASSUME_VALID,
+        core::activation::ActivationNetwork::ObenBlockTestnet => OBENBLOCK_TESTNET_ASSUME_VALID,
     }
 }
 

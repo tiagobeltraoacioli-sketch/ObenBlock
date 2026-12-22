@@ -118,6 +118,20 @@ pub const OBENBLOCK_REGTEST: ChainProtocols = ChainProtocols {
     handshake_versions: HandshakeVersions::V2_AND_V3,
 };
 
+/// ObenBlock's public test network: every identifier names the network, so
+/// a mainnet or regtest peer and a testnet peer never complete a connection
+/// nor share a topic.
+pub const OBENBLOCK_TESTNET: ChainProtocols = ChainProtocols {
+    identify: "/obenblock-testnet/1.0.0",
+    blocks_topic: "obenblock-testnet/blocks/1",
+    txs_topic: "obenblock-testnet/txs/1",
+    sync_topic: "obenblock-testnet/sync/1",
+    sync_protocol: StreamProtocol::new("/obenblock-testnet/sync/1"),
+    transport: crate::core::chain::OBENBLOCK_TESTNET.transport_protocol,
+    transport_v3: "/obenblock-testnet/pq/3.0.0",
+    handshake_versions: HandshakeVersions::V2_AND_V3,
+};
+
 /// The protocol identifiers of `chain`.
 pub const fn chain_protocols(chain: ChainId) -> ChainProtocols {
     match chain {
@@ -125,6 +139,7 @@ pub const fn chain_protocols(chain: ChainId) -> ChainProtocols {
         ChainId::Testnet => TESTNET,
         ChainId::ObenBlockMainnet => OBENBLOCK_MAINNET,
         ChainId::ObenBlockRegtest => OBENBLOCK_REGTEST,
+        ChainId::ObenBlockTestnet => OBENBLOCK_TESTNET,
     }
 }
 
@@ -273,7 +288,7 @@ mod tests {
         assert_eq!(all.len(), 10, "every identifier is distinct");
     }
 
-    /// No identifier of one of the four networks is used by another, and
+    /// No identifier of one of the five networks is used by another, and
     /// ObenBlock's transport is a different protocol from GnB's.
     #[test]
     fn obenblock_shares_no_identifier_with_gnb() {
@@ -290,6 +305,21 @@ mod tests {
             assert_eq!(chain_protocols(id).transport, id.params().transport_protocol);
         }
         assert_ne!(OBENBLOCK_MAINNET.transport, OBENBLOCK_REGTEST.transport);
+        // The public test network: its own identifiers, none of mainnet's
+        // or regtest's, so its nodes and theirs never share a topic, a sync
+        // stream or a handshake.
+        assert_eq!(
+            fields(&chain_protocols(ChainId::ObenBlockTestnet)),
+            ["/obenblock-testnet/1.0.0", "obenblock-testnet/blocks/1", "obenblock-testnet/txs/1",
+             "obenblock-testnet/sync/1", "/obenblock-testnet/sync/1"]
+        );
+        assert_eq!(OBENBLOCK_TESTNET.transport, "/obenblock-testnet/pq/1.0.0");
+        for other in [OBENBLOCK_MAINNET, OBENBLOCK_REGTEST, MAINNET, TESTNET] {
+            assert_ne!(OBENBLOCK_TESTNET.transport, other.transport);
+            assert!(!same_network(&OBENBLOCK_TESTNET, other.identify));
+            assert!(!same_network(&other, OBENBLOCK_TESTNET.identify));
+        }
+        assert!(same_network(&OBENBLOCK_TESTNET, OBENBLOCK_TESTNET.identify));
         assert!(!same_network(&OBENBLOCK_MAINNET, MAINNET.identify));
         assert!(!same_network(&MAINNET, OBENBLOCK_MAINNET.identify));
         assert!(!same_network(&OBENBLOCK_MAINNET, OBENBLOCK_REGTEST.identify));
@@ -305,6 +335,7 @@ mod tests {
         assert_eq!(TESTNET.transport_v3, MAINNET.transport_v3, "GnB keeps one transport id per version");
         assert_eq!(OBENBLOCK_MAINNET.transport_v3, "/obenblock/pq/3.0.0");
         assert_eq!(OBENBLOCK_REGTEST.transport_v3, "/obenblock-regtest/pq/3.0.0");
+        assert_eq!(OBENBLOCK_TESTNET.transport_v3, "/obenblock-testnet/pq/3.0.0");
         let protos = ChainId::ALL.map(chain_protocols);
         for p in &protos {
             assert!(p.transport_v3.ends_with("/pq/3.0.0"), "{}", p.transport_v3);

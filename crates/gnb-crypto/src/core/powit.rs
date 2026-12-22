@@ -207,6 +207,8 @@ pub fn params_for(chain: ChainId) -> PowitParams {
         ChainId::Testnet => TESTNET_PARAMS,
         ChainId::ObenBlockMainnet => OBENBLOCK_MAINNET_PARAMS,
         ChainId::ObenBlockRegtest => OBENBLOCK_REGTEST_PARAMS,
+        // The public test network runs mainnet's clock, window and leak.
+        ChainId::ObenBlockTestnet => OBENBLOCK_MAINNET_PARAMS,
     }
 }
 

@@ -158,9 +158,11 @@ impl Harness {
 fn params_match_the_chain() {
     assert_eq!(PociParams::for_chain(ChainId::ObenBlockMainnet), Some(OBB_MAINNET_POCI));
     assert_eq!(PociParams::for_chain(ChainId::ObenBlockRegtest), Some(OBB_REGTEST_POCI));
+    assert_eq!(PociParams::for_chain(ChainId::ObenBlockTestnet), Some(OBB_TESTNET_POCI));
     assert_eq!(PociParams::for_chain(ChainId::Mainnet), None);
     assert_eq!(PociParams::for_chain(ChainId::Testnet), None);
-    for (chain, pp) in [(ChainId::ObenBlockMainnet, OBB_MAINNET_POCI), (ChainId::ObenBlockRegtest, OBB_REGTEST_POCI)] {
+    for (chain, pp) in [(ChainId::ObenBlockMainnet, OBB_MAINNET_POCI), (ChainId::ObenBlockRegtest, OBB_REGTEST_POCI),
+                        (ChainId::ObenBlockTestnet, OBB_TESTNET_POCI)] {
         let p = params_for(chain);
         assert_eq!(pp.chain_id, chain.to_u32());
         assert_eq!((pp.epoch_len, pp.checkpoint_interval, pp.vote_ttl), (p.epoch_len, p.checkpoint_interval, p.vote_ttl));
@@ -168,6 +170,37 @@ fn params_match_the_chain() {
         assert_eq!(pp.max_evidence_per_block, p.max_evidence_per_block as u64);
     }
     assert_eq!(params_for(ChainId::ObenBlockMainnet).window_epochs, OBB_MAINNET_POCI.window_epochs);
+    // The public test network runs mainnet's clock (720 / 60 / 720) and
+    // every other mainnet value; only the chain id differs, and with it the
+    // digest every configuration and vote commits to.
+    let (t, m) = (OBB_TESTNET_POCI, OBB_MAINNET_POCI);
+    assert_eq!((t.epoch_len, t.checkpoint_interval, t.vote_ttl, t.launch_bury), (720, 60, 720, 720));
+    assert_eq!(PociParams { chain_id: m.chain_id, ..t }, m);
+    assert_eq!(t.chain_id, 0x4F42_0003);
+    assert_ne!(t.digest(), m.digest());
+    assert_ne!(t.digest(), OBB_REGTEST_POCI.digest());
+    let (tp, mp) = (t.preimage(), m.preimage());
+    let differing: Vec<usize> = (0..tp.len()).filter(|&i| tp[i] != mp[i]).collect();
+    assert_eq!(tp.len(), mp.len());
+    assert_eq!(differing.len(), 1, "the chain ids 0x4F42_0003 and 0x4F42_0001 differ in one byte: {differing:?}");
+    assert_eq!(params_for(ChainId::ObenBlockTestnet), params_for(ChainId::ObenBlockMainnet));
+}
+
+/// A vote of the public test network is no vote of mainnet, and the
+/// reverse: the two run the same clock, so the chain id in the signed
+/// message is the only thing that tells them apart.
+#[test]
+fn a_vote_of_the_public_test_network_is_no_vote_of_mainnet() {
+    let k = Key::new(3);
+    let (s, t) = (cp(80), cp(85));
+    assert_eq!(OBB_TESTNET_POCI.epoch_of(t.height), OBB_MAINNET_POCI.epoch_of(t.height));
+    let on_test = Attestation::sign_v3(OBB_TESTNET_POCI.chain_id, &[7; 32], s, t, &k.0.borrow()).unwrap();
+    assert!(on_test.verify_signature_v3(&OBB_TESTNET_POCI, &[7; 32]));
+    assert!(!on_test.verify_signature_v3(&OBB_MAINNET_POCI, &[7; 32]), "a test network vote counted on mainnet");
+    assert!(!on_test.verify_signature_v3(&OBB_REGTEST_POCI, &[7; 32]), "a test network vote counted on regtest");
+    let on_main = Attestation::sign_v3(OBB_MAINNET_POCI.chain_id, &[7; 32], s, t, &k.0.borrow()).unwrap();
+    assert!(on_main.verify_signature_v3(&OBB_MAINNET_POCI, &[7; 32]));
+    assert!(!on_main.verify_signature_v3(&OBB_TESTNET_POCI, &[7; 32]), "a mainnet vote counted on the test network");
 }
 
 #[test]
