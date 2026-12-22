@@ -21,10 +21,27 @@ against it, propose a change, or publish a different version.
 | The node (`node/`), `crates/gnb-crypto`, `crates/gnb-secret`, `crates/coherence-core`, `crates/gnb-wallet-wasm` | AGPL-3.0-or-later | `LICENSE`, each `Cargo.toml` |
 | `crates/gnb-smh` (proof of work), `rust/`, `reference/`, `analysis/`, `tools/obenblock-stratum`, `tools/relsig`, `audit/consistency` | MIT OR Apache-2.0 | `LICENSE-MIT`, `LICENSE-APACHE`, `README.md`, each `Cargo.toml` |
 | Vendored `crates/pqcrypto-internals` | MIT OR Apache-2.0 (its origin's) | its `Cargo.toml` |
-| OBIPs (`docs/obip/`) | BSD-2-Clause | each OBIP's preamble |
+| OBIPs (`docs/obip/`) | BSD-2-Clause | each OBIP's preamble; text in `docs/obip/LICENSE` |
+| Every path that names no license: `docs/`, `site/`, `deploy/`, `worker/`, `brand/`, `scripts/`, `test/`, `genesis/`, `tools/ponte/`, `tools/release/` | AGPL-3.0-or-later | the root `LICENSE`; `README.md`, "License" |
 
-This document changes no license. What it found is listed under "Not true
-yet" below.
+- **Holder line** (owner, 2026-12-22): "Copyright (c) 2026 The ObenBlock
+  developers". It covers the work done in this repository. It replaces no
+  upstream notice: `NOTICE` says which parts come from the Bloch node, from
+  other projects and from standards bodies, and their notices stay.
+- **Why the unlabelled paths follow the root `LICENSE`.** It is what a reader
+  already assumes of a repository with one root license, and it needs no
+  grant from anyone else: those paths document, deploy or ship the AGPL node
+  (the web wallet in `site/` is compiled from an AGPL crate; parts of `docs/`
+  descend from the Bloch node's documents, received under the AGPL). A more
+  permissive statement could not be made for those parts by this project
+  alone.
+- **New files** carry an `SPDX-License-Identifier` line that matches the
+  part of the tree they are in (`AGPL-3.0-or-later`, `MIT OR Apache-2.0`, or
+  `BSD-2-Clause` for an OBIP's supporting files). No holder line is needed
+  in a file. The existing files are not being edited in bulk for now.
+
+This document changes no license of any existing part. What is still open is
+listed under "Not true yet" below.
 
 The repository must be public before the genesis, with its whole history. A
 chain whose source cannot be read is not governed by this document.
@@ -169,9 +186,11 @@ This document describes the network the new genesis is meant to start. On
 - The repository is not known to be public. The site's "Open source" button
   points to an address that was private when last recorded, and most
   documents still cite an address of a closed account.
-- Licenses: there is no copy of the BSD 2-clause text for the OBIPs; `docs/`,
-  `site/`, `deploy/`, `worker/`, `brand/` and `tools/ponte` name no license;
-  seven source files out of several hundred carry an SPDX line; the AGPL
-  parts carry no copyright notice, and the only holder named anywhere is
-  "The GnB-SMH Authors" in `LICENSE-MIT`; `tools/obenblock-stratum` is a port
-  of a Bloch program and is marked MIT OR Apache-2.0 here.
+- Licenses, still open after the holder line, `NOTICE` and the OBIP license
+  text were added: seven source files out of several hundred carry an SPDX
+  line; `tools/obenblock-stratum` is a port of an AGPL Bloch program and is
+  marked MIT OR Apache-2.0 here; the fonts embedded in the site are under
+  the SIL Open Font License and its text is not in the tree; the ports of
+  Bitcoin Core and Bitcoin Cash Node routines in `audit/consistency` carry no
+  upstream notice in the files themselves; the trademark side of `brand/` is
+  not stated anywhere.
