@@ -27,11 +27,28 @@ hold over that same window:
                  > 2 * (sum over the window's epochs e of total(C_e))
 
 C_e is the configuration PoCI derives for epoch e, whether or not it ever
-entered into force. The whole tally is below a finalized checkpoint when it
-is read (`final_ok`). A passing window locks the deployment in; it becomes
-active `delay` windows later, at an epoch opening. A deployment that reaches
-its timeout without a passing window has failed. Nothing else changes a
-state: no key, no height written in a release, no vote of anyone else.
+entered into force. A window is DECIDED when everything its tally reads is
+below a finalized checkpoint: at its decision point if the cutoff is final
+by then, otherwise at the first block after it becomes final. A window is
+never dropped for a stall, and nothing is decided without finality. A
+passing window locks the deployment in; it becomes active `delay` windows
+after the decision, at an epoch opening. A deployment whose last counting
+window is decided without a pass has failed. Nothing else changes a state:
+no key, no height written in a release, no vote of anyone else.
+
+What activation does. `rules_id` names the rule set in force at a height
+(the chain and the ids of the active deployments). Every block commits to
+the `rules_id` of its own height, and every vote of either tier signs
+`vote_config_id = H(config_id, rules_id of the block its target names)`.
+The configuration id itself does not contain it: the rule set changes at
+the activation height on every chain, whatever the handoff of
+configurations does.
+
+A change the node cannot read. A node counts every tag, known or not. If a
+tag that no deployment of its table has passes a decided window, the node
+refuses every block at or above the earliest height that change could
+activate, until its operator installs software that knows it or says in so
+many words that the node goes on without it.
 
 What is deliberately NOT here: any way to activate with hash power alone,
 any way to activate with witness weight alone, any forced activation at the
@@ -55,9 +72,12 @@ and its signer is an entry of C_e.
     window w                epochs  w*P ..= (w+1)*P - 1
     cutoff of w             opening((w+1)*P + 1)        everything the tally reads is in the past
                                                         of the selected-chain block at cutoff - 1
-    decision height D_w     opening((w+1)*P + settle)   the state changes here (settle >= 2)
-    final_ok(w)             at D_w, the finalized checkpoint of the state of the selected-chain
-                            block at height D_w - 1 has a slot at or above the cutoff of w
+    decision point D_w      opening((w+1)*P + settle)   the earliest height at which w is decided
+    decided height of w     the first h >= D_w such that the state of the selected-chain block
+                            at h - 1 holds a finalized checkpoint whose slot is at or above the
+                            cutoff of w; the decision applies to the block at h and above
+    activation height       opening(ceil(h / epoch_len) + delay * P) for a lock-in decided at h:
+                            D_(w + delay) when the decision is on time
 
 Widths. Block counts fit u64. A weight and the total of one configuration
 fit u128 (PoCI). The sums over a window and the products of the threshold
@@ -126,6 +146,7 @@ STATES = (DEFINED, STARTED, LOCKED_IN, ACTIVE, FAILED)
 
 TAG_DEPLOYMENT = b"OBB/activation/deployment"
 TAG_RULES = b"OBB/activation/rules"
+TAG_VOTE_CONFIG = b"OBB/activation/vote-config"
 TAG_TEST = b"OBB/activation/test-tag"
 
 
@@ -211,6 +232,11 @@ def window_blocks(p: Dict[str, int]) -> int:
     return p["period_epochs"] * p["epoch_len"]
 
 
+def ceil_epoch(p: Dict[str, int], height: int) -> int:
+    """The first epoch whose opening is at or above `height`."""
+    return (height + p["epoch_len"] - 1) // p["epoch_len"]
+
+
 def cutoff_height(p: Dict[str, int], w: int) -> int:
     """Everything the tally of window `w` reads lies in the past of the
     selected-chain block at this height - 1."""
@@ -218,12 +244,14 @@ def cutoff_height(p: Dict[str, int], w: int) -> int:
 
 
 def decision_height(p: Dict[str, int], w: int) -> int:
-    """The height at which the tally of window `w` changes states."""
+    """The decision point D_w: the earliest height at which window `w` is
+    decided (`decided_height`)."""
     return opening(p, (w + 1) * p["period_epochs"] + p["settle_epochs"])
 
 
-def last_decided_window(p: Dict[str, int], height: int) -> int:
-    """The largest w with `decision_height(w) <= height`; -1 when there is none."""
+def last_due_window(p: Dict[str, int], height: int) -> int:
+    """The largest w whose decision point is at or below `height` (it is
+    decided there, or later if finality is behind); -1 when there is none."""
     e = epoch_of(p, height) - p["settle_epochs"]
     if e < p["period_epochs"]:
         return -1
@@ -335,18 +363,17 @@ def witnesses_pass(yes: int, total: int) -> bool:
 
 @dataclass(frozen=True)
 class Tally:
-    """The numbers of one window. `miner_yes` and `witness_yes` map a tag to
-    its count; a tag that is not a key counts 0."""
+    """The numbers of one window: what the chain holds below the window's
+    cutoff. `miner_yes` and `witness_yes` map a tag to its count; a tag that
+    is not a key counts 0. When the window is decided is not part of it."""
     miner_yes: Dict[bytes, int]
     miner_total: int
     witness_yes: Dict[bytes, int]
     witness_total: int
-    final_ok: bool
 
     def passes(self, tag: bytes) -> bool:
         tag = check_tag(tag)
-        return (self.final_ok
-                and miners_pass(self.miner_yes.get(tag, 0), self.miner_total)
+        return (miners_pass(self.miner_yes.get(tag, 0), self.miner_total)
                 and witnesses_pass(self.witness_yes.get(tag, 0), self.witness_total))
 
     def passing_tags(self) -> List[bytes]:
@@ -365,15 +392,16 @@ def check_tally(t: Tally) -> Tally:
     return t
 
 
-def tally_for(tag: bytes, miner_yes: int, miner_total: int, witness_yes: int, witness_total: int,
-              final_ok: bool = True) -> Tally:
+def tally_for(tag: bytes, miner_yes: int, miner_total: int, witness_yes: int, witness_total: int) -> Tally:
     """A tally with numbers on one tag only (timelines, tests)."""
-    return check_tally(Tally({tag: miner_yes}, miner_total, {tag: witness_yes}, witness_total, final_ok))
+    return check_tally(Tally({tag: miner_yes}, miner_total, {tag: witness_yes}, witness_total))
 
 
 def tally_window(p: Dict[str, int], w: int, block_signals: Sequence[bytes],
-                 epochs: Sequence[Tuple[Dict[str, int], Sequence[Statement]]], finalized_slot: int) -> Tally:
-    """The tally of window `w` from what a chain contains.
+                 epochs: Sequence[Tuple[Dict[str, int], Sequence[Statement]]]) -> Tally:
+    """The tally of window `w` from what a chain contains below the cutoff
+    of `w`. It has no other input: neither the height at which the window is
+    decided nor anything at or above the cutoff can change it.
 
     `block_signals`: the coinbase signal of every blue block of the window
     (selected-chain blocks and the blocks merged as blue below the cutoff),
@@ -386,10 +414,6 @@ def tally_window(p: Dict[str, int], w: int, block_signals: Sequence[bytes],
     opening(e)), whether or not it ever entered into force and whichever
     configuration the statement itself names; {} before the launch
     configuration.
-    `finalized_slot`: the SLOT of the finalized checkpoint in the state of
-    the selected-chain block at height `decision_height(p, w) - 1`. Slot c
-    names the block at height c - 1; passing that block's height here fails
-    the ordinary case by one.
     """
     if w < 0:
         raise ActivationError("window-range")
@@ -407,7 +431,85 @@ def tally_window(p: Dict[str, int], w: int, block_signals: Sequence[bytes],
         total += check_config(config)
         for tag, wgt in witness_epoch_yes(p, e, config, statements).items():
             wit[tag] = wit.get(tag, 0) + wgt
-    return check_tally(Tally(miner, len(block_signals), wit, total, finalized_slot >= cutoff_height(p, w)))
+    return check_tally(Tally(miner, len(block_signals), wit, total))
+
+
+# ── When a window is decided ─────────────────────────────────────────────────
+
+
+def final_ok(p: Dict[str, int], w: int, finalized_slot: int) -> bool:
+    """Everything the tally of window `w` reads is final. `finalized_slot`
+    is the SLOT of a finalized checkpoint; slot c names the block at height
+    c - 1, so a slot equal to the cutoff makes the chain below the cutoff
+    final. Passing the height of the named block instead fails by one."""
+    if not _is_int(finalized_slot) or finalized_slot < 0:
+        raise ActivationError("finality-slot")
+    return finalized_slot >= cutoff_height(p, w)
+
+
+def check_finality(steps: Sequence[Tuple[int, int]]) -> Sequence[Tuple[int, int]]:
+    """Finality along one selected chain, as steps: (height, slot) says that
+    the state of the selected-chain block at `height`, and of every block
+    above it until the next step, holds a finalized checkpoint of that slot.
+    Heights and slots ascend strictly: finality never goes back."""
+    prev = (-1, -1)
+    for step in steps:
+        h, slot = step
+        if not _is_int(h) or not _is_int(slot) or h <= prev[0] or slot <= prev[1]:
+            raise ActivationError("finality-order")
+        prev = (h, slot)
+    return steps
+
+
+def decided_height(p: Dict[str, int], w: int, steps: Sequence[Tuple[int, int]]) -> Optional[int]:
+    """The first height to which the decision of window `w` applies: the
+    first h at or above the decision point whose parent, the selected-chain
+    block at h - 1, has a state in which the cutoff of `w` is final. None
+    while finality has not reached the cutoff: a stalled window waits, it is
+    not dropped."""
+    if w < 0:
+        raise ActivationError("window-range")
+    for h, slot in check_finality(steps):
+        if final_ok(p, w, slot):
+            return max(decision_height(p, w), h + 1)
+    return None
+
+
+@dataclass(frozen=True)
+class Decided:
+    """One decided window: the height its decision applies from, and its tally."""
+    height: int
+    tally: Tally
+
+
+def check_decided(p: Dict[str, int], decided: Sequence[Decided]) -> Sequence[Decided]:
+    """`decided[w]` is window w. Windows are decided in order, each at or
+    above its decision point; several may be decided at one block when
+    finality resumes after a stall."""
+    prev = 0
+    for w, x in enumerate(decided):
+        if not _is_int(x.height) or x.height < decision_height(p, w) or x.height < prev:
+            raise ActivationError("decided-order")
+        check_tally(x.tally)
+        prev = x.height
+    return decided
+
+
+def on_time(p: Dict[str, int], tallies: Sequence[Tally]) -> List[Decided]:
+    """Every window decided at its decision point: finality never behind."""
+    return [Decided(decision_height(p, w), x) for w, x in enumerate(tallies)]
+
+
+def decide(p: Dict[str, int], tallies: Sequence[Tally], steps: Sequence[Tuple[int, int]]) -> List[Decided]:
+    """The decided windows of a chain with these window tallies and this
+    finality. The list ends at the first window that is not decided."""
+    out: List[Decided] = []
+    for w, x in enumerate(tallies):
+        h = decided_height(p, w, steps)
+        if h is None:
+            break
+        out.append(Decided(h, x))
+    return list(check_decided(p, out))
 
 
 # ── Deployments ──────────────────────────────────────────────────────────────
@@ -489,11 +591,12 @@ def check_table(p: Dict[str, int], table: Sequence[Deployment]) -> None:
 @dataclass(frozen=True)
 class State:
     name: str
-    lock_window: Optional[int] = None  # set from LOCKED_IN on
+    lock_window: Optional[int] = None  # the window that passed; set from LOCKED_IN on
+    lock_height: Optional[int] = None  # the height at which that window was decided
 
 
 def initial_state(d: Deployment) -> State:
-    """The state below the first decision height (no window decided)."""
+    """The state before any window is decided."""
     return _open_state(d, -1)
 
 
@@ -507,72 +610,110 @@ def _open_state(d: Deployment, w: int) -> State:
     return State(DEFINED)
 
 
-def next_state(p: Dict[str, int], d: Deployment, prev: State, w: int, tally: Tally) -> State:
-    """The state in force from `decision_height(p, w)`, given the state
-    before it and the tally of window `w`."""
+def activation_height(p: Dict[str, int], d: Deployment, lock_height: int) -> int:
+    """The first height at which the deployment's rules apply, for a lock-in
+    decided at `lock_height`: the first epoch opening at or above the
+    decision, plus `delay` windows. A decision on time, at D_k, gives
+    D_(k + delay). The height is fixed at the decision and nothing moves it."""
+    return opening(p, ceil_epoch(p, lock_height) + d.delay * p["period_epochs"])
+
+
+def earliest_activation_height(p: Dict[str, int], decided_at: int) -> int:
+    """The lowest activation height of ANY deployment that a decision at
+    `decided_at` locks in: no delay is shorter than `min_delay_periods`."""
+    return opening(p, ceil_epoch(p, decided_at) + p["min_delay_periods"] * p["period_epochs"])
+
+
+def next_state(p: Dict[str, int], d: Deployment, prev: State, w: int, x: Decided) -> State:
+    """The state after the decision of window `w`. The timeout counts
+    decided windows: FAILED comes when the last counting window is decided
+    without a pass, however late that is. ACTIVE is a matter of height and
+    is applied by `state_at`."""
     if prev.name not in STATES or w < 0:
         raise ActivationError("state-input")
-    if prev.name in (ACTIVE, FAILED):
+    if prev.name in (ACTIVE, FAILED, LOCKED_IN):
         return prev
-    if prev.name == LOCKED_IN:
-        assert prev.lock_window is not None
-        return State(ACTIVE, prev.lock_window) if w >= prev.lock_window + d.delay else prev
     # Lock-in is checked before the timeout: the last counting window can lock in.
-    if d.start <= w < d.timeout and check_tally(tally).passes(signal_tag(p, d)):
-        return State(LOCKED_IN, w)
+    if d.start <= w < d.timeout and check_tally(x.tally).passes(signal_tag(p, d)):
+        return State(LOCKED_IN, w, x.height)
     return _open_state(d, w)
 
 
-def states(p: Dict[str, int], d: Deployment, tallies: Sequence[Tally]) -> List[State]:
-    """`result[w]` is the state in force from `decision_height(p, w)`."""
+def _at(p: Dict[str, int], d: Deployment, s: State, height: int) -> State:
+    if s.name == LOCKED_IN and height >= activation_height(p, d, s.lock_height):
+        return State(ACTIVE, s.lock_window, s.lock_height)
+    return s
+
+
+def states(p: Dict[str, int], d: Deployment, decided: Sequence[Decided]) -> List[State]:
+    """`result[w]` is the state in force at the block where window w is decided."""
     check_deployment(p, d)
     out, s = [], initial_state(d)
-    for w, t in enumerate(tallies):
-        s = next_state(p, d, s, w, t)
-        out.append(s)
+    for w, x in enumerate(check_decided(p, decided)):
+        s = next_state(p, d, s, w, x)
+        out.append(_at(p, d, s, x.height))
     return out
 
 
-def state_at(p: Dict[str, int], d: Deployment, tallies: Sequence[Tally], height: int) -> State:
-    """The state that applies to a block at `height`, on the chain whose
-    decided windows have these tallies (`tallies[w]` for every decided w)."""
-    last = last_decided_window(p, height)
-    if last >= len(tallies):
-        raise ActivationError("tallies-short")
-    if last < 0:
-        check_deployment(p, d)
-        return initial_state(d)
-    return states(p, d, tallies[:last + 1])[last]
+def state_at(p: Dict[str, int], d: Deployment, decided: Sequence[Decided], height: int) -> State:
+    """The state that applies to a block at `height` on the chain whose
+    decided windows are `decided`. Decisions above `height` are not read."""
+    check_deployment(p, d)
+    s = initial_state(d)
+    for w, x in enumerate(check_decided(p, decided)):
+        if x.height > height:
+            break
+        s = next_state(p, d, s, w, x)
+    return _at(p, d, s, height)
 
 
-def activation_height(p: Dict[str, int], d: Deployment, lock_window: int) -> int:
-    """The first height at which the deployment's rules apply: an epoch opening."""
-    return decision_height(p, lock_window + d.delay)
-
-
-def is_active(p: Dict[str, int], d: Deployment, tallies: Sequence[Tally], height: int) -> bool:
-    return state_at(p, d, tallies, height).name == ACTIVE
+def is_active(p: Dict[str, int], d: Deployment, decided: Sequence[Decided], height: int) -> bool:
+    return state_at(p, d, decided, height).name == ACTIVE
 
 
 # ── What a block and a vote commit to ────────────────────────────────────────
 
 
 def rules_id(p: Dict[str, int], active: Iterable[Deployment]) -> bytes:
-    """The identifier of the rule set in force: the chain and the sorted
-    ids of the ACTIVE deployments. The configuration id that witness votes
-    name commits to it, so votes cast under different rule sets never add up."""
+    """The identifier of a rule set: the chain and the sorted ids of the
+    ACTIVE deployments. It is NOT part of the configuration id."""
     ids = sorted(deployment_id(p, d) for d in active)
     if len(set(ids)) != len(ids):
         raise ActivationError("rules-duplicate")
     return tagged(TAG_RULES, u32(p["chain_id"]) + u32(len(ids)) + b"".join(ids))
 
 
-def rules_id_at(p: Dict[str, int], table: Sequence[Deployment], tallies: Sequence[Tally], height: int) -> bytes:
+def rules_id_at(p: Dict[str, int], table: Sequence[Deployment], decided: Sequence[Decided], height: int) -> bytes:
+    """The rule set a block at `height` is validated under, and commits to."""
     check_table(p, table)
-    return rules_id(p, [d for d in table if is_active(p, d, tallies, height)])
+    return rules_id(p, [d for d in table if is_active(p, d, decided, height)])
 
 
-def signal_for(p: Dict[str, int], table: Sequence[Deployment], tallies: Sequence[Tally], height: int,
+def target_height(target_slot: int) -> int:
+    """The height of the block a vote's target names: slot c names the
+    selected-chain block at height c - 1."""
+    if not _is_int(target_slot) or target_slot < 1:
+        raise ActivationError("target-slot")
+    return target_slot - 1
+
+
+def vote_config_id(config_id: bytes, rules: bytes) -> bytes:
+    """What a vote of either tier signs, and carries, where it named the
+    configuration id: the configuration together with the rule set of the
+    block its target names. Votes of two rule sets for one target never add
+    up, from the activation height on and not before."""
+    for x in (config_id, rules):
+        if not isinstance(x, (bytes, bytearray)) or len(x) != 32:
+            raise ActivationError("vote-config-width")
+    return tagged(TAG_VOTE_CONFIG, bytes(config_id) + bytes(rules))
+
+
+def vote_config_id_at(p: Dict[str, int], table: Sequence[Deployment], decided: Sequence[Decided], config_id: bytes,
+                      target_slot: int) -> bytes:
+    return vote_config_id(config_id, rules_id_at(p, table, decided, target_height(target_slot)))
+
+
+def signal_for(p: Dict[str, int], table: Sequence[Deployment], decided: Sequence[Decided], height: int,
                opted_in: Iterable[str] = ()) -> bytes:
     """The signal a block template or an epoch statement at `height` carries.
     The default is NO signal: installing software signals nothing. The
@@ -588,20 +729,50 @@ def signal_for(p: Dict[str, int], table: Sequence[Deployment], tallies: Sequence
     tags = []
     for name in sorted(chosen):
         d = by_name[name]
-        if d.start <= w < d.timeout and state_at(p, d, tallies, height).name in (DEFINED, STARTED):
+        if d.start <= w < d.timeout and state_at(p, d, decided, height).name in (DEFINED, STARTED):
             tags.append(signal_tag(p, d))
     return encode_signal(tags)
 
 
-def unknown_tags(p: Dict[str, int], table: Sequence[Deployment], w: int, tally: Tally) -> List[bytes]:
-    """Tags that pass in window `w` and that are the tag of no deployment of
-    `table`: software this node does not run may have locked a change in. No
-    valid deployment counts a window below the quiet time, so nothing is
-    reported there."""
-    if w < p["quiet_periods"]:
-        return []
+# ── A change the node cannot read ────────────────────────────────────────────
+
+
+def unknown_passes(p: Dict[str, int], table: Sequence[Deployment], decided: Sequence[Decided]) -> List[Tuple[int, bytes, int]]:
+    """(window, tag, halt height) for every tag that passes a decided window
+    and is the tag of no deployment of `table`: software this node does not
+    run may have locked a change in there. The halt height is the earliest
+    height at which such a change could activate. No valid deployment counts
+    a window below the quiet time, so nothing is reported there; a tag of
+    the table is read by its own definition, whatever window it passes in."""
+    check_table(p, table)
     known = {signal_tag(p, d) for d in table}
-    return [x for x in check_tally(tally).passing_tags() if x not in known]
+    out = []
+    for w, x in enumerate(check_decided(p, decided)):
+        if w < p["quiet_periods"]:
+            continue
+        for tag in x.tally.passing_tags():
+            if tag not in known:
+                out.append((w, tag, earliest_activation_height(p, x.height)))
+    return out
+
+
+def halt_height(p: Dict[str, int], table: Sequence[Deployment], decided: Sequence[Decided],
+                acknowledged: Iterable[bytes] = ()) -> Optional[int]:
+    """The node rule for a change it cannot read: from this height on the
+    node accepts no block, and says why, until its operator acts. The
+    operator either installs software whose table has a deployment with the
+    tag (it is then read like any other) or acknowledges the tag: the node
+    then goes on under its own rule set, by the operator's stated choice.
+    None when there is nothing to halt for."""
+    ack = {check_tag(x) for x in acknowledged}
+    heights = [h for _, tag, h in unknown_passes(p, table, decided) if tag not in ack]
+    return min(heights) if heights else None
+
+
+def accepts_height(p: Dict[str, int], table: Sequence[Deployment], decided: Sequence[Decided], height: int,
+                   acknowledged: Iterable[bytes] = ()) -> bool:
+    h = halt_height(p, table, decided, acknowledged)
+    return h is None or height < h
 
 
 # ── Vectors ──────────────────────────────────────────────────────────────────
@@ -621,13 +792,13 @@ def _dep_json(d: Deployment) -> dict:
 
 
 def _state_json(s: State) -> dict:
-    return {"state": s.name, "lock_window": s.lock_window}
+    return {"state": s.name, "lock_window": s.lock_window, "lock_height": s.lock_height}
 
 
 def _tally_json(t: Tally) -> dict:
     return {"miner_yes": {k.hex(): v for k, v in sorted(t.miner_yes.items())}, "miner_total": t.miner_total,
             "witness_yes": {k.hex(): str(v) for k, v in sorted(t.witness_yes.items())},
-            "witness_total": str(t.witness_total), "final_ok": t.final_ok}
+            "witness_total": str(t.witness_total)}
 
 
 def height_cases() -> list:
@@ -642,7 +813,7 @@ def height_cases() -> list:
         probes = []
         for h in (0, decision_height(p, 0) - 1, decision_height(p, 0), decision_height(p, 1) - 1,
                   decision_height(p, 1), decision_height(p, 7) + 3):
-            probes.append({"height": h, "last_decided_window": last_decided_window(p, h)})
+            probes.append({"height": h, "last_due_window": last_due_window(p, h)})
         out.append({"params": net, "window_blocks": window_blocks(p), "windows": rows, "probes": probes})
     return out
 
@@ -673,30 +844,29 @@ def field_cases() -> dict:
 
 
 def threshold_cases() -> list:
-    """The edges of both thresholds and of `final_ok`, on one tag."""
+    """The edges of both thresholds, on one tag."""
     out = []
     tag = demo_tag("five")
     n, wt = 40_320, 9_000_000
     big = 56 * U128_MAX          # 56 epochs of the largest total a configuration can have
-    for label, my, wy, total, ok in [
-        ("both one above the edge", n // 2 + 1, 2 * wt // 3 + 1, wt, True),
-        ("miners exactly half", n // 2, wt, wt, True),
-        ("witnesses exactly two thirds", n, 2 * wt // 3, wt, True),
-        ("hash alone: every block, no witness weight", n, 0, wt, True),
-        ("witnesses alone: all weight, no block", 0, wt, wt, True),
-        ("both pass, tally not below a finalized checkpoint", n, wt, wt, False),
-        ("both everything", n, wt, wt, True),
-        ("nothing", 0, 0, wt, True),
+    for label, my, wy, total in [
+        ("both one above the edge", n // 2 + 1, 2 * wt // 3 + 1, wt),
+        ("miners exactly half", n // 2, wt, wt),
+        ("witnesses exactly two thirds", n, 2 * wt // 3, wt),
+        ("hash alone: every block, no witness weight", n, 0, wt),
+        ("witnesses alone: all weight, no block", 0, wt, wt),
+        ("both everything", n, wt, wt),
+        ("nothing", 0, 0, wt),
         # No witness configuration at all (the epochs before the witness layer is in force).
-        ("no witness weight exists", n, 0, 0, True),
+        ("no witness weight exists", n, 0, 0),
         # Above 128 bits: 56 * (2^128 - 1) is divisible by three.
-        ("56 epochs of total 2^128 - 1: exactly two thirds", n, 2 * big // 3, big, True),
-        ("56 epochs of total 2^128 - 1: one above two thirds", n, 2 * big // 3 + 1, big, True),
-        ("56 epochs of total 2^128 - 1: everything", n, big, big, True),
+        ("56 epochs of total 2^128 - 1: exactly two thirds", n, 2 * big // 3, big),
+        ("56 epochs of total 2^128 - 1: one above two thirds", n, 2 * big // 3 + 1, big),
+        ("56 epochs of total 2^128 - 1: everything", n, big, big),
     ]:
-        t = tally_for(tag, my, n, wy, total, ok)
+        t = tally_for(tag, my, n, wy, total)
         out.append({"label": label, "tag": tag.hex(), "miner_yes": my, "miner_total": n, "witness_yes": str(wy),
-                    "witness_total": str(total), "final_ok": ok, "passes": t.passes(tag)})
+                    "witness_total": str(total), "passes": t.passes(tag)})
     return out
 
 
@@ -704,7 +874,7 @@ def _small_window(case: str):
     """Spelled-out windows on the `small` parameters (3 epochs of 6 blocks:
     18 selected-chain blocks)."""
     p, w = PARAMS["small"], 2
-    first, cut = window_first_height(p, w), cutoff_height(p, w)
+    first = window_first_height(p, w)
     e0, e1, e2 = list(window_epochs(p, w))
     one, three = demo_tag("one"), demo_tag("three")
     yes, no = sig(one), NO_SIGNAL
@@ -713,7 +883,6 @@ def _small_window(case: str):
     full = lambda e: [Statement("a", yes, opening(p, e) + 1), Statement("b", yes, opening(p, e) + 2),  # noqa: E731
                       Statement("c", no, opening(p, e) + 2)]
     epochs = [(cfg, full(e0)), (cfg, full(e1)), (cfg, full(e2))]
-    fin = cut
     if case == "passes":
         pass
     elif case == "nine of eighteen blocks":
@@ -734,8 +903,6 @@ def _small_window(case: str):
     elif case == "a key outside the configuration is ignored":
         epochs = [(cfg, full(e) + [Statement("zz", yes, opening(p, e) + 1)]) for e in (e0, e1, e2)]
         epochs[0] = (cfg, [Statement("zz", yes, opening(p, e0) + 1), Statement("b", yes, opening(p, e0) + 1)])
-    elif case == "finalized checkpoint one slot short":
-        fin = cut - 1
     elif case == "configurations change between epochs":
         epochs = [({"a": 10, "b": 10}, [Statement("a", yes, opening(p, e0))]),
                   ({"a": 10, "b": 10, "c": 40}, [Statement("c", yes, opening(p, e1)), Statement("a", yes, opening(p, e1))]),
@@ -760,7 +927,7 @@ def _small_window(case: str):
     else:
         raise KeyError(case)
     assert first == opening(p, e0)
-    return p, w, blocks, epochs, fin
+    return p, w, blocks, epochs
 
 
 SMALL_WINDOW_CASES = ["passes", "nine of eighteen blocks", "merged blue blocks count: ten of twenty",
@@ -769,7 +936,7 @@ SMALL_WINDOW_CASES = ["passes", "nine of eighteen blocks", "merged blue blocks c
                       "a statement included in the next epoch is not counted",
                       "a statement in the last block of its epoch is counted",
                       "a statement included below its epoch is not counted",
-                      "a key outside the configuration is ignored", "finalized checkpoint one slot short",
+                      "a key outside the configuration is ignored",
                       "configurations change between epochs", "two deployments in one window",
                       "tags in any order, and one tag twice", "weights of 2^128 - 1",
                       "weights of 2^128 - 1, silent in one epoch of three"]
@@ -785,10 +952,10 @@ def _epochs_json(p, w, epochs) -> list:
 def window_cases() -> list:
     out = []
     for case in SMALL_WINDOW_CASES:
-        p, w, blocks, epochs, fin = _small_window(case)
-        t = tally_window(p, w, blocks, epochs, fin)
+        p, w, blocks, epochs = _small_window(case)
+        t = tally_window(p, w, blocks, epochs)
         out.append({"label": case, "params": "small", "window": w, "block_signals": [b.hex() for b in blocks],
-                    "epochs": _epochs_json(p, w, epochs), "finalized_slot": fin, "tally": _tally_json(t),
+                    "epochs": _epochs_json(p, w, epochs), "tally": _tally_json(t),
                     "passing_tags": [x.hex() for x in t.passing_tags()]})
     return out
 
@@ -839,9 +1006,8 @@ def config_cases() -> list:
     tag = demo_tag("one")
     for case in CONFIG_CASES:
         p, w, blocks, rows, derived, in_force = _config_case(case)
-        cut = cutoff_height(p, w)
-        t = tally_window(p, w, blocks, derived, cut)
-        wrong = tally_window(p, w, blocks, in_force, cut)
+        t = tally_window(p, w, blocks, derived)
+        wrong = tally_window(p, w, blocks, in_force)
         out.append({
             "label": case, "params": "small", "window": w, "block_signals": [b.hex() for b in blocks],
             "epochs": [{"epoch": e, "derived": {k: str(v) for k, v in c.items()},
@@ -849,7 +1015,7 @@ def config_cases() -> list:
                         "statements": [{"key": s.key, "signal": s.signal.hex(), "included_height": s.included_height}
                                        for s in sts]}
                        for e, c, f, h, sts in rows],
-            "finalized_slot": cut, "tally": _tally_json(t), "passes": t.passes(tag),
+            "tally": _tally_json(t), "passes": t.passes(tag),
             "not_the_rule_in_force_at_opening": {"witness_yes": str(wrong.witness_yes.get(tag, 0)),
                                                  "witness_total": str(wrong.witness_total),
                                                  "would_pass": wrong.passes(tag)},
@@ -913,44 +1079,94 @@ def deployment_cases() -> dict:
     }
 
 
-def _timeline(label: str, d: Deployment, marks: str, net: str = "mainnet") -> dict:
+def decision_cases() -> list:
+    """When a window is decided, from the finality of a chain (mainnet clock)."""
+    p = PARAMS["mainnet"]
+    c4, d4, c5, d5 = cutoff_height(p, 4), decision_height(p, 4), cutoff_height(p, 5), decision_height(p, 5)
+    slot = 60                    # the firm grid of the base: checkpoint slots are multiples of 60
+    out = []
+    for label, steps in [
+        ("the cutoff is final well before the decision point", [(c4 + 130, c4)]),
+        ("final in the state of the last block below the decision point", [(d4 - 1, c4)]),
+        ("final in the state of the block at the decision point: one block late", [(d4, c4)]),
+        ("one checkpoint short at the decision point, final three epochs later",
+         [(c4 + 130, c4 - slot), (d4 + 3 * 720 + 7, c4 + 3 * 720)]),
+        ("finality never reaches the cutoff: not decided, not dropped", [(c4 + 130, c4 - slot)]),
+        # Slot c names block c - 1: the height of the last block below the cutoff is not the slot that makes it final.
+        ("a checkpoint one slot below the cutoff does not decide the window", [(c4 + 130, c4 - 1)]),
+        ("finality resumes above two cutoffs at once: both windows decided at one block",
+         [(c4 - 500, c4 - 10 * slot), (d5 + 900, c5 + slot)]),
+        ("finality passes the next cutoff early: each window still waits for its own decision point",
+         [(c4 + 130, c4), (c5 + 130, c5)]),
+    ]:
+        out.append({"label": label, "params": "mainnet", "finality": [list(s) for s in steps],
+                    "windows": [{"window": w, "cutoff_height": cutoff_height(p, w), "decision_point": decision_height(p, w),
+                                 "decided_height": decided_height(p, w, steps)} for w in (4, 5)]})
+    assert (c4, d4, c5, d5) == (281 * 720, 282 * 720, 337 * 720, 338 * 720)
+    return out
+
+
+def _timeline(label: str, d: Deployment, marks: str, net: str = "mainnet", late: Optional[Dict[int, int]] = None,
+              stalled_from: Optional[int] = None) -> dict:
     """`marks[w]`: P both thresholds pass; m miners only; w witnesses only;
-    f both pass but the tally is not final; . neither."""
+    . neither. `late[w]`: blocks by which window w is decided after its
+    decision point (later windows are never decided before it).
+    `stalled_from`: finality stops before this window's cutoff is final, so
+    it and every later window stay undecided."""
     p = PARAMS[net]
     n, wt = window_blocks(p), 9_000_000
     tag = signal_tag(p, d)
-    spec = {"P": (n, wt, True), "m": (n, 2 * wt // 3, True), "w": (n // 2, wt, True), "f": (n, wt, False),
-            ".": (0, 0, True)}
-    tallies = [tally_for(tag, spec[c][0], n, spec[c][1], wt, spec[c][2]) for c in marks]
-    sts = states(p, d, tallies)
-    lock = next((s.lock_window for s in sts if s.lock_window is not None), None)
+    spec = {"P": (n, wt), "m": (n, 2 * wt // 3), "w": (n // 2, wt), ".": (0, 0)}
+    decided, prev = [], 0
+    for w, c in enumerate(marks):
+        if stalled_from is not None and w >= stalled_from:
+            break
+        prev = max(prev, decision_height(p, w) + (late or {}).get(w, 0))
+        decided.append(Decided(prev, tally_for(tag, spec[c][0], n, spec[c][1], wt)))
+    sts = states(p, d, decided)
+    lock = next((s for s in sts if s.lock_height is not None), None)
+    tip = decided[-1].height if decided else 0
     return {
         "label": label, "params": net, "deployment": _dep_json(d), "tag": tag.hex(),
         "initial": _state_json(initial_state(d)),
         "windows": [{"window": w, "marks": c, "miner_yes": spec[c][0], "miner_total": n, "witness_yes": str(spec[c][1]),
-                     "witness_total": str(wt), "final_ok": spec[c][2], "decision_height": decision_height(p, w),
+                     "witness_total": str(wt), "decision_point": decision_height(p, w), "decided_height": x.height,
                      "state": s.name, "lock_window": s.lock_window}
-                    for w, (c, s) in enumerate(zip(marks, sts))],
-        "activation_height": None if lock is None else activation_height(p, d, lock),
+                    for w, (c, x, s) in enumerate(zip(marks, decided, sts))],
+        "undecided_from": stalled_from,
+        "undecided_marks": marks[len(decided):],
+        "activation_height": None if lock is None else activation_height(p, d, lock.lock_height),
+        "state_long_after": state_at(p, d, decided, tip + 100 * n).name,
     }
 
 
 def timeline_cases() -> list:
     a = Deployment(18, "example-a", 4, 8, 1)
     slow = Deployment(19, "example-b", 4, 8, 3)
+    n = window_blocks(PARAMS["mainnet"])
     return [
         _timeline("defined, started, locked in at the first counting window, active one window later", a, "....P....."),
         _timeline("signals before the start do not count", a, "PPPP......"),
         _timeline("hash alone for the whole life: failed", a, "....mmmm.."),
         _timeline("witnesses alone for the whole life: failed", a, "....wwww.."),
-        _timeline("both pass but never below a finalized checkpoint: failed", a, "....ffff.."),
         _timeline("locks in at the last counting window", a, "....mw.P.."),
         _timeline("a pass after the timeout does not count", a, "........PP"),
         _timeline("nothing ever signals: failed at the timeout", a, ".........."),
         _timeline("a delay of three windows", slow, ".....P......"),
         _timeline("after lock-in, later passing windows change nothing", a, "....PPPPPP"),
-        _timeline("after lock-in, silence does not undo it", a, "....P" + "mwf.."),
+        _timeline("after lock-in, silence does not undo it", a, "....P" + "mw..."),
         _timeline("regtest clock", Deployment(18, "example-a", 1, 5, 1), ".P....", "regtest"),
+        # Late decisions (review finding A-3).
+        _timeline("the passing window is decided one block late: active one epoch later than on time", a, "....P.....",
+                  late={4: 1}),
+        _timeline("the last counting window passes and is decided two windows late: locked in, not failed", a,
+                  ".......P....", late={7: 2 * n}),
+        _timeline("a window without a pass decided late: the failure comes late, and nothing else changes", a,
+                  "..........", late={5: 3 * n}),
+        _timeline("finality stalls for good after a passing window: nothing is decided, nothing locks in, nothing fails",
+                  a, "....PPPP..", stalled_from=4),
+        _timeline("finality stalls after the lock-in: the activation height does not move", a, "....P.....",
+                  stalled_from=5),
     ]
 
 
@@ -960,49 +1176,118 @@ def signal_cases() -> list:
     a, b = Deployment(18, "example-a", 4, 8, 1), Deployment(19, "example-b", 5, 9, 1)
     table = [a, b]
     n, wt = window_blocks(p), 9_000_000
-    ta, nine = signal_tag(p, a), demo_tag("nine")
+    ta = signal_tag(p, a)
     none = tally_for(ta, 0, n, 0, wt)
     a_pass = tally_for(ta, n, n, wt, wt)
-    tallies = [none] * 5 + [a_pass] + [none] * 4      # example-a locks in at window 5
+    decided = on_time(p, [none] * 5 + [a_pass] + [none] * 4)      # example-a locks in at window 5
     out = []
     for h in (window_first_height(p, 3), window_first_height(p, 4), window_first_height(p, 5),
               decision_height(p, 5) - 1, decision_height(p, 5), decision_height(p, 6), window_first_height(p, 9)):
         out.append({"height": h, "window_of_height": window_of_epoch(p, epoch_of(p, h)),
-                    "signal_no_opt_in": signal_for(p, table, tallies, h).hex(),
-                    "signal_opted_in_example_a": signal_for(p, table, tallies, h, ["example-a"]).hex(),
-                    "signal_opted_in_both": signal_for(p, table, tallies, h, ["example-a", "example-b"]).hex(),
-                    "states": {d.name: state_at(p, d, tallies, h).name for d in table},
-                    "rules_id": rules_id_at(p, table, tallies, h).hex()})
-    unknown = Tally({ta: n, nine: n}, n, {ta: wt, nine: wt}, wt, True)
+                    "signal_no_opt_in": signal_for(p, table, decided, h).hex(),
+                    "signal_opted_in_example_a": signal_for(p, table, decided, h, ["example-a"]).hex(),
+                    "signal_opted_in_both": signal_for(p, table, decided, h, ["example-a", "example-b"]).hex(),
+                    "states": {d.name: state_at(p, d, decided, h).name for d in table}})
     return [{"params": "mainnet", "table": [_dep_json(d) for d in table], "lock_in_window_of_example_a": 5,
-             "probes": out,
-             "unknown_tags": [{"window": 5, "passing_tags": [x.hex() for x in unknown.passing_tags()],
-                               "unknown": [x.hex() for x in unknown_tags(p, table, 5, unknown)]},
-                              {"window": 2, "passing_tags": [x.hex() for x in unknown.passing_tags()],
-                               "unknown": [x.hex() for x in unknown_tags(p, table, 2, unknown)]}]}]
+             "probes": out}]
+
+
+def demo_config_id(label: str) -> bytes:
+    """A stand-in for a PoCI configuration id (vectors and tests)."""
+    return tagged(TAG_TEST, b"config/" + label.encode("ascii"))
+
+
+def vote_cases() -> dict:
+    """What blocks commit to and votes sign around an activation (mainnet).
+    example-a locks in at window 4, on time: it is active from epoch 338."""
+    p = PARAMS["mainnet"]
+    a = Deployment(18, "example-a", 4, 8, 1)
+    n, wt = window_blocks(p), 9_000_000
+    ta = signal_tag(p, a)
+    decided = on_time(p, [tally_for(ta, 0, n, 0, wt)] * 4 + [tally_for(ta, n, n, wt, wt)] + [tally_for(ta, 0, n, 0, wt)] * 2)
+    act = activation_height(p, a, decided[4].height)
+    cfg_old, cfg_new = demo_config_id("epoch-337"), demo_config_id("epoch-338")
+    blocks = [{"height": h, "rules_id": rules_id_at(p, [a], decided, h).hex(),
+               "rules_id_of_a_node_without_the_deployment": rules_id_at(p, [], decided, h).hex()}
+              for h in (act - 1, act, act + 1)]
+    votes = []
+    for label, slot, cfg in [
+        ("target one firm slot below the activation", act - 60, cfg_old),
+        ("target slot equal to the activation height: it names the last block of the old rules", act, cfg_old),
+        ("first confirmation target above the activation, the old configuration still in force", act + 10, cfg_old),
+        ("first firm target above the activation, the old configuration still in force", act + 60, cfg_old),
+        ("the same target after the handoff: the configuration changed, the rule set did not", act + 60, cfg_new),
+    ]:
+        votes.append({"label": label, "target_slot": slot, "target_height": target_height(slot), "config_id": cfg.hex(),
+                      "rules_id": rules_id_at(p, [a], decided, target_height(slot)).hex(),
+                      "vote_config_id": vote_config_id_at(p, [a], decided, cfg, slot).hex(),
+                      "vote_config_id_of_a_node_without_the_deployment":
+                          vote_config_id_at(p, [], decided, cfg, slot).hex()})
+    return {"params": "mainnet", "deployment": _dep_json(a), "activation_height": act,
+            "tag_vote_config": TAG_VOTE_CONFIG.decode(), "blocks": blocks, "votes": votes}
+
+
+def halt_cases() -> list:
+    """The node rule for a tag it cannot read (mainnet)."""
+    p = PARAMS["mainnet"]
+    a = Deployment(18, "example-a", 4, 8, 1)
+    n, wt = window_blocks(p), 9_000_000
+    ta, nine = signal_tag(p, a), demo_tag("nine")
+    none = tally_for(ta, 0, n, 0, wt)
+    both = Tally({ta: n, nine: n}, n, {ta: wt, nine: wt}, wt)
+    on = on_time(p, [none] * 5 + [both] + [none] * 2)
+    late = [Decided(x.height + (1 if w >= 5 else 0), x.tally) for w, x in enumerate(on)]
+    early = on_time(p, [none] * 2 + [both] + [none] * 5)
+    out = []
+    for label, table, decided, ack in [
+        ("a node without example-a: its tag and an unknown tag pass window 5", [], on, []),
+        ("a node with example-a: one unknown tag passes window 5", [a], on, []),
+        ("the same, the window decided one block late: the halt is one epoch later", [a], late, []),
+        ("the operator acknowledged the unknown tag", [a], on, [nine]),
+        ("the node without example-a acknowledged one of the two tags only", [], on, [nine]),
+        ("the same tags pass in window 2, below the quiet time: no definition can count it", [], early, []),
+        ("nothing unknown passes", [a], on_time(p, [none] * 8), []),
+    ]:
+        halt = halt_height(p, table, decided, ack)
+        out.append({"label": label, "params": "mainnet", "table": [_dep_json(d) for d in table],
+                    "acknowledged": [x.hex() for x in ack],
+                    "decided_heights": [x.height for x in decided],
+                    "passing_tags": {str(w): [g.hex() for g in x.tally.passing_tags()] for w, x in enumerate(decided)
+                                     if x.tally.passing_tags()},
+                    "unknown_passes": [{"window": w, "tag": tag.hex(), "halt_height": h}
+                                       for w, tag, h in unknown_passes(p, table, decided)],
+                    "halt_height": halt,
+                    "accepts": None if halt is None else {str(halt - 1): accepts_height(p, table, decided, halt - 1, ack),
+                                                          str(halt): accepts_height(p, table, decided, halt, ack)}})
+    return out
 
 
 def generate() -> dict:
     return {
-        "format": "obb-activation-vectors-v2",
+        "format": "obb-activation-vectors-v3",
         "description": "ObenBlock activation of consensus changes (docs/DESIGN-obenblock-activation.md; "
                        "reference/obb_activation.py)",
         "constants": {"signal_slots": SIGNAL_SLOTS, "signal_tag_bytes": SIGNAL_TAG_BYTES, "signal_bytes": SIGNAL_BYTES,
                       "miner_num": MINER_NUM, "miner_den": MINER_DEN, "witness_num": WITNESS_NUM,
                       "witness_den": WITNESS_DEN, "tag_deployment": TAG_DEPLOYMENT.decode(),
-                      "tag_rules": TAG_RULES.decode(), "tag_test": TAG_TEST.decode(), "params": PARAMS},
+                      "tag_rules": TAG_RULES.decode(), "tag_vote_config": TAG_VOTE_CONFIG.decode(),
+                      "tag_test": TAG_TEST.decode(), "params": PARAMS},
         "notes": ["witness weights and sums are decimal strings: a weight and the total of one configuration fit "
                   "u128, the sums over a window and the threshold products need 256-bit integers",
                   "tags and signal fields are hex; a tag absent from a tally counts 0",
-                  "timeline marks: P both pass, m miners only, w witnesses only, f both but not final, . neither"],
+                  "timeline marks: P both pass, m miners only, w witnesses only, . neither",
+                  "a checkpoint is a slot: slot c names the selected-chain block at height c - 1"],
         "heights": height_cases(),
         "fields": field_cases(),
         "thresholds": threshold_cases(),
         "windows": window_cases(),
         "configurations": config_cases(),
+        "decisions": decision_cases(),
         "deployments": deployment_cases(),
         "timelines": timeline_cases(),
         "signals": signal_cases(),
+        "votes": vote_cases(),
+        "halt": halt_cases(),
     }
 
 
@@ -1024,7 +1309,7 @@ def main() -> None:
     print(f"{len(doc['thresholds'])} thresholds, {len(doc['windows'])} windows, "
           f"{len(doc['configurations'])} configurations, "
           f"{len(doc['deployments']['valid']) + len(doc['deployments']['invalid'])} deployments, "
-          f"{len(doc['timelines'])} timelines; sha256={hashlib.sha256(contents).hexdigest()}")
+          f"{len(doc['decisions'])} decisions, {len(doc['timelines'])} timelines, {len(doc['votes']['votes'])} votes, {len(doc['halt'])} halts; sha256={hashlib.sha256(contents).hexdigest()}")
 
 
 if __name__ == "__main__":

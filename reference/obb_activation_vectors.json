@@ -1,5 +1,5 @@
 {
- "format": "obb-activation-vectors-v2",
+ "format": "obb-activation-vectors-v3",
  "description": "ObenBlock activation of consensus changes (docs/DESIGN-obenblock-activation.md; reference/obb_activation.py)",
  "constants": {
   "signal_slots": 2,
@@ -11,6 +11,7 @@
   "witness_den": 3,
   "tag_deployment": "OBB/activation/deployment",
   "tag_rules": "OBB/activation/rules",
+  "tag_vote_config": "OBB/activation/vote-config",
   "tag_test": "OBB/activation/test-tag",
   "params": {
    "mainnet": {
@@ -51,7 +52,8 @@
  "notes": [
   "witness weights and sums are decimal strings: a weight and the total of one configuration fit u128, the sums over a window and the threshold products need 256-bit integers",
   "tags and signal fields are hex; a tag absent from a tally counts 0",
-  "timeline marks: P both pass, m miners only, w witnesses only, f both but not final, . neither"
+  "timeline marks: P both pass, m miners only, w witnesses only, . neither",
+  "a checkpoint is a slot: slot c names the selected-chain block at height c - 1"
  ],
  "heights": [
   {
@@ -97,27 +99,27 @@
    "probes": [
     {
      "height": 0,
-     "last_decided_window": -1
+     "last_due_window": -1
     },
     {
      "height": 41759,
-     "last_decided_window": -1
+     "last_due_window": -1
     },
     {
      "height": 41760,
-     "last_decided_window": 0
+     "last_due_window": 0
     },
     {
      "height": 82079,
-     "last_decided_window": 0
+     "last_due_window": 0
     },
     {
      "height": 82080,
-     "last_decided_window": 1
+     "last_due_window": 1
     },
     {
      "height": 324003,
-     "last_decided_window": 7
+     "last_due_window": 7
     }
    ]
   },
@@ -164,27 +166,27 @@
    "probes": [
     {
      "height": 0,
-     "last_decided_window": -1
+     "last_due_window": -1
     },
     {
      "height": 119,
-     "last_decided_window": -1
+     "last_due_window": -1
     },
     {
      "height": 120,
-     "last_decided_window": 0
+     "last_due_window": 0
     },
     {
      "height": 199,
-     "last_decided_window": 0
+     "last_due_window": 0
     },
     {
      "height": 200,
-     "last_decided_window": 1
+     "last_due_window": 1
     },
     {
      "height": 683,
-     "last_decided_window": 7
+     "last_due_window": 7
     }
    ]
   },
@@ -231,27 +233,27 @@
    "probes": [
     {
      "height": 0,
-     "last_decided_window": -1
+     "last_due_window": -1
     },
     {
      "height": 29,
-     "last_decided_window": -1
+     "last_due_window": -1
     },
     {
      "height": 30,
-     "last_decided_window": 0
+     "last_due_window": 0
     },
     {
      "height": 47,
-     "last_decided_window": 0
+     "last_due_window": 0
     },
     {
      "height": 48,
-     "last_decided_window": 1
+     "last_due_window": 1
     },
     {
      "height": 159,
-     "last_decided_window": 7
+     "last_due_window": 7
     }
    ]
   }
@@ -350,7 +352,6 @@
    "miner_total": 40320,
    "witness_yes": "6000001",
    "witness_total": "9000000",
-   "final_ok": true,
    "passes": true
   },
   {
@@ -360,7 +361,6 @@
    "miner_total": 40320,
    "witness_yes": "9000000",
    "witness_total": "9000000",
-   "final_ok": true,
    "passes": false
   },
   {
@@ -370,7 +370,6 @@
    "miner_total": 40320,
    "witness_yes": "6000000",
    "witness_total": "9000000",
-   "final_ok": true,
    "passes": false
   },
   {
@@ -380,7 +379,6 @@
    "miner_total": 40320,
    "witness_yes": "0",
    "witness_total": "9000000",
-   "final_ok": true,
    "passes": false
   },
   {
@@ -390,17 +388,6 @@
    "miner_total": 40320,
    "witness_yes": "9000000",
    "witness_total": "9000000",
-   "final_ok": true,
-   "passes": false
-  },
-  {
-   "label": "both pass, tally not below a finalized checkpoint",
-   "tag": "ae94af03b30b4e9a8fe7533c1b806341",
-   "miner_yes": 40320,
-   "miner_total": 40320,
-   "witness_yes": "9000000",
-   "witness_total": "9000000",
-   "final_ok": false,
    "passes": false
   },
   {
@@ -410,7 +397,6 @@
    "miner_total": 40320,
    "witness_yes": "9000000",
    "witness_total": "9000000",
-   "final_ok": true,
    "passes": true
   },
   {
@@ -420,7 +406,6 @@
    "miner_total": 40320,
    "witness_yes": "0",
    "witness_total": "9000000",
-   "final_ok": true,
    "passes": false
   },
   {
@@ -430,7 +415,6 @@
    "miner_total": 40320,
    "witness_yes": "0",
    "witness_total": "0",
-   "final_ok": true,
    "passes": false
   },
   {
@@ -440,7 +424,6 @@
    "miner_total": 40320,
    "witness_yes": "12703875031715035969299318677452679894320",
    "witness_total": "19055812547572553953948978016179019841480",
-   "final_ok": true,
    "passes": false
   },
   {
@@ -450,7 +433,6 @@
    "miner_total": 40320,
    "witness_yes": "12703875031715035969299318677452679894321",
    "witness_total": "19055812547572553953948978016179019841480",
-   "final_ok": true,
    "passes": true
   },
   {
@@ -460,7 +442,6 @@
    "miner_total": 40320,
    "witness_yes": "19055812547572553953948978016179019841480",
    "witness_total": "19055812547572553953948978016179019841480",
-   "final_ok": true,
    "passes": true
   }
  ],
@@ -566,7 +547,6 @@
      ]
     }
    ],
-   "finalized_slot": 60,
    "tally": {
     "miner_yes": {
      "b9809c37e93736a32c3795ff0065c750": 10
@@ -575,8 +555,7 @@
     "witness_yes": {
      "b9809c37e93736a32c3795ff0065c750": "210"
     },
-    "witness_total": "300",
-    "final_ok": true
+    "witness_total": "300"
    },
    "passing_tags": [
     "b9809c37e93736a32c3795ff0065c750"
@@ -683,7 +662,6 @@
      ]
     }
    ],
-   "finalized_slot": 60,
    "tally": {
     "miner_yes": {
      "b9809c37e93736a32c3795ff0065c750": 9
@@ -692,8 +670,7 @@
     "witness_yes": {
      "b9809c37e93736a32c3795ff0065c750": "210"
     },
-    "witness_total": "300",
-    "final_ok": true
+    "witness_total": "300"
    },
    "passing_tags": []
   },
@@ -800,7 +777,6 @@
      ]
     }
    ],
-   "finalized_slot": 60,
    "tally": {
     "miner_yes": {
      "b9809c37e93736a32c3795ff0065c750": 10
@@ -809,8 +785,7 @@
     "witness_yes": {
      "b9809c37e93736a32c3795ff0065c750": "210"
     },
-    "witness_total": "300",
-    "final_ok": true
+    "witness_total": "300"
    },
    "passing_tags": []
   },
@@ -917,7 +892,6 @@
      ]
     }
    ],
-   "finalized_slot": 60,
    "tally": {
     "miner_yes": {
      "b9809c37e93736a32c3795ff0065c750": 12
@@ -926,8 +900,7 @@
     "witness_yes": {
      "b9809c37e93736a32c3795ff0065c750": "210"
     },
-    "witness_total": "300",
-    "final_ok": true
+    "witness_total": "300"
    },
    "passing_tags": [
     "b9809c37e93736a32c3795ff0065c750"
@@ -1039,7 +1012,6 @@
      ]
     }
    ],
-   "finalized_slot": 60,
    "tally": {
     "miner_yes": {
      "b9809c37e93736a32c3795ff0065c750": 10
@@ -1048,8 +1020,7 @@
     "witness_yes": {
      "b9809c37e93736a32c3795ff0065c750": "170"
     },
-    "witness_total": "300",
-    "final_ok": true
+    "witness_total": "300"
    },
    "passing_tags": []
   },
@@ -1149,7 +1120,6 @@
      ]
     }
    ],
-   "finalized_slot": 60,
    "tally": {
     "miner_yes": {
      "b9809c37e93736a32c3795ff0065c750": 10
@@ -1158,8 +1128,7 @@
     "witness_yes": {
      "b9809c37e93736a32c3795ff0065c750": "170"
     },
-    "witness_total": "300",
-    "final_ok": true
+    "witness_total": "300"
    },
    "passing_tags": []
   },
@@ -1259,7 +1228,6 @@
      ]
     }
    ],
-   "finalized_slot": 60,
    "tally": {
     "miner_yes": {
      "b9809c37e93736a32c3795ff0065c750": 10
@@ -1268,8 +1236,7 @@
     "witness_yes": {
      "b9809c37e93736a32c3795ff0065c750": "210"
     },
-    "witness_total": "300",
-    "final_ok": true
+    "witness_total": "300"
    },
    "passing_tags": [
     "b9809c37e93736a32c3795ff0065c750"
@@ -1371,7 +1338,6 @@
      ]
     }
    ],
-   "finalized_slot": 60,
    "tally": {
     "miner_yes": {
      "b9809c37e93736a32c3795ff0065c750": 10
@@ -1380,8 +1346,7 @@
     "witness_yes": {
      "b9809c37e93736a32c3795ff0065c750": "170"
     },
-    "witness_total": "300",
-    "final_ok": true
+    "witness_total": "300"
    },
    "passing_tags": []
   },
@@ -1491,7 +1456,6 @@
      ]
     }
    ],
-   "finalized_slot": 60,
    "tally": {
     "miner_yes": {
      "b9809c37e93736a32c3795ff0065c750": 10
@@ -1500,123 +1464,7 @@
     "witness_yes": {
      "b9809c37e93736a32c3795ff0065c750": "170"
     },
-    "witness_total": "300",
-    "final_ok": true
-   },
-   "passing_tags": []
-  },
-  {
-   "label": "finalized checkpoint one slot short",
-   "params": "small",
-   "window": 2,
-   "block_signals": [
-    "b9809c37e93736a32c3795ff0065c75000000000000000000000000000000000",
-    "b9809c37e93736a32c3795ff0065c75000000000000000000000000000000000",
-    "b9809c37e93736a32c3795ff0065c75000000000000000000000000000000000",
-    "b9809c37e93736a32c3795ff0065c75000000000000000000000000000000000",
-    "b9809c37e93736a32c3795ff0065c75000000000000000000000000000000000",
-    "b9809c37e93736a32c3795ff0065c75000000000000000000000000000000000",
-    "b9809c37e93736a32c3795ff0065c75000000000000000000000000000000000",
-    "b9809c37e93736a32c3795ff0065c75000000000000000000000000000000000",
-    "b9809c37e93736a32c3795ff0065c75000000000000000000000000000000000",
-    "b9809c37e93736a32c3795ff0065c75000000000000000000000000000000000",
-    "0000000000000000000000000000000000000000000000000000000000000000",
-    "0000000000000000000000000000000000000000000000000000000000000000",
-    "0000000000000000000000000000000000000000000000000000000000000000",
-    "0000000000000000000000000000000000000000000000000000000000000000",
-    "0000000000000000000000000000000000000000000000000000000000000000",
-    "0000000000000000000000000000000000000000000000000000000000000000",
-    "0000000000000000000000000000000000000000000000000000000000000000",
-    "0000000000000000000000000000000000000000000000000000000000000000"
-   ],
-   "epochs": [
-    {
-     "epoch": 6,
-     "config": {
-      "a": "40",
-      "b": "30",
-      "c": "30"
-     },
-     "statements": [
-      {
-       "key": "a",
-       "signal": "b9809c37e93736a32c3795ff0065c75000000000000000000000000000000000",
-       "included_height": 37
-      },
-      {
-       "key": "b",
-       "signal": "b9809c37e93736a32c3795ff0065c75000000000000000000000000000000000",
-       "included_height": 38
-      },
-      {
-       "key": "c",
-       "signal": "0000000000000000000000000000000000000000000000000000000000000000",
-       "included_height": 38
-      }
-     ]
-    },
-    {
-     "epoch": 7,
-     "config": {
-      "a": "40",
-      "b": "30",
-      "c": "30"
-     },
-     "statements": [
-      {
-       "key": "a",
-       "signal": "b9809c37e93736a32c3795ff0065c75000000000000000000000000000000000",
-       "included_height": 43
-      },
-      {
-       "key": "b",
-       "signal": "b9809c37e93736a32c3795ff0065c75000000000000000000000000000000000",
-       "included_height": 44
-      },
-      {
-       "key": "c",
-       "signal": "0000000000000000000000000000000000000000000000000000000000000000",
-       "included_height": 44
-      }
-     ]
-    },
-    {
-     "epoch": 8,
-     "config": {
-      "a": "40",
-      "b": "30",
-      "c": "30"
-     },
-     "statements": [
-      {
-       "key": "a",
-       "signal": "b9809c37e93736a32c3795ff0065c75000000000000000000000000000000000",
-       "included_height": 49
-      },
-      {
-       "key": "b",
-       "signal": "b9809c37e93736a32c3795ff0065c75000000000000000000000000000000000",
-       "included_height": 50
-      },
-      {
-       "key": "c",
-       "signal": "0000000000000000000000000000000000000000000000000000000000000000",
-       "included_height": 50
-      }
-     ]
-    }
-   ],
-   "finalized_slot": 59,
-   "tally": {
-    "miner_yes": {
-     "b9809c37e93736a32c3795ff0065c750": 10
-    },
-    "miner_total": 18,
-    "witness_yes": {
-     "b9809c37e93736a32c3795ff0065c750": "210"
-    },
-    "witness_total": "300",
-    "final_ok": false
+    "witness_total": "300"
    },
    "passing_tags": []
   },
@@ -1693,7 +1541,6 @@
      ]
     }
    ],
-   "finalized_slot": 60,
    "tally": {
     "miner_yes": {
      "b9809c37e93736a32c3795ff0065c750": 10
@@ -1702,8 +1549,7 @@
     "witness_yes": {
      "b9809c37e93736a32c3795ff0065c750": "100"
     },
-    "witness_total": "120",
-    "final_ok": true
+    "witness_total": "120"
    },
    "passing_tags": [
     "b9809c37e93736a32c3795ff0065c750"
@@ -1810,7 +1656,6 @@
      ]
     }
    ],
-   "finalized_slot": 60,
    "tally": {
     "miner_yes": {
      "b9809c37e93736a32c3795ff0065c750": 10,
@@ -1821,8 +1666,7 @@
      "b9809c37e93736a32c3795ff0065c750": "210",
      "e1ba448e70d6e671f434076aebbfa857": "300"
     },
-    "witness_total": "300",
-    "final_ok": true
+    "witness_total": "300"
    },
    "passing_tags": [
     "b9809c37e93736a32c3795ff0065c750",
@@ -1915,7 +1759,6 @@
      ]
     }
    ],
-   "finalized_slot": 60,
    "tally": {
     "miner_yes": {
      "b9809c37e93736a32c3795ff0065c750": 10,
@@ -1926,8 +1769,7 @@
      "b9809c37e93736a32c3795ff0065c750": "210",
      "e1ba448e70d6e671f434076aebbfa857": "90"
     },
-    "witness_total": "300",
-    "final_ok": true
+    "witness_total": "300"
    },
    "passing_tags": [
     "b9809c37e93736a32c3795ff0065c750"
@@ -1998,7 +1840,6 @@
      ]
     }
    ],
-   "finalized_slot": 60,
    "tally": {
     "miner_yes": {
      "b9809c37e93736a32c3795ff0065c750": 18
@@ -2007,8 +1848,7 @@
     "witness_yes": {
      "b9809c37e93736a32c3795ff0065c750": "1020847100762815390390123822295304634365"
     },
-    "witness_total": "1020847100762815390390123822295304634365",
-    "final_ok": true
+    "witness_total": "1020847100762815390390123822295304634365"
    },
    "passing_tags": [
     "b9809c37e93736a32c3795ff0065c750"
@@ -2073,7 +1913,6 @@
      "statements": []
     }
    ],
-   "finalized_slot": 60,
    "tally": {
     "miner_yes": {
      "b9809c37e93736a32c3795ff0065c750": 18
@@ -2082,8 +1921,7 @@
     "witness_yes": {
      "b9809c37e93736a32c3795ff0065c750": "680564733841876926926749214863536422910"
     },
-    "witness_total": "1020847100762815390390123822295304634365",
-    "final_ok": true
+    "witness_total": "1020847100762815390390123822295304634365"
    },
    "passing_tags": []
   }
@@ -2178,7 +2016,6 @@
      ]
     }
    ],
-   "finalized_slot": 60,
    "tally": {
     "miner_yes": {
      "b9809c37e93736a32c3795ff0065c750": 18
@@ -2187,8 +2024,7 @@
     "witness_yes": {
      "b9809c37e93736a32c3795ff0065c750": "100"
     },
-    "witness_total": "120",
-    "final_ok": true
+    "witness_total": "120"
    },
    "passes": true,
    "not_the_rule_in_force_at_opening": {
@@ -2302,7 +2138,6 @@
      ]
     }
    ],
-   "finalized_slot": 60,
    "tally": {
     "miner_yes": {
      "b9809c37e93736a32c3795ff0065c750": 18
@@ -2311,8 +2146,7 @@
     "witness_yes": {
      "b9809c37e93736a32c3795ff0065c750": "130"
     },
-    "witness_total": "200",
-    "final_ok": true
+    "witness_total": "200"
    },
    "passes": false,
    "not_the_rule_in_force_at_opening": {
@@ -2320,6 +2154,212 @@
     "witness_total": "60",
     "would_pass": true
    }
+  }
+ ],
+ "decisions": [
+  {
+   "label": "the cutoff is final well before the decision point",
+   "params": "mainnet",
+   "finality": [
+    [
+     202450,
+     202320
+    ]
+   ],
+   "windows": [
+    {
+     "window": 4,
+     "cutoff_height": 202320,
+     "decision_point": 203040,
+     "decided_height": 203040
+    },
+    {
+     "window": 5,
+     "cutoff_height": 242640,
+     "decision_point": 243360,
+     "decided_height": null
+    }
+   ]
+  },
+  {
+   "label": "final in the state of the last block below the decision point",
+   "params": "mainnet",
+   "finality": [
+    [
+     203039,
+     202320
+    ]
+   ],
+   "windows": [
+    {
+     "window": 4,
+     "cutoff_height": 202320,
+     "decision_point": 203040,
+     "decided_height": 203040
+    },
+    {
+     "window": 5,
+     "cutoff_height": 242640,
+     "decision_point": 243360,
+     "decided_height": null
+    }
+   ]
+  },
+  {
+   "label": "final in the state of the block at the decision point: one block late",
+   "params": "mainnet",
+   "finality": [
+    [
+     203040,
+     202320
+    ]
+   ],
+   "windows": [
+    {
+     "window": 4,
+     "cutoff_height": 202320,
+     "decision_point": 203040,
+     "decided_height": 203041
+    },
+    {
+     "window": 5,
+     "cutoff_height": 242640,
+     "decision_point": 243360,
+     "decided_height": null
+    }
+   ]
+  },
+  {
+   "label": "one checkpoint short at the decision point, final three epochs later",
+   "params": "mainnet",
+   "finality": [
+    [
+     202450,
+     202260
+    ],
+    [
+     205207,
+     204480
+    ]
+   ],
+   "windows": [
+    {
+     "window": 4,
+     "cutoff_height": 202320,
+     "decision_point": 203040,
+     "decided_height": 205208
+    },
+    {
+     "window": 5,
+     "cutoff_height": 242640,
+     "decision_point": 243360,
+     "decided_height": null
+    }
+   ]
+  },
+  {
+   "label": "finality never reaches the cutoff: not decided, not dropped",
+   "params": "mainnet",
+   "finality": [
+    [
+     202450,
+     202260
+    ]
+   ],
+   "windows": [
+    {
+     "window": 4,
+     "cutoff_height": 202320,
+     "decision_point": 203040,
+     "decided_height": null
+    },
+    {
+     "window": 5,
+     "cutoff_height": 242640,
+     "decision_point": 243360,
+     "decided_height": null
+    }
+   ]
+  },
+  {
+   "label": "a checkpoint one slot below the cutoff does not decide the window",
+   "params": "mainnet",
+   "finality": [
+    [
+     202450,
+     202319
+    ]
+   ],
+   "windows": [
+    {
+     "window": 4,
+     "cutoff_height": 202320,
+     "decision_point": 203040,
+     "decided_height": null
+    },
+    {
+     "window": 5,
+     "cutoff_height": 242640,
+     "decision_point": 243360,
+     "decided_height": null
+    }
+   ]
+  },
+  {
+   "label": "finality resumes above two cutoffs at once: both windows decided at one block",
+   "params": "mainnet",
+   "finality": [
+    [
+     201820,
+     201720
+    ],
+    [
+     244260,
+     242700
+    ]
+   ],
+   "windows": [
+    {
+     "window": 4,
+     "cutoff_height": 202320,
+     "decision_point": 203040,
+     "decided_height": 244261
+    },
+    {
+     "window": 5,
+     "cutoff_height": 242640,
+     "decision_point": 243360,
+     "decided_height": 244261
+    }
+   ]
+  },
+  {
+   "label": "finality passes the next cutoff early: each window still waits for its own decision point",
+   "params": "mainnet",
+   "finality": [
+    [
+     202450,
+     202320
+    ],
+    [
+     242770,
+     242640
+    ]
+   ],
+   "windows": [
+    {
+     "window": 4,
+     "cutoff_height": 202320,
+     "decision_point": 203040,
+     "decided_height": 203040
+    },
+    {
+     "window": 5,
+     "cutoff_height": 242640,
+     "decision_point": 243360,
+     "decided_height": 243360
+    }
+   ]
   }
  ],
  "deployments": {
@@ -2599,7 +2639,8 @@
    "tag": "954d703530dc49918ad823afaf5ca68e",
    "initial": {
     "state": "defined",
-    "lock_window": null
+    "lock_window": null,
+    "lock_height": null
    },
    "windows": [
     {
@@ -2609,8 +2650,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 41760,
+     "decision_point": 41760,
+     "decided_height": 41760,
      "state": "defined",
      "lock_window": null
     },
@@ -2621,8 +2662,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 82080,
+     "decision_point": 82080,
+     "decided_height": 82080,
      "state": "defined",
      "lock_window": null
     },
@@ -2633,8 +2674,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 122400,
+     "decision_point": 122400,
+     "decided_height": 122400,
      "state": "started",
      "lock_window": null
     },
@@ -2645,8 +2686,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 162720,
+     "decision_point": 162720,
+     "decided_height": 162720,
      "state": "started",
      "lock_window": null
     },
@@ -2657,8 +2698,8 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 203040,
+     "decision_point": 203040,
+     "decided_height": 203040,
      "state": "locked_in",
      "lock_window": 4
     },
@@ -2669,8 +2710,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 243360,
+     "decision_point": 243360,
+     "decided_height": 243360,
      "state": "active",
      "lock_window": 4
     },
@@ -2681,8 +2722,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 283680,
+     "decision_point": 283680,
+     "decided_height": 283680,
      "state": "active",
      "lock_window": 4
     },
@@ -2693,8 +2734,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 324000,
+     "decision_point": 324000,
+     "decided_height": 324000,
      "state": "active",
      "lock_window": 4
     },
@@ -2705,8 +2746,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 364320,
+     "decision_point": 364320,
+     "decided_height": 364320,
      "state": "active",
      "lock_window": 4
     },
@@ -2717,13 +2758,16 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 404640,
+     "decision_point": 404640,
+     "decided_height": 404640,
      "state": "active",
      "lock_window": 4
     }
    ],
-   "activation_height": 243360
+   "undecided_from": null,
+   "undecided_marks": "",
+   "activation_height": 243360,
+   "state_long_after": "active"
   },
   {
    "label": "signals before the start do not count",
@@ -2738,7 +2782,8 @@
    "tag": "954d703530dc49918ad823afaf5ca68e",
    "initial": {
     "state": "defined",
-    "lock_window": null
+    "lock_window": null,
+    "lock_height": null
    },
    "windows": [
     {
@@ -2748,8 +2793,8 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 41760,
+     "decision_point": 41760,
+     "decided_height": 41760,
      "state": "defined",
      "lock_window": null
     },
@@ -2760,8 +2805,8 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 82080,
+     "decision_point": 82080,
+     "decided_height": 82080,
      "state": "defined",
      "lock_window": null
     },
@@ -2772,8 +2817,8 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 122400,
+     "decision_point": 122400,
+     "decided_height": 122400,
      "state": "started",
      "lock_window": null
     },
@@ -2784,8 +2829,8 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 162720,
+     "decision_point": 162720,
+     "decided_height": 162720,
      "state": "started",
      "lock_window": null
     },
@@ -2796,8 +2841,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 203040,
+     "decision_point": 203040,
+     "decided_height": 203040,
      "state": "started",
      "lock_window": null
     },
@@ -2808,8 +2853,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 243360,
+     "decision_point": 243360,
+     "decided_height": 243360,
      "state": "started",
      "lock_window": null
     },
@@ -2820,8 +2865,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 283680,
+     "decision_point": 283680,
+     "decided_height": 283680,
      "state": "started",
      "lock_window": null
     },
@@ -2832,8 +2877,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 324000,
+     "decision_point": 324000,
+     "decided_height": 324000,
      "state": "failed",
      "lock_window": null
     },
@@ -2844,8 +2889,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 364320,
+     "decision_point": 364320,
+     "decided_height": 364320,
      "state": "failed",
      "lock_window": null
     },
@@ -2856,13 +2901,16 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 404640,
+     "decision_point": 404640,
+     "decided_height": 404640,
      "state": "failed",
      "lock_window": null
     }
    ],
-   "activation_height": null
+   "undecided_from": null,
+   "undecided_marks": "",
+   "activation_height": null,
+   "state_long_after": "failed"
   },
   {
    "label": "hash alone for the whole life: failed",
@@ -2877,7 +2925,8 @@
    "tag": "954d703530dc49918ad823afaf5ca68e",
    "initial": {
     "state": "defined",
-    "lock_window": null
+    "lock_window": null,
+    "lock_height": null
    },
    "windows": [
     {
@@ -2887,8 +2936,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 41760,
+     "decision_point": 41760,
+     "decided_height": 41760,
      "state": "defined",
      "lock_window": null
     },
@@ -2899,8 +2948,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 82080,
+     "decision_point": 82080,
+     "decided_height": 82080,
      "state": "defined",
      "lock_window": null
     },
@@ -2911,8 +2960,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 122400,
+     "decision_point": 122400,
+     "decided_height": 122400,
      "state": "started",
      "lock_window": null
     },
@@ -2923,8 +2972,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 162720,
+     "decision_point": 162720,
+     "decided_height": 162720,
      "state": "started",
      "lock_window": null
     },
@@ -2935,8 +2984,8 @@
      "miner_total": 40320,
      "witness_yes": "6000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 203040,
+     "decision_point": 203040,
+     "decided_height": 203040,
      "state": "started",
      "lock_window": null
     },
@@ -2947,8 +2996,8 @@
      "miner_total": 40320,
      "witness_yes": "6000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 243360,
+     "decision_point": 243360,
+     "decided_height": 243360,
      "state": "started",
      "lock_window": null
     },
@@ -2959,8 +3008,8 @@
      "miner_total": 40320,
      "witness_yes": "6000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 283680,
+     "decision_point": 283680,
+     "decided_height": 283680,
      "state": "started",
      "lock_window": null
     },
@@ -2971,8 +3020,8 @@
      "miner_total": 40320,
      "witness_yes": "6000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 324000,
+     "decision_point": 324000,
+     "decided_height": 324000,
      "state": "failed",
      "lock_window": null
     },
@@ -2983,8 +3032,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 364320,
+     "decision_point": 364320,
+     "decided_height": 364320,
      "state": "failed",
      "lock_window": null
     },
@@ -2995,13 +3044,16 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 404640,
+     "decision_point": 404640,
+     "decided_height": 404640,
      "state": "failed",
      "lock_window": null
     }
    ],
-   "activation_height": null
+   "undecided_from": null,
+   "undecided_marks": "",
+   "activation_height": null,
+   "state_long_after": "failed"
   },
   {
    "label": "witnesses alone for the whole life: failed",
@@ -3016,7 +3068,8 @@
    "tag": "954d703530dc49918ad823afaf5ca68e",
    "initial": {
     "state": "defined",
-    "lock_window": null
+    "lock_window": null,
+    "lock_height": null
    },
    "windows": [
     {
@@ -3026,8 +3079,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 41760,
+     "decision_point": 41760,
+     "decided_height": 41760,
      "state": "defined",
      "lock_window": null
     },
@@ -3038,8 +3091,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 82080,
+     "decision_point": 82080,
+     "decided_height": 82080,
      "state": "defined",
      "lock_window": null
     },
@@ -3050,8 +3103,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 122400,
+     "decision_point": 122400,
+     "decided_height": 122400,
      "state": "started",
      "lock_window": null
     },
@@ -3062,8 +3115,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 162720,
+     "decision_point": 162720,
+     "decided_height": 162720,
      "state": "started",
      "lock_window": null
     },
@@ -3074,8 +3127,8 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 203040,
+     "decision_point": 203040,
+     "decided_height": 203040,
      "state": "started",
      "lock_window": null
     },
@@ -3086,8 +3139,8 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 243360,
+     "decision_point": 243360,
+     "decided_height": 243360,
      "state": "started",
      "lock_window": null
     },
@@ -3098,8 +3151,8 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 283680,
+     "decision_point": 283680,
+     "decided_height": 283680,
      "state": "started",
      "lock_window": null
     },
@@ -3110,8 +3163,8 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 324000,
+     "decision_point": 324000,
+     "decided_height": 324000,
      "state": "failed",
      "lock_window": null
     },
@@ -3122,8 +3175,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 364320,
+     "decision_point": 364320,
+     "decided_height": 364320,
      "state": "failed",
      "lock_window": null
     },
@@ -3134,152 +3187,16 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 404640,
+     "decision_point": 404640,
+     "decided_height": 404640,
      "state": "failed",
      "lock_window": null
     }
    ],
-   "activation_height": null
-  },
-  {
-   "label": "both pass but never below a finalized checkpoint: failed",
-   "params": "mainnet",
-   "deployment": {
-    "obip": 18,
-    "name": "example-a",
-    "start": 4,
-    "timeout": 8,
-    "delay": 1
-   },
-   "tag": "954d703530dc49918ad823afaf5ca68e",
-   "initial": {
-    "state": "defined",
-    "lock_window": null
-   },
-   "windows": [
-    {
-     "window": 0,
-     "marks": ".",
-     "miner_yes": 0,
-     "miner_total": 40320,
-     "witness_yes": "0",
-     "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 41760,
-     "state": "defined",
-     "lock_window": null
-    },
-    {
-     "window": 1,
-     "marks": ".",
-     "miner_yes": 0,
-     "miner_total": 40320,
-     "witness_yes": "0",
-     "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 82080,
-     "state": "defined",
-     "lock_window": null
-    },
-    {
-     "window": 2,
-     "marks": ".",
-     "miner_yes": 0,
-     "miner_total": 40320,
-     "witness_yes": "0",
-     "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 122400,
-     "state": "started",
-     "lock_window": null
-    },
-    {
-     "window": 3,
-     "marks": ".",
-     "miner_yes": 0,
-     "miner_total": 40320,
-     "witness_yes": "0",
-     "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 162720,
-     "state": "started",
-     "lock_window": null
-    },
-    {
-     "window": 4,
-     "marks": "f",
-     "miner_yes": 40320,
-     "miner_total": 40320,
-     "witness_yes": "9000000",
-     "witness_total": "9000000",
-     "final_ok": false,
-     "decision_height": 203040,
-     "state": "started",
-     "lock_window": null
-    },
-    {
-     "window": 5,
-     "marks": "f",
-     "miner_yes": 40320,
-     "miner_total": 40320,
-     "witness_yes": "9000000",
-     "witness_total": "9000000",
-     "final_ok": false,
-     "decision_height": 243360,
-     "state": "started",
-     "lock_window": null
-    },
-    {
-     "window": 6,
-     "marks": "f",
-     "miner_yes": 40320,
-     "miner_total": 40320,
-     "witness_yes": "9000000",
-     "witness_total": "9000000",
-     "final_ok": false,
-     "decision_height": 283680,
-     "state": "started",
-     "lock_window": null
-    },
-    {
-     "window": 7,
-     "marks": "f",
-     "miner_yes": 40320,
-     "miner_total": 40320,
-     "witness_yes": "9000000",
-     "witness_total": "9000000",
-     "final_ok": false,
-     "decision_height": 324000,
-     "state": "failed",
-     "lock_window": null
-    },
-    {
-     "window": 8,
-     "marks": ".",
-     "miner_yes": 0,
-     "miner_total": 40320,
-     "witness_yes": "0",
-     "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 364320,
-     "state": "failed",
-     "lock_window": null
-    },
-    {
-     "window": 9,
-     "marks": ".",
-     "miner_yes": 0,
-     "miner_total": 40320,
-     "witness_yes": "0",
-     "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 404640,
-     "state": "failed",
-     "lock_window": null
-    }
-   ],
-   "activation_height": null
+   "undecided_from": null,
+   "undecided_marks": "",
+   "activation_height": null,
+   "state_long_after": "failed"
   },
   {
    "label": "locks in at the last counting window",
@@ -3294,7 +3211,8 @@
    "tag": "954d703530dc49918ad823afaf5ca68e",
    "initial": {
     "state": "defined",
-    "lock_window": null
+    "lock_window": null,
+    "lock_height": null
    },
    "windows": [
     {
@@ -3304,8 +3222,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 41760,
+     "decision_point": 41760,
+     "decided_height": 41760,
      "state": "defined",
      "lock_window": null
     },
@@ -3316,8 +3234,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 82080,
+     "decision_point": 82080,
+     "decided_height": 82080,
      "state": "defined",
      "lock_window": null
     },
@@ -3328,8 +3246,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 122400,
+     "decision_point": 122400,
+     "decided_height": 122400,
      "state": "started",
      "lock_window": null
     },
@@ -3340,8 +3258,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 162720,
+     "decision_point": 162720,
+     "decided_height": 162720,
      "state": "started",
      "lock_window": null
     },
@@ -3352,8 +3270,8 @@
      "miner_total": 40320,
      "witness_yes": "6000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 203040,
+     "decision_point": 203040,
+     "decided_height": 203040,
      "state": "started",
      "lock_window": null
     },
@@ -3364,8 +3282,8 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 243360,
+     "decision_point": 243360,
+     "decided_height": 243360,
      "state": "started",
      "lock_window": null
     },
@@ -3376,8 +3294,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 283680,
+     "decision_point": 283680,
+     "decided_height": 283680,
      "state": "started",
      "lock_window": null
     },
@@ -3388,8 +3306,8 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 324000,
+     "decision_point": 324000,
+     "decided_height": 324000,
      "state": "locked_in",
      "lock_window": 7
     },
@@ -3400,8 +3318,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 364320,
+     "decision_point": 364320,
+     "decided_height": 364320,
      "state": "active",
      "lock_window": 7
     },
@@ -3412,13 +3330,16 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 404640,
+     "decision_point": 404640,
+     "decided_height": 404640,
      "state": "active",
      "lock_window": 7
     }
    ],
-   "activation_height": 364320
+   "undecided_from": null,
+   "undecided_marks": "",
+   "activation_height": 364320,
+   "state_long_after": "active"
   },
   {
    "label": "a pass after the timeout does not count",
@@ -3433,7 +3354,8 @@
    "tag": "954d703530dc49918ad823afaf5ca68e",
    "initial": {
     "state": "defined",
-    "lock_window": null
+    "lock_window": null,
+    "lock_height": null
    },
    "windows": [
     {
@@ -3443,8 +3365,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 41760,
+     "decision_point": 41760,
+     "decided_height": 41760,
      "state": "defined",
      "lock_window": null
     },
@@ -3455,8 +3377,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 82080,
+     "decision_point": 82080,
+     "decided_height": 82080,
      "state": "defined",
      "lock_window": null
     },
@@ -3467,8 +3389,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 122400,
+     "decision_point": 122400,
+     "decided_height": 122400,
      "state": "started",
      "lock_window": null
     },
@@ -3479,8 +3401,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 162720,
+     "decision_point": 162720,
+     "decided_height": 162720,
      "state": "started",
      "lock_window": null
     },
@@ -3491,8 +3413,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 203040,
+     "decision_point": 203040,
+     "decided_height": 203040,
      "state": "started",
      "lock_window": null
     },
@@ -3503,8 +3425,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 243360,
+     "decision_point": 243360,
+     "decided_height": 243360,
      "state": "started",
      "lock_window": null
     },
@@ -3515,8 +3437,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 283680,
+     "decision_point": 283680,
+     "decided_height": 283680,
      "state": "started",
      "lock_window": null
     },
@@ -3527,8 +3449,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 324000,
+     "decision_point": 324000,
+     "decided_height": 324000,
      "state": "failed",
      "lock_window": null
     },
@@ -3539,8 +3461,8 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 364320,
+     "decision_point": 364320,
+     "decided_height": 364320,
      "state": "failed",
      "lock_window": null
     },
@@ -3551,13 +3473,16 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 404640,
+     "decision_point": 404640,
+     "decided_height": 404640,
      "state": "failed",
      "lock_window": null
     }
    ],
-   "activation_height": null
+   "undecided_from": null,
+   "undecided_marks": "",
+   "activation_height": null,
+   "state_long_after": "failed"
   },
   {
    "label": "nothing ever signals: failed at the timeout",
@@ -3572,7 +3497,8 @@
    "tag": "954d703530dc49918ad823afaf5ca68e",
    "initial": {
     "state": "defined",
-    "lock_window": null
+    "lock_window": null,
+    "lock_height": null
    },
    "windows": [
     {
@@ -3582,8 +3508,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 41760,
+     "decision_point": 41760,
+     "decided_height": 41760,
      "state": "defined",
      "lock_window": null
     },
@@ -3594,8 +3520,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 82080,
+     "decision_point": 82080,
+     "decided_height": 82080,
      "state": "defined",
      "lock_window": null
     },
@@ -3606,8 +3532,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 122400,
+     "decision_point": 122400,
+     "decided_height": 122400,
      "state": "started",
      "lock_window": null
     },
@@ -3618,8 +3544,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 162720,
+     "decision_point": 162720,
+     "decided_height": 162720,
      "state": "started",
      "lock_window": null
     },
@@ -3630,8 +3556,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 203040,
+     "decision_point": 203040,
+     "decided_height": 203040,
      "state": "started",
      "lock_window": null
     },
@@ -3642,8 +3568,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 243360,
+     "decision_point": 243360,
+     "decided_height": 243360,
      "state": "started",
      "lock_window": null
     },
@@ -3654,8 +3580,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 283680,
+     "decision_point": 283680,
+     "decided_height": 283680,
      "state": "started",
      "lock_window": null
     },
@@ -3666,8 +3592,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 324000,
+     "decision_point": 324000,
+     "decided_height": 324000,
      "state": "failed",
      "lock_window": null
     },
@@ -3678,8 +3604,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 364320,
+     "decision_point": 364320,
+     "decided_height": 364320,
      "state": "failed",
      "lock_window": null
     },
@@ -3690,13 +3616,16 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 404640,
+     "decision_point": 404640,
+     "decided_height": 404640,
      "state": "failed",
      "lock_window": null
     }
    ],
-   "activation_height": null
+   "undecided_from": null,
+   "undecided_marks": "",
+   "activation_height": null,
+   "state_long_after": "failed"
   },
   {
    "label": "a delay of three windows",
@@ -3711,7 +3640,8 @@
    "tag": "62f69d05463e75f091fc08d9ceae46df",
    "initial": {
     "state": "defined",
-    "lock_window": null
+    "lock_window": null,
+    "lock_height": null
    },
    "windows": [
     {
@@ -3721,8 +3651,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 41760,
+     "decision_point": 41760,
+     "decided_height": 41760,
      "state": "defined",
      "lock_window": null
     },
@@ -3733,8 +3663,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 82080,
+     "decision_point": 82080,
+     "decided_height": 82080,
      "state": "defined",
      "lock_window": null
     },
@@ -3745,8 +3675,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 122400,
+     "decision_point": 122400,
+     "decided_height": 122400,
      "state": "started",
      "lock_window": null
     },
@@ -3757,8 +3687,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 162720,
+     "decision_point": 162720,
+     "decided_height": 162720,
      "state": "started",
      "lock_window": null
     },
@@ -3769,8 +3699,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 203040,
+     "decision_point": 203040,
+     "decided_height": 203040,
      "state": "started",
      "lock_window": null
     },
@@ -3781,8 +3711,8 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 243360,
+     "decision_point": 243360,
+     "decided_height": 243360,
      "state": "locked_in",
      "lock_window": 5
     },
@@ -3793,8 +3723,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 283680,
+     "decision_point": 283680,
+     "decided_height": 283680,
      "state": "locked_in",
      "lock_window": 5
     },
@@ -3805,8 +3735,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 324000,
+     "decision_point": 324000,
+     "decided_height": 324000,
      "state": "locked_in",
      "lock_window": 5
     },
@@ -3817,8 +3747,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 364320,
+     "decision_point": 364320,
+     "decided_height": 364320,
      "state": "active",
      "lock_window": 5
     },
@@ -3829,8 +3759,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 404640,
+     "decision_point": 404640,
+     "decided_height": 404640,
      "state": "active",
      "lock_window": 5
     },
@@ -3841,8 +3771,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 444960,
+     "decision_point": 444960,
+     "decided_height": 444960,
      "state": "active",
      "lock_window": 5
     },
@@ -3853,13 +3783,16 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 485280,
+     "decision_point": 485280,
+     "decided_height": 485280,
      "state": "active",
      "lock_window": 5
     }
    ],
-   "activation_height": 364320
+   "undecided_from": null,
+   "undecided_marks": "",
+   "activation_height": 364320,
+   "state_long_after": "active"
   },
   {
    "label": "after lock-in, later passing windows change nothing",
@@ -3874,7 +3807,8 @@
    "tag": "954d703530dc49918ad823afaf5ca68e",
    "initial": {
     "state": "defined",
-    "lock_window": null
+    "lock_window": null,
+    "lock_height": null
    },
    "windows": [
     {
@@ -3884,8 +3818,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 41760,
+     "decision_point": 41760,
+     "decided_height": 41760,
      "state": "defined",
      "lock_window": null
     },
@@ -3896,8 +3830,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 82080,
+     "decision_point": 82080,
+     "decided_height": 82080,
      "state": "defined",
      "lock_window": null
     },
@@ -3908,8 +3842,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 122400,
+     "decision_point": 122400,
+     "decided_height": 122400,
      "state": "started",
      "lock_window": null
     },
@@ -3920,8 +3854,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 162720,
+     "decision_point": 162720,
+     "decided_height": 162720,
      "state": "started",
      "lock_window": null
     },
@@ -3932,8 +3866,8 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 203040,
+     "decision_point": 203040,
+     "decided_height": 203040,
      "state": "locked_in",
      "lock_window": 4
     },
@@ -3944,8 +3878,8 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 243360,
+     "decision_point": 243360,
+     "decided_height": 243360,
      "state": "active",
      "lock_window": 4
     },
@@ -3956,8 +3890,8 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 283680,
+     "decision_point": 283680,
+     "decided_height": 283680,
      "state": "active",
      "lock_window": 4
     },
@@ -3968,8 +3902,8 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 324000,
+     "decision_point": 324000,
+     "decided_height": 324000,
      "state": "active",
      "lock_window": 4
     },
@@ -3980,8 +3914,8 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 364320,
+     "decision_point": 364320,
+     "decided_height": 364320,
      "state": "active",
      "lock_window": 4
     },
@@ -3992,13 +3926,16 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 404640,
+     "decision_point": 404640,
+     "decided_height": 404640,
      "state": "active",
      "lock_window": 4
     }
    ],
-   "activation_height": 243360
+   "undecided_from": null,
+   "undecided_marks": "",
+   "activation_height": 243360,
+   "state_long_after": "active"
   },
   {
    "label": "after lock-in, silence does not undo it",
@@ -4013,7 +3950,8 @@
    "tag": "954d703530dc49918ad823afaf5ca68e",
    "initial": {
     "state": "defined",
-    "lock_window": null
+    "lock_window": null,
+    "lock_height": null
    },
    "windows": [
     {
@@ -4023,8 +3961,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 41760,
+     "decision_point": 41760,
+     "decided_height": 41760,
      "state": "defined",
      "lock_window": null
     },
@@ -4035,8 +3973,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 82080,
+     "decision_point": 82080,
+     "decided_height": 82080,
      "state": "defined",
      "lock_window": null
     },
@@ -4047,8 +3985,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 122400,
+     "decision_point": 122400,
+     "decided_height": 122400,
      "state": "started",
      "lock_window": null
     },
@@ -4059,8 +3997,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 162720,
+     "decision_point": 162720,
+     "decided_height": 162720,
      "state": "started",
      "lock_window": null
     },
@@ -4071,8 +4009,8 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 203040,
+     "decision_point": 203040,
+     "decided_height": 203040,
      "state": "locked_in",
      "lock_window": 4
     },
@@ -4083,8 +4021,8 @@
      "miner_total": 40320,
      "witness_yes": "6000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 243360,
+     "decision_point": 243360,
+     "decided_height": 243360,
      "state": "active",
      "lock_window": 4
     },
@@ -4095,20 +4033,20 @@
      "miner_total": 40320,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 283680,
+     "decision_point": 283680,
+     "decided_height": 283680,
      "state": "active",
      "lock_window": 4
     },
     {
      "window": 7,
-     "marks": "f",
-     "miner_yes": 40320,
+     "marks": ".",
+     "miner_yes": 0,
      "miner_total": 40320,
-     "witness_yes": "9000000",
+     "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": false,
-     "decision_height": 324000,
+     "decision_point": 324000,
+     "decided_height": 324000,
      "state": "active",
      "lock_window": 4
     },
@@ -4119,8 +4057,8 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 364320,
+     "decision_point": 364320,
+     "decided_height": 364320,
      "state": "active",
      "lock_window": 4
     },
@@ -4131,13 +4069,16 @@
      "miner_total": 40320,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 404640,
+     "decision_point": 404640,
+     "decided_height": 404640,
      "state": "active",
      "lock_window": 4
     }
    ],
-   "activation_height": 243360
+   "undecided_from": null,
+   "undecided_marks": "",
+   "activation_height": 243360,
+   "state_long_after": "active"
   },
   {
    "label": "regtest clock",
@@ -4152,7 +4093,8 @@
    "tag": "91f52628c3d4184adfa99b4a04ad39a6",
    "initial": {
     "state": "started",
-    "lock_window": null
+    "lock_window": null,
+    "lock_height": null
    },
    "windows": [
     {
@@ -4162,8 +4104,8 @@
      "miner_total": 80,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 120,
+     "decision_point": 120,
+     "decided_height": 120,
      "state": "started",
      "lock_window": null
     },
@@ -4174,8 +4116,8 @@
      "miner_total": 80,
      "witness_yes": "9000000",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 200,
+     "decision_point": 200,
+     "decided_height": 200,
      "state": "locked_in",
      "lock_window": 1
     },
@@ -4186,8 +4128,8 @@
      "miner_total": 80,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 280,
+     "decision_point": 280,
+     "decided_height": 280,
      "state": "active",
      "lock_window": 1
     },
@@ -4198,8 +4140,8 @@
      "miner_total": 80,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 360,
+     "decision_point": 360,
+     "decided_height": 360,
      "state": "active",
      "lock_window": 1
     },
@@ -4210,8 +4152,8 @@
      "miner_total": 80,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 440,
+     "decision_point": 440,
+     "decided_height": 440,
      "state": "active",
      "lock_window": 1
     },
@@ -4222,13 +4164,623 @@
      "miner_total": 80,
      "witness_yes": "0",
      "witness_total": "9000000",
-     "final_ok": true,
-     "decision_height": 520,
+     "decision_point": 520,
+     "decided_height": 520,
      "state": "active",
      "lock_window": 1
     }
    ],
-   "activation_height": 280
+   "undecided_from": null,
+   "undecided_marks": "",
+   "activation_height": 280,
+   "state_long_after": "active"
+  },
+  {
+   "label": "the passing window is decided one block late: active one epoch later than on time",
+   "params": "mainnet",
+   "deployment": {
+    "obip": 18,
+    "name": "example-a",
+    "start": 4,
+    "timeout": 8,
+    "delay": 1
+   },
+   "tag": "954d703530dc49918ad823afaf5ca68e",
+   "initial": {
+    "state": "defined",
+    "lock_window": null,
+    "lock_height": null
+   },
+   "windows": [
+    {
+     "window": 0,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 41760,
+     "decided_height": 41760,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 1,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 82080,
+     "decided_height": 82080,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 2,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 122400,
+     "decided_height": 122400,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 3,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 162720,
+     "decided_height": 162720,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 4,
+     "marks": "P",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "decision_point": 203040,
+     "decided_height": 203041,
+     "state": "locked_in",
+     "lock_window": 4
+    },
+    {
+     "window": 5,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 243360,
+     "decided_height": 243360,
+     "state": "locked_in",
+     "lock_window": 4
+    },
+    {
+     "window": 6,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 283680,
+     "decided_height": 283680,
+     "state": "active",
+     "lock_window": 4
+    },
+    {
+     "window": 7,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 324000,
+     "decided_height": 324000,
+     "state": "active",
+     "lock_window": 4
+    },
+    {
+     "window": 8,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 364320,
+     "decided_height": 364320,
+     "state": "active",
+     "lock_window": 4
+    },
+    {
+     "window": 9,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 404640,
+     "decided_height": 404640,
+     "state": "active",
+     "lock_window": 4
+    }
+   ],
+   "undecided_from": null,
+   "undecided_marks": "",
+   "activation_height": 244080,
+   "state_long_after": "active"
+  },
+  {
+   "label": "the last counting window passes and is decided two windows late: locked in, not failed",
+   "params": "mainnet",
+   "deployment": {
+    "obip": 18,
+    "name": "example-a",
+    "start": 4,
+    "timeout": 8,
+    "delay": 1
+   },
+   "tag": "954d703530dc49918ad823afaf5ca68e",
+   "initial": {
+    "state": "defined",
+    "lock_window": null,
+    "lock_height": null
+   },
+   "windows": [
+    {
+     "window": 0,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 41760,
+     "decided_height": 41760,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 1,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 82080,
+     "decided_height": 82080,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 2,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 122400,
+     "decided_height": 122400,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 3,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 162720,
+     "decided_height": 162720,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 4,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 203040,
+     "decided_height": 203040,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 5,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 243360,
+     "decided_height": 243360,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 6,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 283680,
+     "decided_height": 283680,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 7,
+     "marks": "P",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "decision_point": 324000,
+     "decided_height": 404640,
+     "state": "locked_in",
+     "lock_window": 7
+    },
+    {
+     "window": 8,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 364320,
+     "decided_height": 404640,
+     "state": "locked_in",
+     "lock_window": 7
+    },
+    {
+     "window": 9,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 404640,
+     "decided_height": 404640,
+     "state": "locked_in",
+     "lock_window": 7
+    },
+    {
+     "window": 10,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 444960,
+     "decided_height": 444960,
+     "state": "active",
+     "lock_window": 7
+    },
+    {
+     "window": 11,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 485280,
+     "decided_height": 485280,
+     "state": "active",
+     "lock_window": 7
+    }
+   ],
+   "undecided_from": null,
+   "undecided_marks": "",
+   "activation_height": 444960,
+   "state_long_after": "active"
+  },
+  {
+   "label": "a window without a pass decided late: the failure comes late, and nothing else changes",
+   "params": "mainnet",
+   "deployment": {
+    "obip": 18,
+    "name": "example-a",
+    "start": 4,
+    "timeout": 8,
+    "delay": 1
+   },
+   "tag": "954d703530dc49918ad823afaf5ca68e",
+   "initial": {
+    "state": "defined",
+    "lock_window": null,
+    "lock_height": null
+   },
+   "windows": [
+    {
+     "window": 0,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 41760,
+     "decided_height": 41760,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 1,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 82080,
+     "decided_height": 82080,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 2,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 122400,
+     "decided_height": 122400,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 3,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 162720,
+     "decided_height": 162720,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 4,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 203040,
+     "decided_height": 203040,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 5,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 243360,
+     "decided_height": 364320,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 6,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 283680,
+     "decided_height": 364320,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 7,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 324000,
+     "decided_height": 364320,
+     "state": "failed",
+     "lock_window": null
+    },
+    {
+     "window": 8,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 364320,
+     "decided_height": 364320,
+     "state": "failed",
+     "lock_window": null
+    },
+    {
+     "window": 9,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 404640,
+     "decided_height": 404640,
+     "state": "failed",
+     "lock_window": null
+    }
+   ],
+   "undecided_from": null,
+   "undecided_marks": "",
+   "activation_height": null,
+   "state_long_after": "failed"
+  },
+  {
+   "label": "finality stalls for good after a passing window: nothing is decided, nothing locks in, nothing fails",
+   "params": "mainnet",
+   "deployment": {
+    "obip": 18,
+    "name": "example-a",
+    "start": 4,
+    "timeout": 8,
+    "delay": 1
+   },
+   "tag": "954d703530dc49918ad823afaf5ca68e",
+   "initial": {
+    "state": "defined",
+    "lock_window": null,
+    "lock_height": null
+   },
+   "windows": [
+    {
+     "window": 0,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 41760,
+     "decided_height": 41760,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 1,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 82080,
+     "decided_height": 82080,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 2,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 122400,
+     "decided_height": 122400,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 3,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 162720,
+     "decided_height": 162720,
+     "state": "started",
+     "lock_window": null
+    }
+   ],
+   "undecided_from": 4,
+   "undecided_marks": "PPPP..",
+   "activation_height": null,
+   "state_long_after": "started"
+  },
+  {
+   "label": "finality stalls after the lock-in: the activation height does not move",
+   "params": "mainnet",
+   "deployment": {
+    "obip": 18,
+    "name": "example-a",
+    "start": 4,
+    "timeout": 8,
+    "delay": 1
+   },
+   "tag": "954d703530dc49918ad823afaf5ca68e",
+   "initial": {
+    "state": "defined",
+    "lock_window": null,
+    "lock_height": null
+   },
+   "windows": [
+    {
+     "window": 0,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 41760,
+     "decided_height": 41760,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 1,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 82080,
+     "decided_height": 82080,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 2,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 122400,
+     "decided_height": 122400,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 3,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "decision_point": 162720,
+     "decided_height": 162720,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 4,
+     "marks": "P",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "decision_point": 203040,
+     "decided_height": 203040,
+     "state": "locked_in",
+     "lock_window": 4
+    }
+   ],
+   "undecided_from": 5,
+   "undecided_marks": ".....",
+   "activation_height": 243360,
+   "state_long_after": "active"
   }
  ],
  "signals": [
@@ -4261,8 +4813,7 @@
      "states": {
       "example-a": "defined",
       "example-b": "defined"
-     },
-     "rules_id": "59c21ecda6434ed4b34712eea3d5784f29b730d08632ce49f19904e86c40949d"
+     }
     },
     {
      "height": 161280,
@@ -4273,8 +4824,7 @@
      "states": {
       "example-a": "started",
       "example-b": "defined"
-     },
-     "rules_id": "59c21ecda6434ed4b34712eea3d5784f29b730d08632ce49f19904e86c40949d"
+     }
     },
     {
      "height": 201600,
@@ -4285,8 +4835,7 @@
      "states": {
       "example-a": "started",
       "example-b": "started"
-     },
-     "rules_id": "59c21ecda6434ed4b34712eea3d5784f29b730d08632ce49f19904e86c40949d"
+     }
     },
     {
      "height": 243359,
@@ -4297,8 +4846,7 @@
      "states": {
       "example-a": "started",
       "example-b": "started"
-     },
-     "rules_id": "59c21ecda6434ed4b34712eea3d5784f29b730d08632ce49f19904e86c40949d"
+     }
     },
     {
      "height": 243360,
@@ -4309,8 +4857,7 @@
      "states": {
       "example-a": "locked_in",
       "example-b": "started"
-     },
-     "rules_id": "59c21ecda6434ed4b34712eea3d5784f29b730d08632ce49f19904e86c40949d"
+     }
     },
     {
      "height": 283680,
@@ -4321,8 +4868,7 @@
      "states": {
       "example-a": "active",
       "example-b": "started"
-     },
-     "rules_id": "2df5e8d29c8731a297dc0452f9977178b6d6b54870fc904350004eb4b58565f4"
+     }
     },
     {
      "height": 362880,
@@ -4333,30 +4879,345 @@
      "states": {
       "example-a": "active",
       "example-b": "started"
-     },
-     "rules_id": "2df5e8d29c8731a297dc0452f9977178b6d6b54870fc904350004eb4b58565f4"
-    }
-   ],
-   "unknown_tags": [
-    {
-     "window": 5,
-     "passing_tags": [
-      "954d703530dc49918ad823afaf5ca68e",
-      "bd73e052238c8c9fccc08b0102d3a8c3"
-     ],
-     "unknown": [
-      "bd73e052238c8c9fccc08b0102d3a8c3"
-     ]
-    },
-    {
-     "window": 2,
-     "passing_tags": [
-      "954d703530dc49918ad823afaf5ca68e",
-      "bd73e052238c8c9fccc08b0102d3a8c3"
-     ],
-     "unknown": []
+     }
     }
    ]
+  }
+ ],
+ "votes": {
+  "params": "mainnet",
+  "deployment": {
+   "obip": 18,
+   "name": "example-a",
+   "start": 4,
+   "timeout": 8,
+   "delay": 1
+  },
+  "activation_height": 243360,
+  "tag_vote_config": "OBB/activation/vote-config",
+  "blocks": [
+   {
+    "height": 243359,
+    "rules_id": "59c21ecda6434ed4b34712eea3d5784f29b730d08632ce49f19904e86c40949d",
+    "rules_id_of_a_node_without_the_deployment": "59c21ecda6434ed4b34712eea3d5784f29b730d08632ce49f19904e86c40949d"
+   },
+   {
+    "height": 243360,
+    "rules_id": "2df5e8d29c8731a297dc0452f9977178b6d6b54870fc904350004eb4b58565f4",
+    "rules_id_of_a_node_without_the_deployment": "59c21ecda6434ed4b34712eea3d5784f29b730d08632ce49f19904e86c40949d"
+   },
+   {
+    "height": 243361,
+    "rules_id": "2df5e8d29c8731a297dc0452f9977178b6d6b54870fc904350004eb4b58565f4",
+    "rules_id_of_a_node_without_the_deployment": "59c21ecda6434ed4b34712eea3d5784f29b730d08632ce49f19904e86c40949d"
+   }
+  ],
+  "votes": [
+   {
+    "label": "target one firm slot below the activation",
+    "target_slot": 243300,
+    "target_height": 243299,
+    "config_id": "a34cc75a6a096c76f73c2a5ecb72f69c01406aa2ac71a4b134e063df340fa50f",
+    "rules_id": "59c21ecda6434ed4b34712eea3d5784f29b730d08632ce49f19904e86c40949d",
+    "vote_config_id": "6113b0b38377753239d984cd1f101973c4a665dc28745ef2a2387c0ae7a83781",
+    "vote_config_id_of_a_node_without_the_deployment": "6113b0b38377753239d984cd1f101973c4a665dc28745ef2a2387c0ae7a83781"
+   },
+   {
+    "label": "target slot equal to the activation height: it names the last block of the old rules",
+    "target_slot": 243360,
+    "target_height": 243359,
+    "config_id": "a34cc75a6a096c76f73c2a5ecb72f69c01406aa2ac71a4b134e063df340fa50f",
+    "rules_id": "59c21ecda6434ed4b34712eea3d5784f29b730d08632ce49f19904e86c40949d",
+    "vote_config_id": "6113b0b38377753239d984cd1f101973c4a665dc28745ef2a2387c0ae7a83781",
+    "vote_config_id_of_a_node_without_the_deployment": "6113b0b38377753239d984cd1f101973c4a665dc28745ef2a2387c0ae7a83781"
+   },
+   {
+    "label": "first confirmation target above the activation, the old configuration still in force",
+    "target_slot": 243370,
+    "target_height": 243369,
+    "config_id": "a34cc75a6a096c76f73c2a5ecb72f69c01406aa2ac71a4b134e063df340fa50f",
+    "rules_id": "2df5e8d29c8731a297dc0452f9977178b6d6b54870fc904350004eb4b58565f4",
+    "vote_config_id": "79d500ccb2e72241d74c391ebb0468675e77cf7cfd54eccc87c05848ad35999c",
+    "vote_config_id_of_a_node_without_the_deployment": "6113b0b38377753239d984cd1f101973c4a665dc28745ef2a2387c0ae7a83781"
+   },
+   {
+    "label": "first firm target above the activation, the old configuration still in force",
+    "target_slot": 243420,
+    "target_height": 243419,
+    "config_id": "a34cc75a6a096c76f73c2a5ecb72f69c01406aa2ac71a4b134e063df340fa50f",
+    "rules_id": "2df5e8d29c8731a297dc0452f9977178b6d6b54870fc904350004eb4b58565f4",
+    "vote_config_id": "79d500ccb2e72241d74c391ebb0468675e77cf7cfd54eccc87c05848ad35999c",
+    "vote_config_id_of_a_node_without_the_deployment": "6113b0b38377753239d984cd1f101973c4a665dc28745ef2a2387c0ae7a83781"
+   },
+   {
+    "label": "the same target after the handoff: the configuration changed, the rule set did not",
+    "target_slot": 243420,
+    "target_height": 243419,
+    "config_id": "35ea96dcc0e4668fe08ec0f6997fe64e330724c5ce056c66443d2f599f00aba0",
+    "rules_id": "2df5e8d29c8731a297dc0452f9977178b6d6b54870fc904350004eb4b58565f4",
+    "vote_config_id": "4590f9f76541c388b77b973283d3a2838264100bf21e08998f1e875121c90c51",
+    "vote_config_id_of_a_node_without_the_deployment": "1f4b6e670251dc0f4253400d50f102cbf3ad85dee16be54b627e36ca034a9be5"
+   }
+  ]
+ },
+ "halt": [
+  {
+   "label": "a node without example-a: its tag and an unknown tag pass window 5",
+   "params": "mainnet",
+   "table": [],
+   "acknowledged": [],
+   "decided_heights": [
+    41760,
+    82080,
+    122400,
+    162720,
+    203040,
+    243360,
+    283680,
+    324000
+   ],
+   "passing_tags": {
+    "5": [
+     "954d703530dc49918ad823afaf5ca68e",
+     "bd73e052238c8c9fccc08b0102d3a8c3"
+    ]
+   },
+   "unknown_passes": [
+    {
+     "window": 5,
+     "tag": "954d703530dc49918ad823afaf5ca68e",
+     "halt_height": 283680
+    },
+    {
+     "window": 5,
+     "tag": "bd73e052238c8c9fccc08b0102d3a8c3",
+     "halt_height": 283680
+    }
+   ],
+   "halt_height": 283680,
+   "accepts": {
+    "283679": true,
+    "283680": false
+   }
+  },
+  {
+   "label": "a node with example-a: one unknown tag passes window 5",
+   "params": "mainnet",
+   "table": [
+    {
+     "obip": 18,
+     "name": "example-a",
+     "start": 4,
+     "timeout": 8,
+     "delay": 1
+    }
+   ],
+   "acknowledged": [],
+   "decided_heights": [
+    41760,
+    82080,
+    122400,
+    162720,
+    203040,
+    243360,
+    283680,
+    324000
+   ],
+   "passing_tags": {
+    "5": [
+     "954d703530dc49918ad823afaf5ca68e",
+     "bd73e052238c8c9fccc08b0102d3a8c3"
+    ]
+   },
+   "unknown_passes": [
+    {
+     "window": 5,
+     "tag": "bd73e052238c8c9fccc08b0102d3a8c3",
+     "halt_height": 283680
+    }
+   ],
+   "halt_height": 283680,
+   "accepts": {
+    "283679": true,
+    "283680": false
+   }
+  },
+  {
+   "label": "the same, the window decided one block late: the halt is one epoch later",
+   "params": "mainnet",
+   "table": [
+    {
+     "obip": 18,
+     "name": "example-a",
+     "start": 4,
+     "timeout": 8,
+     "delay": 1
+    }
+   ],
+   "acknowledged": [],
+   "decided_heights": [
+    41760,
+    82080,
+    122400,
+    162720,
+    203040,
+    243361,
+    283681,
+    324001
+   ],
+   "passing_tags": {
+    "5": [
+     "954d703530dc49918ad823afaf5ca68e",
+     "bd73e052238c8c9fccc08b0102d3a8c3"
+    ]
+   },
+   "unknown_passes": [
+    {
+     "window": 5,
+     "tag": "bd73e052238c8c9fccc08b0102d3a8c3",
+     "halt_height": 284400
+    }
+   ],
+   "halt_height": 284400,
+   "accepts": {
+    "284399": true,
+    "284400": false
+   }
+  },
+  {
+   "label": "the operator acknowledged the unknown tag",
+   "params": "mainnet",
+   "table": [
+    {
+     "obip": 18,
+     "name": "example-a",
+     "start": 4,
+     "timeout": 8,
+     "delay": 1
+    }
+   ],
+   "acknowledged": [
+    "bd73e052238c8c9fccc08b0102d3a8c3"
+   ],
+   "decided_heights": [
+    41760,
+    82080,
+    122400,
+    162720,
+    203040,
+    243360,
+    283680,
+    324000
+   ],
+   "passing_tags": {
+    "5": [
+     "954d703530dc49918ad823afaf5ca68e",
+     "bd73e052238c8c9fccc08b0102d3a8c3"
+    ]
+   },
+   "unknown_passes": [
+    {
+     "window": 5,
+     "tag": "bd73e052238c8c9fccc08b0102d3a8c3",
+     "halt_height": 283680
+    }
+   ],
+   "halt_height": null,
+   "accepts": null
+  },
+  {
+   "label": "the node without example-a acknowledged one of the two tags only",
+   "params": "mainnet",
+   "table": [],
+   "acknowledged": [
+    "bd73e052238c8c9fccc08b0102d3a8c3"
+   ],
+   "decided_heights": [
+    41760,
+    82080,
+    122400,
+    162720,
+    203040,
+    243360,
+    283680,
+    324000
+   ],
+   "passing_tags": {
+    "5": [
+     "954d703530dc49918ad823afaf5ca68e",
+     "bd73e052238c8c9fccc08b0102d3a8c3"
+    ]
+   },
+   "unknown_passes": [
+    {
+     "window": 5,
+     "tag": "954d703530dc49918ad823afaf5ca68e",
+     "halt_height": 283680
+    },
+    {
+     "window": 5,
+     "tag": "bd73e052238c8c9fccc08b0102d3a8c3",
+     "halt_height": 283680
+    }
+   ],
+   "halt_height": 283680,
+   "accepts": {
+    "283679": true,
+    "283680": false
+   }
+  },
+  {
+   "label": "the same tags pass in window 2, below the quiet time: no definition can count it",
+   "params": "mainnet",
+   "table": [],
+   "acknowledged": [],
+   "decided_heights": [
+    41760,
+    82080,
+    122400,
+    162720,
+    203040,
+    243360,
+    283680,
+    324000
+   ],
+   "passing_tags": {
+    "2": [
+     "954d703530dc49918ad823afaf5ca68e",
+     "bd73e052238c8c9fccc08b0102d3a8c3"
+    ]
+   },
+   "unknown_passes": [],
+   "halt_height": null,
+   "accepts": null
+  },
+  {
+   "label": "nothing unknown passes",
+   "params": "mainnet",
+   "table": [
+    {
+     "obip": 18,
+     "name": "example-a",
+     "start": 4,
+     "timeout": 8,
+     "delay": 1
+    }
+   ],
+   "acknowledged": [],
+   "decided_heights": [
+    41760,
+    82080,
+    122400,
+    162720,
+    203040,
+    243360,
+    283680,
+    324000
+   ],
+   "passing_tags": {},
+   "unknown_passes": [],
+   "halt_height": null,
+   "accepts": null
   }
  ]
 }
