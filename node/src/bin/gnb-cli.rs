@@ -561,7 +561,13 @@ fn main() {
         // ── Multisig / timelock policies (core::policy) ────────────
         "pubkey" => {
             require_params(params, 1, "pubkey <wallet.json>");
-            let kp = load_keypair(params[0], stated_network);
+            // The password comes from the prompt, or, as for `keycheck`,
+            // from GNB_WALLET_PASSWORD_FILE / GNB_WALLET_PASSWORD: the line
+            // that prints the founder public key of the genesis ledger
+            // (docs/OBENBLOCK-GENESIS.md, "Founder key") is run by a test on
+            // a keystore a Bloch tool wrote (node/tests/obb_founder_vesting.rs).
+            // Nothing is written: a version-2 file is not rewritten here.
+            let kp = open_keypair(params[0], stated_network, unattended_wallet_password());
             println!("{}", hex::encode(&kp.public_key));
             return;
         }

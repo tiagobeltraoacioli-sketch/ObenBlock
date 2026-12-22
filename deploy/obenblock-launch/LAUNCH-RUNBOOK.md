@@ -113,7 +113,12 @@ rotation of step 8.
    ./obb-launch.sh founder-key founder-pubkey.hex
    ```
 
-   The step refuses any key that does not hash to the pinned key hash.
+   The first line reads the keystore and changes nothing; `--mainnet` is
+   needed for a keystore a Bloch tool wrote (version 2). To check the file
+   before that, offline: `gnb-cli --chain obenblock --mainnet keycheck
+   <keystore.json>` must print that address and `stored key matches the
+   address: yes`. The step refuses any key that does not hash to the pinned
+   key hash (`e986db5149cff7499b282a048272a09aff0af4ff`).
    Commit the file it names. Until this is done the genesis step, the
    build step and a mainnet node all refuse (docs/OBENBLOCK-GENESIS.md,
    "Founder key"). The rehearsal below runs either way.

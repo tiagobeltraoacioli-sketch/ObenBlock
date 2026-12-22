@@ -105,6 +105,13 @@ It asks for the password on the terminal and prints the public key, in hex,
 on standard output. `--mainnet` is there because a keystore written by a
 Bloch tool (version 2) does not authenticate its network, so the tool opens
 it only for a stated one. The command reads the file and changes nothing.
+The same file can be checked first, offline, with
+`gnb-cli --chain obenblock --mainnet keycheck <keystore.json>` (RUNNING.md,
+"Checking a wallet file offline"): it must print the address
+`obb1qe986db5149cff7499b282a048272a09aff0af4ff84242073` and
+`stored key matches the address: yes`. A test runs the `pubkey` line on a
+keystore the Bloch command-line wallet wrote (a test key:
+`node/tests/obb_founder_vesting.rs`).
 Save the output to a file and write it into the tree (the tool checks that it hashes to the
 pinned key hash and refuses any other key):
 

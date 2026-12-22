@@ -359,3 +359,79 @@ fn a_first_boot_writes_the_founder_tranches_and_no_former_output() {
     assert!(format!("{err:?}").contains("non-final: locktime 1138800 > block height 1"), "{err:?}");
     assert!(n.store.get_utxo(&t.txid, t.vout).unwrap().is_some(), "still locked");
 }
+
+/// The one line the owner runs for the pending founder public key,
+/// `gnb-cli --chain obenblock --mainnet pubkey <keystore.json>`, on the only
+/// kind of single-key file a Bloch tool writes: a version-2 keystore. The
+/// file is the one the Bloch command-line wallet itself wrote (a TEST KEY
+/// with a published password: `crates/gnb-crypto/tests/vectors/
+/// keystore-fixtures`, KEYSTORE-FIXTURES.md). Nobody's real keystore is read.
+///
+/// The command prints the full public key and nothing else on standard
+/// output, the key is the key of the file's address, the file is not
+/// changed, and the key-file rule of the genesis ledger accepts that key
+/// under its own key hash and under no other.
+#[test]
+fn the_owner_command_prints_the_public_key_of_a_bloch_keystore_and_changes_nothing() {
+    use std::process::{Command, Stdio};
+    const KEY_HASH: &str = "4c2c19d8ea9945bc1c9799a9ea958df76a3e45a6";
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../crates/gnb-crypto/tests/vectors/keystore-fixtures/bloch-cli-keystore-v2.json");
+    let dir = tempfile::tempdir().unwrap();
+    let wallet = dir.path().join("keystore.json");
+    let original = std::fs::read(&fixture).expect("the Bloch keystore fixture");
+    std::fs::write(&wallet, &original).unwrap();
+    let password_dir = tempfile::tempdir().unwrap();
+    let password = password_dir.path().join("password.txt");
+    std::fs::write(&password, "Testpassword1!\n").unwrap();
+    let run = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_gnb-cli"))
+            .args(flags).arg("pubkey").arg(&wallet)
+            .env_remove("GNB_RPC_API_KEY").env_remove("GNB_WALLET_PASSWORD")
+            .env("GNB_WALLET_PASSWORD_FILE", &password)
+            .stdin(Stdio::null())
+            .output().expect("run gnb-cli")
+    };
+    let untouched = |what: &str| {
+        assert_eq!(std::fs::read(&wallet).unwrap(), original, "{what}: the keystore changed");
+        let names: Vec<String> = std::fs::read_dir(dir.path()).unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, vec!["keystore.json".to_string()], "{what}: a file was written beside the keystore");
+    };
+
+    // The documented line.
+    let out = run(&["--chain", "obenblock", "--mainnet"]);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "the documented command failed: {stderr}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 1, "one line on standard output: the key");
+    let line = stdout.trim_end_matches('\n');
+    assert!(line.bytes().all(|b| b.is_ascii_hexdigit()), "hex only");
+    let key = hex::decode(line).unwrap();
+    assert_eq!(key.len(), 3_749, "an enveloped hybrid public key");
+    assert_eq!(&key[..4], &[0xb1, 0x0c, 0x01, 0x00], "suite header of the hybrid key");
+    let hash: [u8; 20] = Sha3_256::digest(&key)[..20].try_into().unwrap();
+    assert_eq!(hex::encode(hash), KEY_HASH, "it is the key of the address the file records");
+    assert!(String::from_utf8_lossy(&original).contains(&format!("bloch1q{KEY_HASH}")), "the file names its bloch1q address");
+    untouched("pubkey");
+
+    // The same line is in every refusal that asks for the key.
+    let asks = core::genesis::launch_refusal(ChainId::ObenBlockMainnet).expect("the mainnet founder key is pending");
+    assert!(asks.contains("`gnb-cli --chain obenblock --mainnet pubkey <keystore.json>`"), "{asks}");
+
+    // The key file of the genesis ledger takes a key only under its own key
+    // hash: this key is not the founder key of ObenBlock mainnet.
+    let spec = format!("{{\"founder\": \"{line}\"}}");
+    assert_eq!(vesting::parse_spec(&spec, &hash).expect("the key under its own hash"), key);
+    let refused = vesting::parse_spec(&spec, &vesting::OBB_MAINNET_FOUNDER_KEY_HASH).unwrap_err();
+    assert!(refused.contains(KEY_HASH) && refused.contains("e986db5149cff7499b282a048272a09aff0af4ff"), "{refused}");
+
+    // Without the network a version-2 file is not opened, and the message
+    // says which flag is missing.
+    let out = run(&["--chain", "obenblock"]);
+    assert!(!out.status.success(), "a version-2 keystore opened without a stated network");
+    assert!(out.stdout.is_empty(), "no key printed");
+    let why = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(why.contains("--mainnet"), "{why}");
+    untouched("pubkey without a network");
+}
