@@ -1,5 +1,5 @@
 {
- "format": "obb-activation-vectors-v3",
+ "format": "obb-activation-vectors-v4",
  "description": "ObenBlock activation of consensus changes (docs/DESIGN-obenblock-activation.md; reference/obb_activation.py)",
  "constants": {
   "signal_slots": 2,
@@ -13,6 +13,9 @@
   "tag_rules": "OBB/activation/rules",
   "tag_vote_config": "OBB/activation/vote-config",
   "tag_test": "OBB/activation/test-tag",
+  "tag_spec_params": "OBB/activation/spec/params",
+  "tag_spec_text": "OBB/activation/spec/text",
+  "spec_hash_bytes": 32,
   "params": {
    "mainnet": {
     "chain_id": 1329725441,
@@ -53,7 +56,8 @@
   "witness weights and sums are decimal strings: a weight and the total of one configuration fit u128, the sums over a window and the threshold products need 256-bit integers",
   "tags and signal fields are hex; a tag absent from a tally counts 0",
   "timeline marks: P both pass, m miners only, w witnesses only, . neither",
-  "a checkpoint is a slot: slot c names the selected-chain block at height c - 1"
+  "a checkpoint is a slot: slot c names the selected-chain block at height c - 1",
+  "every deployment carries spec_hash (hex); the example deployments use the text form over a demo label"
  ],
  "heights": [
   {
@@ -2371,10 +2375,11 @@
      "name": "example-a",
      "start": 4,
      "timeout": 8,
-     "delay": 1
+     "delay": 1,
+     "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
     },
-    "id": "954d703530dc49918ad823afaf5ca68eb671a5a2f0d0e577a499281d33aa2ec6",
-    "tag": "954d703530dc49918ad823afaf5ca68e"
+    "id": "914c3658c1b5920bdba7f721d652b64771023a6e677ab87ea62bdefe97fdd2e7",
+    "tag": "914c3658c1b5920bdba7f721d652b647"
    },
    {
     "deployment": {
@@ -2382,10 +2387,11 @@
      "name": "example-b",
      "start": 10,
      "timeout": 62,
-     "delay": 26
+     "delay": 26,
+     "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
     },
-    "id": "1e7bb68f4c78b27a98a25a2aeb5f3f90ef6ed3baf8bdac73a0e8eb833224ac0d",
-    "tag": "1e7bb68f4c78b27a98a25a2aeb5f3f90"
+    "id": "ed30178e8342f104a5f1f19d0613c19072b3eade171ef09e8a5455cb1038f31a",
+    "tag": "ed30178e8342f104a5f1f19d0613c190"
    },
    {
     "deployment": {
@@ -2393,10 +2399,11 @@
      "name": "example-c",
      "start": 9,
      "timeout": 13,
-     "delay": 2
+     "delay": 2,
+     "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
     },
-    "id": "d2bc0b619b793a0b0eb5e03b5dc031c2e53abc3dfc9cb228fbec5e2ac19c5db5",
-    "tag": "d2bc0b619b793a0b0eb5e03b5dc031c2"
+    "id": "9cf042d0b5e7c7578d3ff0d58488cfd3d9732b93628ca765c208e241fcd7d77d",
+    "tag": "9cf042d0b5e7c7578d3ff0d58488cfd3"
    }
   ],
   "invalid": [
@@ -2406,7 +2413,8 @@
      "name": "process",
      "start": 4,
      "timeout": 8,
-     "delay": 1
+     "delay": 1,
+     "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
     },
     "error": "deployment-obip"
    },
@@ -2416,7 +2424,8 @@
      "name": "",
      "start": 4,
      "timeout": 8,
-     "delay": 1
+     "delay": 1,
+     "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
     },
     "error": "deployment-name"
    },
@@ -2426,7 +2435,8 @@
      "name": "Upper",
      "start": 4,
      "timeout": 8,
-     "delay": 1
+     "delay": 1,
+     "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
     },
     "error": "deployment-name"
    },
@@ -2436,7 +2446,8 @@
      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
      "start": 4,
      "timeout": 8,
-     "delay": 1
+     "delay": 1,
+     "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
     },
     "error": "deployment-name"
    },
@@ -2446,7 +2457,8 @@
      "name": "x",
      "start": 3,
      "timeout": 8,
-     "delay": 1
+     "delay": 1,
+     "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
     },
     "error": "deployment-quiet"
    },
@@ -2456,7 +2468,8 @@
      "name": "x",
      "start": 4,
      "timeout": 7,
-     "delay": 1
+     "delay": 1,
+     "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
     },
     "error": "deployment-life"
    },
@@ -2466,7 +2479,8 @@
      "name": "x",
      "start": 4,
      "timeout": 57,
-     "delay": 1
+     "delay": 1,
+     "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
     },
     "error": "deployment-life"
    },
@@ -2476,7 +2490,8 @@
      "name": "x",
      "start": 4,
      "timeout": 8,
-     "delay": 0
+     "delay": 0,
+     "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
     },
     "error": "deployment-delay"
    },
@@ -2486,9 +2501,43 @@
      "name": "x",
      "start": 4,
      "timeout": 8,
-     "delay": 27
+     "delay": 27,
+     "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
     },
     "error": "deployment-delay"
+   },
+   {
+    "deployment": {
+     "obip": 18,
+     "name": "x",
+     "start": 4,
+     "timeout": 8,
+     "delay": 1,
+     "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1"
+    },
+    "error": "deployment-spec"
+   },
+   {
+    "deployment": {
+     "obip": 18,
+     "name": "x",
+     "start": 4,
+     "timeout": 8,
+     "delay": 1,
+     "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e700"
+    },
+    "error": "deployment-spec"
+   },
+   {
+    "deployment": {
+     "obip": 18,
+     "name": "x",
+     "start": 4,
+     "timeout": 8,
+     "delay": 1,
+     "spec_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "error": "deployment-spec"
    }
   ],
   "tables": [
@@ -2500,21 +2549,24 @@
       "name": "example-a",
       "start": 4,
       "timeout": 8,
-      "delay": 1
+      "delay": 1,
+      "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
      },
      {
       "obip": 19,
       "name": "example-b",
       "start": 10,
       "timeout": 62,
-      "delay": 26
+      "delay": 26,
+      "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
      },
      {
       "obip": 20,
       "name": "example-c",
       "start": 9,
       "timeout": 13,
-      "delay": 2
+      "delay": 2,
+      "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
      }
     ],
     "error": null
@@ -2527,21 +2579,24 @@
       "name": "example-a",
       "start": 4,
       "timeout": 8,
-      "delay": 1
+      "delay": 1,
+      "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
      },
      {
       "obip": 21,
       "name": "y",
       "start": 4,
       "timeout": 8,
-      "delay": 1
+      "delay": 1,
+      "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
      },
      {
       "obip": 22,
       "name": "z",
       "start": 7,
       "timeout": 11,
-      "delay": 1
+      "delay": 1,
+      "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
      }
     ],
     "error": "table-slots"
@@ -2554,21 +2609,24 @@
       "name": "example-a",
       "start": 4,
       "timeout": 8,
-      "delay": 1
+      "delay": 1,
+      "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
      },
      {
       "obip": 21,
       "name": "y",
       "start": 4,
       "timeout": 8,
-      "delay": 1
+      "delay": 1,
+      "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
      },
      {
       "obip": 22,
       "name": "z",
       "start": 8,
       "timeout": 12,
-      "delay": 1
+      "delay": 1,
+      "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
      }
     ],
     "error": null
@@ -2581,14 +2639,38 @@
       "name": "example-a",
       "start": 4,
       "timeout": 8,
-      "delay": 1
+      "delay": 1,
+      "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
      },
      {
       "obip": 21,
       "name": "example-a",
       "start": 9,
       "timeout": 13,
-      "delay": 1
+      "delay": 1,
+      "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
+     }
+    ],
+    "error": "table-name"
+   },
+   {
+    "label": "one definition under two specifications",
+    "table": [
+     {
+      "obip": 18,
+      "name": "example-a",
+      "start": 4,
+      "timeout": 8,
+      "delay": 1,
+      "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
+     },
+     {
+      "obip": 18,
+      "name": "example-a",
+      "start": 4,
+      "timeout": 8,
+      "delay": 1,
+      "spec_hash": "963fc2274d67e85b2aa78ce1c2d4fd18ebf68a506fa47e5fea312b4d4d69e2ff"
      }
     ],
     "error": "table-name"
@@ -2603,21 +2685,21 @@
     "active": [
      "example-a"
     ],
-    "rules_id": "2df5e8d29c8731a297dc0452f9977178b6d6b54870fc904350004eb4b58565f4"
+    "rules_id": "c66c28cf2df2d74ec02fd10ad90d023be8a08390874acf5c21aebd6d2f27323e"
    },
    {
     "active": [
      "example-a",
      "example-b"
     ],
-    "rules_id": "0e20a67ae7124dfa7a7b28cea1dd7bdb24d75b1c44738460f8cc54368b5dd1e8"
+    "rules_id": "c27480e287eeba420c07547f488a165af031ced09ca707c19d8aeffe05c24fa7"
    },
    {
     "active": [
      "example-b",
      "example-a"
     ],
-    "rules_id": "0e20a67ae7124dfa7a7b28cea1dd7bdb24d75b1c44738460f8cc54368b5dd1e8"
+    "rules_id": "c27480e287eeba420c07547f488a165af031ced09ca707c19d8aeffe05c24fa7"
    }
   ],
   "rules_id_other_chain_empty": {
@@ -2634,9 +2716,10 @@
     "name": "example-a",
     "start": 4,
     "timeout": 8,
-    "delay": 1
+    "delay": 1,
+    "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
    },
-   "tag": "954d703530dc49918ad823afaf5ca68e",
+   "tag": "914c3658c1b5920bdba7f721d652b647",
    "initial": {
     "state": "defined",
     "lock_window": null,
@@ -2777,9 +2860,10 @@
     "name": "example-a",
     "start": 4,
     "timeout": 8,
-    "delay": 1
+    "delay": 1,
+    "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
    },
-   "tag": "954d703530dc49918ad823afaf5ca68e",
+   "tag": "914c3658c1b5920bdba7f721d652b647",
    "initial": {
     "state": "defined",
     "lock_window": null,
@@ -2920,9 +3004,10 @@
     "name": "example-a",
     "start": 4,
     "timeout": 8,
-    "delay": 1
+    "delay": 1,
+    "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
    },
-   "tag": "954d703530dc49918ad823afaf5ca68e",
+   "tag": "914c3658c1b5920bdba7f721d652b647",
    "initial": {
     "state": "defined",
     "lock_window": null,
@@ -3063,9 +3148,10 @@
     "name": "example-a",
     "start": 4,
     "timeout": 8,
-    "delay": 1
+    "delay": 1,
+    "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
    },
-   "tag": "954d703530dc49918ad823afaf5ca68e",
+   "tag": "914c3658c1b5920bdba7f721d652b647",
    "initial": {
     "state": "defined",
     "lock_window": null,
@@ -3206,9 +3292,10 @@
     "name": "example-a",
     "start": 4,
     "timeout": 8,
-    "delay": 1
+    "delay": 1,
+    "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
    },
-   "tag": "954d703530dc49918ad823afaf5ca68e",
+   "tag": "914c3658c1b5920bdba7f721d652b647",
    "initial": {
     "state": "defined",
     "lock_window": null,
@@ -3349,9 +3436,10 @@
     "name": "example-a",
     "start": 4,
     "timeout": 8,
-    "delay": 1
+    "delay": 1,
+    "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
    },
-   "tag": "954d703530dc49918ad823afaf5ca68e",
+   "tag": "914c3658c1b5920bdba7f721d652b647",
    "initial": {
     "state": "defined",
     "lock_window": null,
@@ -3492,9 +3580,10 @@
     "name": "example-a",
     "start": 4,
     "timeout": 8,
-    "delay": 1
+    "delay": 1,
+    "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
    },
-   "tag": "954d703530dc49918ad823afaf5ca68e",
+   "tag": "914c3658c1b5920bdba7f721d652b647",
    "initial": {
     "state": "defined",
     "lock_window": null,
@@ -3635,9 +3724,10 @@
     "name": "example-b",
     "start": 4,
     "timeout": 8,
-    "delay": 3
+    "delay": 3,
+    "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
    },
-   "tag": "62f69d05463e75f091fc08d9ceae46df",
+   "tag": "e5e2f40c8fbf00517ff9692f91aaacd2",
    "initial": {
     "state": "defined",
     "lock_window": null,
@@ -3802,9 +3892,10 @@
     "name": "example-a",
     "start": 4,
     "timeout": 8,
-    "delay": 1
+    "delay": 1,
+    "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
    },
-   "tag": "954d703530dc49918ad823afaf5ca68e",
+   "tag": "914c3658c1b5920bdba7f721d652b647",
    "initial": {
     "state": "defined",
     "lock_window": null,
@@ -3945,9 +4036,10 @@
     "name": "example-a",
     "start": 4,
     "timeout": 8,
-    "delay": 1
+    "delay": 1,
+    "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
    },
-   "tag": "954d703530dc49918ad823afaf5ca68e",
+   "tag": "914c3658c1b5920bdba7f721d652b647",
    "initial": {
     "state": "defined",
     "lock_window": null,
@@ -4088,9 +4180,10 @@
     "name": "example-a",
     "start": 1,
     "timeout": 5,
-    "delay": 1
+    "delay": 1,
+    "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
    },
-   "tag": "91f52628c3d4184adfa99b4a04ad39a6",
+   "tag": "e1ef529b2536404bae964170217ef22b",
    "initial": {
     "state": "started",
     "lock_window": null,
@@ -4183,9 +4276,10 @@
     "name": "example-a",
     "start": 4,
     "timeout": 8,
-    "delay": 1
+    "delay": 1,
+    "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
    },
-   "tag": "954d703530dc49918ad823afaf5ca68e",
+   "tag": "914c3658c1b5920bdba7f721d652b647",
    "initial": {
     "state": "defined",
     "lock_window": null,
@@ -4326,9 +4420,10 @@
     "name": "example-a",
     "start": 4,
     "timeout": 8,
-    "delay": 1
+    "delay": 1,
+    "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
    },
-   "tag": "954d703530dc49918ad823afaf5ca68e",
+   "tag": "914c3658c1b5920bdba7f721d652b647",
    "initial": {
     "state": "defined",
     "lock_window": null,
@@ -4493,9 +4588,10 @@
     "name": "example-a",
     "start": 4,
     "timeout": 8,
-    "delay": 1
+    "delay": 1,
+    "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
    },
-   "tag": "954d703530dc49918ad823afaf5ca68e",
+   "tag": "914c3658c1b5920bdba7f721d652b647",
    "initial": {
     "state": "defined",
     "lock_window": null,
@@ -4636,9 +4732,10 @@
     "name": "example-a",
     "start": 4,
     "timeout": 8,
-    "delay": 1
+    "delay": 1,
+    "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
    },
-   "tag": "954d703530dc49918ad823afaf5ca68e",
+   "tag": "914c3658c1b5920bdba7f721d652b647",
    "initial": {
     "state": "defined",
     "lock_window": null,
@@ -4707,9 +4804,10 @@
     "name": "example-a",
     "start": 4,
     "timeout": 8,
-    "delay": 1
+    "delay": 1,
+    "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
    },
-   "tag": "954d703530dc49918ad823afaf5ca68e",
+   "tag": "914c3658c1b5920bdba7f721d652b647",
    "initial": {
     "state": "defined",
     "lock_window": null,
@@ -4792,14 +4890,16 @@
      "name": "example-a",
      "start": 4,
      "timeout": 8,
-     "delay": 1
+     "delay": 1,
+     "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
     },
     {
      "obip": 19,
      "name": "example-b",
      "start": 5,
      "timeout": 9,
-     "delay": 1
+     "delay": 1,
+     "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
     }
    ],
    "lock_in_window_of_example_a": 5,
@@ -4819,8 +4919,8 @@
      "height": 161280,
      "window_of_height": 4,
      "signal_no_opt_in": "0000000000000000000000000000000000000000000000000000000000000000",
-     "signal_opted_in_example_a": "954d703530dc49918ad823afaf5ca68e00000000000000000000000000000000",
-     "signal_opted_in_both": "954d703530dc49918ad823afaf5ca68e00000000000000000000000000000000",
+     "signal_opted_in_example_a": "914c3658c1b5920bdba7f721d652b64700000000000000000000000000000000",
+     "signal_opted_in_both": "914c3658c1b5920bdba7f721d652b64700000000000000000000000000000000",
      "states": {
       "example-a": "started",
       "example-b": "defined"
@@ -4830,8 +4930,8 @@
      "height": 201600,
      "window_of_height": 5,
      "signal_no_opt_in": "0000000000000000000000000000000000000000000000000000000000000000",
-     "signal_opted_in_example_a": "954d703530dc49918ad823afaf5ca68e00000000000000000000000000000000",
-     "signal_opted_in_both": "4b21b61892a5400940aa939f1d3b73e0954d703530dc49918ad823afaf5ca68e",
+     "signal_opted_in_example_a": "914c3658c1b5920bdba7f721d652b64700000000000000000000000000000000",
+     "signal_opted_in_both": "914c3658c1b5920bdba7f721d652b647a802bbe8af441e834cacfd1ad57545ee",
      "states": {
       "example-a": "started",
       "example-b": "started"
@@ -4841,8 +4941,8 @@
      "height": 243359,
      "window_of_height": 6,
      "signal_no_opt_in": "0000000000000000000000000000000000000000000000000000000000000000",
-     "signal_opted_in_example_a": "954d703530dc49918ad823afaf5ca68e00000000000000000000000000000000",
-     "signal_opted_in_both": "4b21b61892a5400940aa939f1d3b73e0954d703530dc49918ad823afaf5ca68e",
+     "signal_opted_in_example_a": "914c3658c1b5920bdba7f721d652b64700000000000000000000000000000000",
+     "signal_opted_in_both": "914c3658c1b5920bdba7f721d652b647a802bbe8af441e834cacfd1ad57545ee",
      "states": {
       "example-a": "started",
       "example-b": "started"
@@ -4853,7 +4953,7 @@
      "window_of_height": 6,
      "signal_no_opt_in": "0000000000000000000000000000000000000000000000000000000000000000",
      "signal_opted_in_example_a": "0000000000000000000000000000000000000000000000000000000000000000",
-     "signal_opted_in_both": "4b21b61892a5400940aa939f1d3b73e000000000000000000000000000000000",
+     "signal_opted_in_both": "a802bbe8af441e834cacfd1ad57545ee00000000000000000000000000000000",
      "states": {
       "example-a": "locked_in",
       "example-b": "started"
@@ -4864,7 +4964,7 @@
      "window_of_height": 7,
      "signal_no_opt_in": "0000000000000000000000000000000000000000000000000000000000000000",
      "signal_opted_in_example_a": "0000000000000000000000000000000000000000000000000000000000000000",
-     "signal_opted_in_both": "4b21b61892a5400940aa939f1d3b73e000000000000000000000000000000000",
+     "signal_opted_in_both": "a802bbe8af441e834cacfd1ad57545ee00000000000000000000000000000000",
      "states": {
       "example-a": "active",
       "example-b": "started"
@@ -4891,7 +4991,8 @@
    "name": "example-a",
    "start": 4,
    "timeout": 8,
-   "delay": 1
+   "delay": 1,
+   "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
   },
   "activation_height": 243360,
   "tag_vote_config": "OBB/activation/vote-config",
@@ -4903,12 +5004,12 @@
    },
    {
     "height": 243360,
-    "rules_id": "2df5e8d29c8731a297dc0452f9977178b6d6b54870fc904350004eb4b58565f4",
+    "rules_id": "c66c28cf2df2d74ec02fd10ad90d023be8a08390874acf5c21aebd6d2f27323e",
     "rules_id_of_a_node_without_the_deployment": "59c21ecda6434ed4b34712eea3d5784f29b730d08632ce49f19904e86c40949d"
    },
    {
     "height": 243361,
-    "rules_id": "2df5e8d29c8731a297dc0452f9977178b6d6b54870fc904350004eb4b58565f4",
+    "rules_id": "c66c28cf2df2d74ec02fd10ad90d023be8a08390874acf5c21aebd6d2f27323e",
     "rules_id_of_a_node_without_the_deployment": "59c21ecda6434ed4b34712eea3d5784f29b730d08632ce49f19904e86c40949d"
    }
   ],
@@ -4936,8 +5037,8 @@
     "target_slot": 243370,
     "target_height": 243369,
     "config_id": "a34cc75a6a096c76f73c2a5ecb72f69c01406aa2ac71a4b134e063df340fa50f",
-    "rules_id": "2df5e8d29c8731a297dc0452f9977178b6d6b54870fc904350004eb4b58565f4",
-    "vote_config_id": "79d500ccb2e72241d74c391ebb0468675e77cf7cfd54eccc87c05848ad35999c",
+    "rules_id": "c66c28cf2df2d74ec02fd10ad90d023be8a08390874acf5c21aebd6d2f27323e",
+    "vote_config_id": "24bb280135eaa5a33d33fdaa09c5644c18e6c9138f0df120ce2a315ae02699a1",
     "vote_config_id_of_a_node_without_the_deployment": "6113b0b38377753239d984cd1f101973c4a665dc28745ef2a2387c0ae7a83781"
    },
    {
@@ -4945,8 +5046,8 @@
     "target_slot": 243420,
     "target_height": 243419,
     "config_id": "a34cc75a6a096c76f73c2a5ecb72f69c01406aa2ac71a4b134e063df340fa50f",
-    "rules_id": "2df5e8d29c8731a297dc0452f9977178b6d6b54870fc904350004eb4b58565f4",
-    "vote_config_id": "79d500ccb2e72241d74c391ebb0468675e77cf7cfd54eccc87c05848ad35999c",
+    "rules_id": "c66c28cf2df2d74ec02fd10ad90d023be8a08390874acf5c21aebd6d2f27323e",
+    "vote_config_id": "24bb280135eaa5a33d33fdaa09c5644c18e6c9138f0df120ce2a315ae02699a1",
     "vote_config_id_of_a_node_without_the_deployment": "6113b0b38377753239d984cd1f101973c4a665dc28745ef2a2387c0ae7a83781"
    },
    {
@@ -4954,8 +5055,8 @@
     "target_slot": 243420,
     "target_height": 243419,
     "config_id": "35ea96dcc0e4668fe08ec0f6997fe64e330724c5ce056c66443d2f599f00aba0",
-    "rules_id": "2df5e8d29c8731a297dc0452f9977178b6d6b54870fc904350004eb4b58565f4",
-    "vote_config_id": "4590f9f76541c388b77b973283d3a2838264100bf21e08998f1e875121c90c51",
+    "rules_id": "c66c28cf2df2d74ec02fd10ad90d023be8a08390874acf5c21aebd6d2f27323e",
+    "vote_config_id": "5acd9b33e9ea37e8f854ad9ed87b2c739ec4c2114afb1fabb2e14b33b5d031e9",
     "vote_config_id_of_a_node_without_the_deployment": "1f4b6e670251dc0f4253400d50f102cbf3ad85dee16be54b627e36ca034a9be5"
    }
   ]
@@ -4978,14 +5079,14 @@
    ],
    "passing_tags": {
     "5": [
-     "954d703530dc49918ad823afaf5ca68e",
+     "914c3658c1b5920bdba7f721d652b647",
      "bd73e052238c8c9fccc08b0102d3a8c3"
     ]
    },
    "unknown_passes": [
     {
      "window": 5,
-     "tag": "954d703530dc49918ad823afaf5ca68e",
+     "tag": "914c3658c1b5920bdba7f721d652b647",
      "halt_height": 283680
     },
     {
@@ -5009,7 +5110,8 @@
      "name": "example-a",
      "start": 4,
      "timeout": 8,
-     "delay": 1
+     "delay": 1,
+     "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
     }
    ],
    "acknowledged": [],
@@ -5025,7 +5127,7 @@
    ],
    "passing_tags": {
     "5": [
-     "954d703530dc49918ad823afaf5ca68e",
+     "914c3658c1b5920bdba7f721d652b647",
      "bd73e052238c8c9fccc08b0102d3a8c3"
     ]
    },
@@ -5051,7 +5153,8 @@
      "name": "example-a",
      "start": 4,
      "timeout": 8,
-     "delay": 1
+     "delay": 1,
+     "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
     }
    ],
    "acknowledged": [],
@@ -5067,7 +5170,7 @@
    ],
    "passing_tags": {
     "5": [
-     "954d703530dc49918ad823afaf5ca68e",
+     "914c3658c1b5920bdba7f721d652b647",
      "bd73e052238c8c9fccc08b0102d3a8c3"
     ]
    },
@@ -5093,7 +5196,8 @@
      "name": "example-a",
      "start": 4,
      "timeout": 8,
-     "delay": 1
+     "delay": 1,
+     "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
     }
    ],
    "acknowledged": [
@@ -5111,7 +5215,7 @@
    ],
    "passing_tags": {
     "5": [
-     "954d703530dc49918ad823afaf5ca68e",
+     "914c3658c1b5920bdba7f721d652b647",
      "bd73e052238c8c9fccc08b0102d3a8c3"
     ]
    },
@@ -5144,14 +5248,14 @@
    ],
    "passing_tags": {
     "5": [
-     "954d703530dc49918ad823afaf5ca68e",
+     "914c3658c1b5920bdba7f721d652b647",
      "bd73e052238c8c9fccc08b0102d3a8c3"
     ]
    },
    "unknown_passes": [
     {
      "window": 5,
-     "tag": "954d703530dc49918ad823afaf5ca68e",
+     "tag": "914c3658c1b5920bdba7f721d652b647",
      "halt_height": 283680
     },
     {
@@ -5183,7 +5287,7 @@
    ],
    "passing_tags": {
     "2": [
-     "954d703530dc49918ad823afaf5ca68e",
+     "914c3658c1b5920bdba7f721d652b647",
      "bd73e052238c8c9fccc08b0102d3a8c3"
     ]
    },
@@ -5200,7 +5304,8 @@
      "name": "example-a",
      "start": 4,
      "timeout": 8,
-     "delay": 1
+     "delay": 1,
+     "spec_hash": "6cabbda7d9e90bb68ed8eed925d5fda8ef889efd43c02f325cba2294d66ce1e7"
     }
    ],
    "acknowledged": [],
@@ -5219,5 +5324,125 @@
    "halt_height": null,
    "accepts": null
   }
- ]
+ ],
+ "spec": {
+  "tags": {
+   "params": "OBB/activation/spec/params",
+   "text": "OBB/activation/spec/text"
+  },
+  "params_example": {
+   "note": "an illustration of the framing rules, not a proposal",
+   "version": 1,
+   "fields": [
+    {
+     "name": "limit",
+     "type": "u64",
+     "encoded": "40420f0000000000"
+    },
+    {
+     "name": "vault_script",
+     "type": "byte string, u16 length",
+     "encoded": "2200512045d3bdf21f4632b4b184314b074e4f1b7c3f2e3ed0447759fe2a919317427575"
+    },
+    {
+     "name": "attestor_keys",
+     "type": "set of 32-byte keys, u16 count",
+     "encoded": "0300134950e15602d2a7a88dc59a30eeebb23530bfc70209022a468a2379f76332b3cd345068d43dce80b005fbcc8b8ecbdafbf174327940f5a918941d8583f3f0e3dcdd651f33719c34227434d510a20628534c0696bf7fe470ab066e5b5eab6e10"
+    },
+    {
+     "name": "threshold",
+     "type": "u8",
+     "encoded": "02"
+    }
+   ],
+   "block": "0140420f00000000002200512045d3bdf21f4632b4b184314b074e4f1b7c3f2e3ed0447759fe2a9193174275750300134950e15602d2a7a88dc59a30eeebb23530bfc70209022a468a2379f76332b3cd345068d43dce80b005fbcc8b8ecbdafbf174327940f5a918941d8583f3f0e3dcdd651f33719c34227434d510a20628534c0696bf7fe470ab066e5b5eab6e1002",
+   "spec_hash": "e031e475a45a87476bc639dfef3490be00537c978ee5de34acf65dcd7de23f29"
+  },
+  "text_example": {
+   "bytes": "23204f4249502d39393a20616e206578616d706c6520776974686f757420706172616d65746572730a0a5468652072756c652c20696e20776f7264732e0a",
+   "spec_hash": "85a72087bfccac5884e9b6b03c869dcc16e8e7faad09305e638aa76fcbee30fa"
+  },
+  "same_bytes_two_kinds": {
+   "bytes": "0140420f00000000002200512045d3bdf21f4632b4b184314b074e4f1b7c3f2e3ed0447759fe2a9193174275750300134950e15602d2a7a88dc59a30eeebb23530bfc70209022a468a2379f76332b3cd345068d43dce80b005fbcc8b8ecbdafbf174327940f5a918941d8583f3f0e3dcdd651f33719c34227434d510a20628534c0696bf7fe470ab066e5b5eab6e1002",
+   "as_params": "e031e475a45a87476bc639dfef3490be00537c978ee5de34acf65dcd7de23f29",
+   "as_text": "a673df45036fbbe86efab8e37b5437c7c0161fb2bf9e976740aca9169744728f"
+  },
+  "twins": {
+   "note": "two deployments that differ only in spec_hash: the example block with threshold 2 (a) and 3 (b)",
+   "params": "mainnet",
+   "a": {
+    "deployment": {
+     "obip": 18,
+     "name": "example-a",
+     "start": 4,
+     "timeout": 8,
+     "delay": 1,
+     "spec_hash": "e031e475a45a87476bc639dfef3490be00537c978ee5de34acf65dcd7de23f29"
+    },
+    "id": "c0c0a14b75eba20d47ebd25047d02bb13527d891d1bf8268a4186814ee213725",
+    "tag": "c0c0a14b75eba20d47ebd25047d02bb1",
+    "rules_id_when_active": "9834261a844add882017ff4374e95a69b7c11721b71566cf1c31bae542684d3c"
+   },
+   "b": {
+    "deployment": {
+     "obip": 18,
+     "name": "example-a",
+     "start": 4,
+     "timeout": 8,
+     "delay": 1,
+     "spec_hash": "1baf0edb58d23cddee74e52e8a4caa076749a0a866c9160c6c891c923dee737c"
+    },
+    "id": "8f212ff8d9c11b7ce23ed28eceb75838f74228a418d49996430cedbb374234ae",
+    "tag": "8f212ff8d9c11b7ce23ed28eceb75838",
+    "rules_id_when_active": "1f1b7ba649efb0d3cd7e2bbddfa3e91e08194303202dd0d03776c830b31b73ad"
+   },
+   "window_4": "every blue block and every unit of witness weight names the tag of a",
+   "state_long_after": {
+    "node with a": "active",
+    "node with b": "failed"
+   },
+   "node_with_a": {
+    "activation_height": 243360,
+    "halt_height": null,
+    "rules_id_at_activation": "9834261a844add882017ff4374e95a69b7c11721b71566cf1c31bae542684d3c"
+   },
+   "node_with_b": {
+    "unknown_passes": [
+     {
+      "window": 4,
+      "tag": "c0c0a14b75eba20d47ebd25047d02bb1",
+      "halt_height": 243360
+     }
+    ],
+    "halt_height": 243360,
+    "accepts_below_the_halt": true,
+    "accepts_at_the_halt": false,
+    "accepts_at_the_halt_after_acknowledging": true,
+    "rules_id_at_activation": "59c21ecda6434ed4b34712eea3d5784f29b730d08632ce49f19904e86c40949d"
+   },
+   "opt_in_recorded_for_a": {
+    "pin": [
+     "example-a",
+     "c0c0a14b75eba20d47ebd25047d02bb1"
+    ],
+    "node with a": {
+     "signals_for": [
+      "example-a"
+     ],
+     "moved": [],
+     "signal_in_window_4": "c0c0a14b75eba20d47ebd25047d02bb100000000000000000000000000000000"
+    },
+    "node with b": {
+     "signals_for": [],
+     "moved": [
+      [
+       "example-a",
+       "c0c0a14b75eba20d47ebd25047d02bb1"
+      ]
+     ],
+     "signal_in_window_4": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+   }
+  }
+ }
 }
