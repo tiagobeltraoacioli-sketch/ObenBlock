@@ -25,12 +25,12 @@
 // another chain stops the session with an alert instead of being shown or
 // signed against. A gnb1…/bloch1… destination is shown as typed next to the
 // obb1… key it maps to, and needs an explicit confirmation.
-import { loadCore, spendableWindow, splitByMaturity, getutxosFetcher, networkOfChainId, walletNetwork, addressFamily, ChainSession, ChainMismatchError, COINBASE_MATURITY, UTXO_WINDOW, UTXO_WIDE_WINDOW } from "/wallet/core.js";
+import { loadCore, spendableWindow, splitByMaturity, getutxosFetcher, networkOfChainId, walletNetwork, addressFamily, inspectRestoreCandidates, ChainSession, ChainMismatchError, COINBASE_MATURITY, UTXO_WINDOW, UTXO_WIDE_WINDOW } from "/wallet/core.js";
 import { html, raw, isAddress, watchAddress, isHex64, num, sats } from "/assets/safe.js";
 
 // SHA-256 of /wallet/gnb_wallet.wasm. Written by scripts/build-wallet-wasm.sh
 // and checked by `node --test site/tests/`; loadCore refuses any other binary.
-const WASM_SHA256 = "0ed88e02ff93c3ee9990ab5f50f6cdd2c3f253c70bcdb73518fe175871c1490a";
+const WASM_SHA256 = "eb567a42129375392102ce8f0fd7727a5c31830c8c2225d33925b600e718e5ea";
 
 const SAT = 100000000n;
 // UTXO_WINDOW / UTXO_WIDE_WINDOW (core.js): rows asked of getutxos, the same
@@ -198,7 +198,8 @@ function renderGate(message) {
     <p class="note">At least 12 characters, three of upper, lower, digit, symbol.</p>
     <button class="btn ghost" id="create">Create</button><div id="create-msg"></div></section>
    <section class="door"><span class="num">03 · RESTORE</span><h2>Restore from words</h2>
-    <p>Bring back a wallet created here from its 24-word recovery phrase.</p>
+    <p>Bring back a wallet from its recovery phrase (24 or 12 words), made here, in a GnB wallet or in the Bloch wallet.</p>
+    <p class="note">The same words give a different key under each of two seed rules. <b>A phrase from the Bloch wallet uses the older rule</b>, and its key holds the Genesis-3 carryover; a phrase made here or in a GnB wallet uses the BIP39 rule. The wallet derives both addresses, asks the site's node about each, and opens the one that has coins or history. If that does not single one out, it shows both and you choose. It never picks a rule on its own.</p>
     <label>Recovery phrase<textarea id="rwords" rows="3" spellcheck="false" autocomplete="off"></textarea></label>
     <label>New keystore password<input type="password" id="rpw" autocomplete="new-password"></label>
     <button class="btn ghost" id="restore">Restore and download</button><div id="restore-msg"></div></section>
@@ -254,17 +255,55 @@ function renderGate(message) {
       }
     } catch (e) { unbusy(btn); showError(msg, e); }
   });
+  // G3-RESTORE: one phrase, two seed rules (a phrase from the Bloch wallet
+  // uses the older one). The core lists the key of each rule as public data
+  // and unlocks nothing; the site's node is asked about both addresses with
+  // the calls the wallet already makes; the address with coins or history is
+  // opened, and when that does not single one out the user chooses. The key
+  // is unlocked only for the rule that was chosen, and the rule is always
+  // shown. core.js: restoreCandidates, inspectRestoreCandidates.
+  const restoreAs = async (words, candidate, why) => {
+    const c = await getCore();
+    const r = c.restore(words, candidate.seed_version);
+    let ks;
+    try {
+      if (r.address !== candidate.address || r.seed_version !== candidate.seed_version) throw new Error("The wallet core restored a different key than the one shown. Nothing was kept.");
+      ks = c.exportKeystore(document.getElementById("rpw").value);
+    } catch (e) { c.wipe(); throw e; }
+    document.getElementById("rwords").value = document.getElementById("rpw").value = "";
+    download(keystoreName(r.address), ks);
+    enter("keys", r.address, `Wallet restored from its recovery phrase under the ${candidate.rule.title} (${candidate.rule.name}: ${candidate.rule.madeBy}). ${why} A new encrypted keystore was downloaded.`, "mainnet");
+  };
+  const found = (a) => !a.known ? "could not be checked on the site's node"
+    : !a.active ? "no coins and no history on the site's node"
+    : [`${fmt(a.balance)} OBB`, a.carryover > 0n ? "in the Genesis-3 carryover" : "", a.history > 0 ? `${a.history >= 25 ? "25 or more" : a.history} transaction(s)` : ""].filter(Boolean).join(" · ");
+  const WHY_CHOOSE = {
+    both: "Both addresses of this phrase have coins or history. Choose the one to open now; the same words restore the other one afterwards.",
+    none: "Neither address of this phrase has coins or history on the site's node, so the wallet does not pick one. Choose the rule of the wallet that made the phrase: a phrase from the Bloch wallet uses the older rule.",
+    unknown: "The site's node could not be asked about both addresses, so the wallet does not pick one. Choose the rule of the wallet that made the phrase: a phrase from the Bloch wallet uses the older rule.",
+  };
+  const showRestoreChoice = (msg, words, inspected) => {
+    show(msg, html`<div class="alert ${inspected.reason === "unknown" ? "bad" : "ok"}">${WHY_CHOOSE[inspected.reason]}</div>
+     ${inspected.candidates.map((cand, i) => html`<div class="candidate"><b>${cand.rule.title}</b><span class="note">${cand.rule.name} · ${cand.rule.madeBy}</span>
+      <span class="mono">${cand.address}</span><span class="note">${found(cand.activity)}</span>
+      <button class="btn ghost" data-candidate="${i}">Restore this address</button></div>`)}<div id="restore-choice-msg"></div>`);
+    msg.querySelectorAll("button[data-candidate]").forEach((b) => b.addEventListener("click", async () => {
+      const out = document.getElementById("restore-choice-msg"); out.innerHTML = "";
+      busy(b, "Restoring…"); await nextFrame();
+      try { await restoreAs(words, inspected.candidates[Number(b.dataset.candidate)], "You chose this address."); }
+      catch (e) { unbusy(b); showError(out, e); }
+    }));
+  };
   document.getElementById("restore").addEventListener("click", async (ev) => {
     const btn = ev.currentTarget, msg = document.getElementById("restore-msg"); msg.innerHTML = "";
     const words = document.getElementById("rwords").value.trim().toLowerCase().split(/\s+/).join(" ");
-    busy(btn, "Restoring…"); await nextFrame();
+    busy(btn, "Deriving both addresses and checking them…"); await nextFrame();
     try {
-      const c = await getCore(); const r = c.restore(words);
-      let ks;
-      try { ks = c.exportKeystore(document.getElementById("rpw").value); } catch (e) { c.wipe(); throw e; }
-      document.getElementById("rwords").value = document.getElementById("rpw").value = "";
-      download(keystoreName(r.address), ks);
-      enter("keys", r.address, "Wallet restored from its recovery phrase. A new encrypted keystore was downloaded.", "mainnet");
+      const c = await getCore();
+      const inspected = await inspectRestoreCandidates(c.restoreCandidates(words), api, () => Boolean(session.broken));
+      if (inspected.index === null) { unbusy(btn); showRestoreChoice(msg, words, inspected); return; }
+      const chosen = inspected.candidates[inspected.index], other = inspected.candidates[1 - inspected.index];
+      await restoreAs(words, chosen, `This address has coins or history on the site's node; the other address of the same words (${other.address}, ${other.rule.title}) has none.`);
     } catch (e) { unbusy(btn); showError(msg, e); }
   });
   document.getElementById("watch").addEventListener("click", async (ev) => {

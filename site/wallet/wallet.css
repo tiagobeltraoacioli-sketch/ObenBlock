@@ -67,6 +67,9 @@ input:focus, textarea:focus { outline: none; border-color: var(--fluor); }
 .btn.ghost:hover { border-color: var(--ink); }
 .btn[disabled] { opacity: .45; cursor: progress; }
 .note { font-size: .82rem; color: var(--mute); }
+/* Restore from words: one block per candidate address (seed rule). */
+.candidate { border: 1px solid var(--line); border-radius: 10px; padding: 12px; display: grid; gap: 6px; margin-top: 10px; }
+.candidate .mono { overflow-wrap: anywhere; font-size: .85rem; }
 .alert { border-radius: 8px; padding: 10px 12px; font-size: .9rem; border: 1px solid; }
 .alert.bad { border-color: rgba(255,138,122,.4); color: var(--bad); background: rgba(255,138,122,.06); }
 .alert.ok { border-color: rgba(127,209,168,.35); color: var(--ok); background: rgba(127,209,168,.06); }
