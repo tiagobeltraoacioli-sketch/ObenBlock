@@ -197,6 +197,37 @@ class ApplyFounderKey(unittest.TestCase):
         self.assertEqual((src / apply_founder_key.VESTING_JSON).read_text(), before)
         self.assertEqual(apply_founder_key.status(src), "pending " + self.OWNER_HASH)
 
+    def test_the_tree_holds_the_owner_key_and_takes_no_other(self):
+        # Since 2026-12-22 the key is written: the public key that the
+        # owner's own transfer on the Bloch L1 published (raw hybrid key).
+        repo = apply_founder_key.Path(REPO)
+        self.assertEqual(apply_founder_key.status(repo), "set " + self.OWNER_HASH)
+        key = apply_founder_key.current(repo)
+        self.assertEqual(len(key), 3745)
+        self.assertEqual(hashlib.sha3_256(key).hexdigest(), "e986db5149cff7499b282a048272a09aff0af4ff40179cf4d9c1a6899987dbd5")
+        self.assertEqual(apply_founder_key.check(repo, key).hex(), self.OWNER_HASH)
+        real = rd(os.path.join(REPO, apply_founder_key.VESTING_JSON))
+        self.assertEqual(real, '{\n  "founder": "%s"\n}\n' % key.hex(), "the form the tool writes")
+        # On a copy of the tree's key file: a second set is refused, of the
+        # same key ("already set") and of any other key, and nothing changes.
+        src = founder_src(os.path.join(self.tmp, "src"))
+        wr(str(src / apply_founder_key.VESTING_JSON), real)
+        self.assertEqual(apply_founder_key.status(src), "set " + self.OWNER_HASH)
+        with self.assertRaises(apply_founder_key.Refused) as e:
+            apply_founder_key.set_key(src, key)
+        self.assertIn("already set", str(e.exception))
+        for other in (os.urandom(3745), apply_founder_key.ENVELOPE + key):
+            with self.assertRaises(apply_founder_key.Refused) as e:
+                apply_founder_key.set_key(src, other)
+            self.assertIn("it is not the founder key", str(e.exception))
+        self.assertEqual((src / apply_founder_key.VESTING_JSON).read_text(), real)
+        tool = os.path.join(KIT, "lib/apply_founder_key.py")
+        run = lambda *a: subprocess.run([sys.executable, "-I", tool, *a], capture_output=True, text=True)  # noqa: E731
+        self.assertEqual(run("status", str(src)).stdout.strip(), "set " + self.OWNER_HASH)
+        again = run("set", str(src), self.key_file(key, "again.hex"))
+        self.assertEqual((again.returncode, again.stdout), (1, ""))
+        self.assertIn("already set", again.stderr)
+
     def test_set_writes_the_pinned_key_once(self):
         key = os.urandom(3745)  # a raw hybrid key by length; only its hash matters here
         key_hash = hashlib.sha3_256(key).digest()[:20]

@@ -32,12 +32,18 @@
 //! | ObenBlock regtest | a test key anyone can derive ([`OBB_REGTEST_FOUNDER_TEST_SEED`]) | `genesis/vesting-regtest.json` |
 //! | GnB (both networks) | the founder key GnB's genesis was mined with | `genesis/vesting-gnb.json` |
 //!
-//! The mainnet file holds [`FOUNDER_KEY_PENDING`] until the owner prints the
+//! A key file holds [`FOUNDER_KEY_PENDING`] until the owner prints the
 //! public key from the keystore (`gnb-cli --chain obenblock --mainnet pubkey <keystore.json>`; nobody
 //! else opens that file) and the launch kit writes it
 //! (`deploy/obenblock-launch/lib/apply_founder_key.py`). While it is pending
-//! no mainnet genesis ledger can be built: the node refuses to start
-//! ObenBlock mainnet and `gnb-mine-genesis` refuses to mine its genesis.
+//! no genesis ledger can be built: the node refuses to start that network
+//! and `gnb-mine-genesis` refuses to mine its genesis.
+//!
+//! The mainnet key is written since 2026-12-22 (docs/OBENBLOCK-GENESIS.md,
+//! "Founder key"): the key that the owner's own transfer on the Bloch L1
+//! published, in its raw form (ML-DSA-65 then Falcon-1024, 3,745 bytes, no
+//! suite header), which is the form its key hash commits to. The tranche
+//! policies name it in that form.
 //!
 //! The outputs have synthetic outpoints (no transaction creates them, like
 //! the carry-over): `txid = SHA3-256("GNB-VESTING-v1" ‖ 'F' ‖ k ‖ policy hash)`,
@@ -290,6 +296,40 @@ mod tests {
         }
         // Only the two networks whose key is known are never pending.
         assert!(!founder_key_pending(ChainId::ObenBlockRegtest) && !founder_key_pending(ChainId::Mainnet));
+    }
+
+    /// Since 2026-12-22 the mainnet key file holds the owner's public key
+    /// (written with the launch kit's `founder-key` step from the key the
+    /// owner's own transfer on the Bloch L1 published): the ledger builds,
+    /// from that key and no other. What a pending file is told stays as it
+    /// was, read from the rule itself now that no network's file is pending.
+    #[test]
+    fn the_mainnet_founder_key_is_set() {
+        let id = ChainId::ObenBlockMainnet;
+        assert!(!founder_key_pending(id), "the mainnet founder public key is set");
+        let key = parse_spec(founder_spec(id), &OBB_MAINNET_FOUNDER_KEY_HASH).expect("the key file holds the founder key");
+        // The raw hybrid key of a wallet from before the suite envelope:
+        // ML-DSA-65 (1,952 bytes) then Falcon-1024 (1,793 bytes).
+        assert_eq!(key.len(), 1_952 + 1_793);
+        assert_eq!(key_hash(&key), OBB_MAINNET_FOUNDER_KEY_HASH);
+        assert_eq!(hex::encode(Sha3_256::digest(&key)), "e986db5149cff7499b282a048272a09aff0af4ff40179cf4d9c1a6899987dbd5");
+        let t = genesis_tranches_for(id).expect("the mainnet ledger builds");
+        assert_eq!(t.len(), VESTING_TRANCHES as usize);
+        assert!(t.iter().all(|x| x.policy.pubkeys == vec![key.clone()] && x.policy.threshold == 1));
+        assert_eq!(t.iter().map(|x| x.output.value).sum::<u64>(), FOUNDER_ALLOCATION_SAT);
+        assert_eq!(FOUNDER_ALLOCATION_SAT, 100_000 * SAT_PER_GNB);
+        // The file is the canonical form the kit writes: one key, lower-case
+        // hex, nothing else.
+        assert_eq!(founder_spec(id), format!("{{\n  \"founder\": \"{}\"\n}}\n", hex::encode(&key)));
+        // Every network has its key now.
+        for id in ALL {
+            assert!(!founder_key_pending(id), "{id:?}");
+        }
+        // A pending file is still refused, and still told what to do.
+        let why = parse_spec(&format!(r#"{{"founder":"{FOUNDER_KEY_PENDING}"}}"#), &OBB_MAINNET_FOUNDER_KEY_HASH).unwrap_err();
+        assert!(why.contains(FOUNDER_KEY_PENDING) && why.contains("gnb-cli --chain obenblock --mainnet pubkey <keystore.json>")
+                && why.contains("e986db5149cff7499b282a048272a09aff0af4ff") && why.contains("apply_founder_key.py"),
+                "{why}");
     }
 
     #[test]

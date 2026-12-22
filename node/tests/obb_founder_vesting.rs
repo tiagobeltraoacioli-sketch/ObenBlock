@@ -256,9 +256,158 @@ fn nothing_is_spendable_by_the_former_keys_or_by_any_other_key() {
     }
 }
 
+/// ObenBlock MAINNET. Since 2026-12-22 the key file of the mainnet ledger
+/// holds the founder public key: the full key of the owner's address, as the
+/// owner's own transfer on the Bloch L1 published it (ML-DSA-65 then
+/// Falcon-1024, 3,745 bytes, no suite header: a key from before the suite
+/// envelope, like the keys of the Genesis-3 carry-over). The 36 locked
+/// outputs are built from it and commit to it, and they are exactly the
+/// founder allocation of the split 180,000 / 100,000 locked / 720,000 mined.
+///
+/// No secret key of it exists here. That the owner's keystore opens and
+/// signs for this key is the owner's offline `keycheck`, on the final
+/// binary, before the genesis.
+#[test]
+fn the_mainnet_founder_tranches_are_built_from_the_owner_key() {
+    regtest();
+    let id = ChainId::ObenBlockMainnet;
+    assert!(!vesting::founder_key_pending(id), "the mainnet founder public key is set");
+    let ledger = vesting::genesis_tranches_for(id).expect("the mainnet key file holds the founder key");
+    assert_eq!(ledger.len(), 36);
+    let key = ledger[0].policy.pubkeys[0].clone();
+    assert_eq!(key.len(), 3_745, "the raw hybrid key the Bloch L1 transaction published");
+    assert!(crypto::is_hybrid_public_key(&key));
+    assert_eq!(hex::encode(Sha3_256::digest(&key)), "e986db5149cff7499b282a048272a09aff0af4ff40179cf4d9c1a6899987dbd5");
+    assert_eq!(Sha3_256::digest(&key)[..20], vesting::OBB_MAINNET_FOUNDER_KEY_HASH);
+    assert_eq!(vesting::founder_key_hash(id), vesting::OBB_MAINNET_FOUNDER_KEY_HASH);
+    // The key file is that key and nothing else.
+    let file: serde_json::Value = serde_json::from_str(vesting::founder_spec(id)).unwrap();
+    assert_eq!(file, serde_json::json!({ "founder": hex::encode(&key) }));
+
+    let mut sum = 0u64;
+    for (i, t) in ledger.iter().enumerate() {
+        let k = i as u32 + 1;
+        assert_eq!((t.k, t.vout), (k, 0));
+        assert_eq!(t.unlock_height, 1_051_200 + u64::from(k) * 87_600, "one year with nothing, then one tranche a month");
+        assert_eq!((t.policy.threshold, t.policy.pubkeys.len(), u64::from(t.policy.after), t.policy.older),
+                   (1, 1, t.unlock_height, 0), "tranche {k}");
+        assert_eq!(t.policy.pubkeys[0], key, "the owner key, alone, in every tranche");
+        // The locked output commits to that key under that height.
+        let want = SpendPolicy::new(1, vec![key.clone()], u32::try_from(t.unlock_height).unwrap(), 0).unwrap();
+        assert_eq!(t.output.script_pubkey, want.script_pubkey(), "tranche {k}");
+        assert_eq!(t.output.script_pubkey, t.policy.script_pubkey(), "tranche {k}");
+        assert_eq!(t.output.value, if k < 36 { 277_777_777_777 } else { 277_777_777_805 }, "tranche {k}");
+        sum += t.output.value;
+    }
+    // The split, to the base unit.
+    const OBB: u64 = 100_000_000;
+    assert_eq!(sum, 100_000 * OBB, "the founder allocation");
+    assert_eq!(sum, tokenomics::FOUNDER_ALLOCATION_SAT);
+    assert_eq!((tokenomics::CARRYOVER_ALLOCATION_SAT, tokenomics::MINING_ALLOCATION_SAT), (180_000 * OBB, 720_000 * OBB));
+    assert_eq!(tokenomics::CARRYOVER_ALLOCATION_SAT + sum + tokenomics::MINING_ALLOCATION_SAT, tokenomics::MAX_SUPPLY_SAT);
+    assert_eq!(tokenomics::MAX_SUPPLY_SAT, 1_000_000 * OBB);
+    assert_eq!(carryover::CARRYOVER_CONVERTED_TOTAL_SAT + sum + tokenomics::issued_through_sat(u64::MAX), 99_999_933_788_950);
+
+    // 36 outpoints of their own: none is an outpoint or a script of the
+    // regtest ledger, whose key anyone holds.
+    let regtest_ledger = tranches();
+    let mut ids: Vec<[u8; 32]> = ledger.iter().map(|t| t.txid).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 36);
+    for t in &ledger {
+        assert!(regtest_ledger.iter().all(|r| r.txid != t.txid && r.output.script_pubkey != t.output.script_pubkey), "tranche {}", t.k);
+    }
+    // It is not a former key and not the regtest test key.
+    let (former_founder, team, _) = former_keys();
+    assert!(key != former_founder && !team.contains(&key) && key != founder().pk);
+
+    for t in [&ledger[0], &ledger[17], &ledger[35]] {
+        let unlock = t.unlock_height;
+        let at = u32::try_from(unlock).unwrap();
+        // The real policy revealed with made-up signatures: one block early
+        // it is not final; at its height it is refused for the signature.
+        let tx = unsigned_reveal(t, &t.policy, &[0], at);
+        assert_eq!(judge(&tx, &ledger, unlock - 1).unwrap_err(),
+                   format!("non-final: locktime {unlock} > block height {}", unlock - 1), "tranche {}", t.k);
+        let why = judge(&tx, &ledger, unlock).unwrap_err();
+        assert!(!why.contains("timelock") && !why.contains("non-final") && !why.contains("does not match"),
+                "tranche {}: refused for the signature: {why}", t.k);
+        // A key anyone holds (the regtest founder key), correctly signed
+        // under its own policy: not the script of the tranche.
+        let own = SpendPolicy::new(1, vec![founder().pk.clone()], at, 0).unwrap();
+        let why = judge(&spend(t, &own, founder(), at).unwrap(), &ledger, unlock).unwrap_err();
+        assert_eq!(why, "policy does not match the output at input 0", "tranche {}", t.k);
+    }
+}
+
+/// The founder key is a key from before the suite envelope, so the mainnet
+/// tranches name a RAW public key in their policy, where every other policy
+/// in these tests names an enveloped one. The same construction, with a raw
+/// TEST key whose secret key is known: the pre-envelope keystore fixture
+/// (published password, KEYSTORE-FIXTURES.md; a synthetic file in the layout
+/// of a Bloch build before the envelope). Opened by the wallet library, it
+/// signs the spend of a tranche through the wallet's own builder, and the
+/// block rules and the relay rules accept the spend at its height and not
+/// before. So an allocation locked to a raw key is not frozen.
+///
+/// It also shows that the two encodings of one key are two different policy
+/// keys: the enveloped copy does not open a tranche locked to the raw key.
+#[test]
+fn a_tranche_locked_to_a_raw_key_is_spent_by_its_pre_envelope_keystore() {
+    regtest();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../crates/gnb-crypto/tests/vectors/keystore-fixtures/keystore-v2-pre-envelope.json");
+    let kp = gnb::wallet::Keypair::load_encrypted_on(&path, "Correct-Horse-9-battery", Network::Mainnet)
+        .expect("the pre-envelope fixture opens (reading it changes nothing)");
+    assert_eq!(kp.public_key.len(), 3_745, "a raw public key, as the founder key is");
+    assert_eq!(hex::encode(&Sha3_256::digest(&kp.public_key)[..20]), "a6697d0a50b32bc5a69236d060952af33acbba72");
+    let ledger = vesting::tranches(&kp.public_key).expect("a raw hybrid key is a policy key");
+    assert_eq!(ledger.len(), 36);
+    assert_eq!(ledger.iter().map(|t| t.output.value).sum::<u64>(), tokenomics::FOUNDER_ALLOCATION_SAT);
+
+    let enveloped = [&[0xb1u8, 0x0c, 0x01, 0x00][..], &kp.public_key[..]].concat();
+    assert!(crypto::is_hybrid_public_key(&enveloped));
+    let spend_as = |t: &Tranche, policy: &SpendPolicy, signer: &[u8], locktime: u32| -> Result<Transaction, String> {
+        let mut s = PolicySpend::new(Network::Testnet, policy.clone(), &[(t.txid, t.vout, t.output.value)],
+                                     vec![0x33; 20], t.output.value / 2, 0, locktime)?;
+        s.tx.version = core::sighash::tx_version_for_height(u64::from(locktime), core::activation::hardening_activation_height());
+        assert_eq!(s.tx.version, 3);
+        s.sign_digest(signer, |d, v| kp.sign_tx_digest(d, v))?;
+        s.finalize()
+    };
+    for t in [&ledger[0], &ledger[17], &ledger[35]] {
+        let unlock = t.unlock_height;
+        let at = u32::try_from(unlock).unwrap();
+        assert_eq!(t.policy.pubkeys, vec![kp.public_key.clone()]);
+        let why = spend_as(t, &t.policy, &kp.public_key, at - 1).unwrap_err();
+        assert!(why.contains(&format!("time-locked until height {unlock}")), "tranche {}: {why}", t.k);
+        let tx = spend_as(t, &t.policy, &kp.public_key, at).unwrap_or_else(|e| panic!("tranche {}: signed by the raw key: {e}", t.k));
+        assert_eq!(judge(&tx, &ledger, unlock - 1).unwrap_err(),
+                   format!("non-final: locktime {unlock} > block height {}", unlock - 1), "tranche {}", t.k);
+        let fee = judge(&tx, &ledger, unlock).unwrap_or_else(|e| panic!("tranche {} at its height: {e}", t.k));
+        assert!(fee >= t.output.value / 2 / 100, "tranche {}: fee {fee}", t.k);
+        judge(&tx, &ledger, unlock + 1).unwrap_or_else(|e| panic!("tranche {} one block later: {e}", t.k));
+        // Relay: the witness is standard.
+        admission::check_standard_witnesses(&tx).unwrap_or_else(|e| panic!("tranche {}: not relayed: {e}", t.k));
+
+        // The enveloped copy of the same key is another policy key: its
+        // policy is not the script, and the builder does not take it as a
+        // signer of the raw policy.
+        let other = SpendPolicy::new(1, vec![enveloped.clone()], at, 0).unwrap();
+        assert_ne!(other.script_pubkey(), t.output.script_pubkey);
+        let why = judge(&spend_as(t, &other, &enveloped, at).unwrap(), &ledger, unlock).unwrap_err();
+        assert_eq!(why, "policy does not match the output at input 0", "tranche {}", t.k);
+        assert!(spend_as(t, &t.policy, &enveloped, at).is_err(), "tranche {}: the enveloped copy signed a raw policy", t.k);
+    }
+}
+
 /// `gnb-mine-genesis`: the regtest genesis in the tree is what the tool
 /// finds with one thread (the smallest nonce), and the tool refuses the
 /// ObenBlock mainnet genesis while the founder public key is pending.
+/// The key was written on 2026-12-22: since then nothing refuses the search
+/// of the mainnet genesis (`mining_refusal` is `None`), and what keeps a
+/// mainnet node from starting is the launch placeholder genesis alone.
 #[test]
 fn the_genesis_miner_follows_the_founder_key() {
     use gnb::core::genesis::{self, OBB_REGTEST_GENESIS_NONCE};
@@ -415,9 +564,20 @@ fn the_owner_command_prints_the_public_key_of_a_bloch_keystore_and_changes_nothi
     assert!(String::from_utf8_lossy(&original).contains(&format!("bloch1q{KEY_HASH}")), "the file names its bloch1q address");
     untouched("pubkey");
 
-    // The same line is in every refusal that asks for the key.
-    let asks = core::genesis::launch_refusal(ChainId::ObenBlockMainnet).expect("the mainnet founder key is pending");
-    assert!(asks.contains("`gnb-cli --chain obenblock --mainnet pubkey <keystore.json>`"), "{asks}");
+    // The same line is in every refusal that asks for the key. Until
+    // 2026-12-22 this was read from `launch_refusal` of mainnet, whose key
+    // was pending; with the key written no network's file is pending, so
+    // the refusal is read where it is made: the key-file rule on a pending
+    // file. (The pending branches of `launch_refusal` and `mining_refusal`
+    // carry the same line and are no longer reachable on any network.)
+    let pending = format!("{{\"founder\": \"{}\"}}", vesting::FOUNDER_KEY_PENDING);
+    let asks = vesting::parse_spec(&pending, &vesting::OBB_MAINNET_FOUNDER_KEY_HASH).unwrap_err();
+    assert!(asks.contains("`gnb-cli --chain obenblock --mainnet pubkey <keystore.json>`")
+            && asks.contains("apply_founder_key.py") && asks.contains(vesting::FOUNDER_KEY_PENDING), "{asks}");
+    // What still refuses a mainnet node: the launch placeholder genesis.
+    // It no longer asks for the key.
+    let placeholder = core::genesis::launch_refusal(ChainId::ObenBlockMainnet).expect("the mainnet genesis is the launch placeholder");
+    assert!(placeholder.contains("genesis is not mined yet") && !placeholder.contains("pubkey <keystore.json>"), "{placeholder}");
 
     // The key file of the genesis ledger takes a key only under its own key
     // hash: this key is not the founder key of ObenBlock mainnet.
