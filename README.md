@@ -173,6 +173,15 @@ cd rust && cargo test --release --locked
 
 ## License
 
+Copyright (c) 2026 The ObenBlock developers. Where each part comes from, and
+the notices of earlier holders that stay: `NOTICE`.
+
 The node and `gnb-crypto` are AGPL-3.0-or-later, as inherited from Bloch
 (see `LICENSE`). `crates/gnb-smh`, `reference/`, `rust/` and `analysis/` are MIT OR Apache-2.0
 (see `LICENSE-APACHE` and `LICENSE-MIT`).
+
+Each crate's `Cargo.toml` names its license. A path that names none (`docs/`,
+`site/`, `deploy/`, `worker/`, `brand/`, `scripts/`, `test/`, `genesis/`,
+`tools/ponte/`, `tools/release/`) is under the root `LICENSE`,
+AGPL-3.0-or-later. The OBIPs in `docs/obip/` are BSD-2-Clause
+(`docs/obip/LICENSE`). Vendored code keeps its own license and notices.
