@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """ObenBlock activation of consensus changes -- executable reference.
 
 docs/DESIGN-obenblock-activation.md (owner principle of 2026-12-22: changes
