@@ -108,7 +108,7 @@ update, and no address that receives a protocol fee. Checked at commit
    for a change only after its operator has asked for it by the change's
    name. Installing a release, for a security fix or for any other reason,
    is not a vote.
-3. A signal names the change it is for: a short fingerprint of the change's
+3. A signal names the change it is for: the fingerprint of the change's
    definition (its proposal number, name, dates, delay, and the hash of its
    parameters, or of its text when it has none), written in the coinbase of
    a block or in the statement a witness signs every epoch. A signal given
@@ -141,7 +141,10 @@ operator saying so.
 
 What this does not do. The fingerprint names the definition of a change,
 with its parameters, not the code of its rule: what a change does is what
-the software that operators install does. A party that holds more than half
+the software that operators install does. An operator who wants to be sure
+builds the node from the published source at the release's tagged revision
+and compares the list of changes that node reports with the proposals. A
+party that holds more than half
 of the blocks
 and more than two thirds of the witness weight for 14 days is, by these
 rules, the network; it can also make every node stop and ask its operator,
