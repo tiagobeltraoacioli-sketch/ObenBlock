@@ -398,6 +398,16 @@ fn dust_threshold_is_exact_and_skips_the_coinbase() {
         ..genesis_block()
     };
     assert_eq!(block(&[DUST_THRESHOLD, 0, 1_000_000]).validate_dust(), Ok(()), "zero-value outputs are allowed");
+    // ObenBlock refuses them from genesis (audit round 6, M-2); the coinbase
+    // is not covered, and GnB's rule (this test process) is unchanged.
+    let b = block(&[DUST_THRESHOLD, 0, 1_000_000]);
+    assert!(b.transactions[1..].iter().any(|t| t.validate_dust_for(chain::Chain::ObenBlock) == Err("zero-value output")));
+    assert!(b.transactions[1..].iter().all(|t| t.validate_dust_for(chain::Chain::Gnb) == Ok(())));
+    assert!(block(&[DUST_THRESHOLD, 1_000_000]).transactions[1..].iter()
+        .all(|t| t.validate_dust_for(chain::Chain::ObenBlock).is_ok()));
+    // The dust threshold comes first on both chains.
+    assert_eq!(spend_tx(2, &[0, 1]).validate_dust_for(chain::Chain::ObenBlock), Err("output below dust threshold"));
+    assert_eq!(coinbase_tx(vec![1], 0, vec![0; 20]).validate_dust_for(chain::Chain::Gnb), Ok(()));
     assert_eq!(block(&[DUST_THRESHOLD - 1]).validate_dust(), Err("output below dust threshold"));
     assert_eq!(block(&[1]).validate_dust(), Err("output below dust threshold"));
 }

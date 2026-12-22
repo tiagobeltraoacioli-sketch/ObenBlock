@@ -153,6 +153,50 @@ fn regtest_boots_from_its_genesis_and_mines() {
     bad.header.version = 1;
     assert!(accept(&n, &bad).is_err());
 
+    // Audit round 6, M-2: in an ObenBlock process a zero-value output of a
+    // non-coinbase transaction is consensus-invalid (GnB accepts it), in a
+    // transaction and in a block that carries it.
+    let zero = core::Transaction {
+        version: 1,
+        inputs: vec![core::TxInput { prev_txid: [7; 32], prev_index: 0, script_sig: vec![], sequence: u32::MAX }],
+        outputs: vec![core::TxOutput { value: 100_000, script_pubkey: vec![1; 20] },
+                      core::TxOutput { value: 0, script_pubkey: vec![2; 20] }],
+        locktime: 0,
+    };
+    assert_eq!(zero.validate_dust(), Err("zero-value output"));
+    assert_eq!(zero.validate_dust_for(core::chain::Chain::Gnb), Ok(()));
+    let mut carrier = mine_one(&n, &k.spk, t0 + 11);
+    carrier.transactions.push(zero);
+    assert_eq!(carrier.validate_dust(), Err("zero-value output"));
+    assert_eq!(carrier.validate_structure_without_pow(), Err("invalid merkle root"),
+               "the pushed transaction also breaks the Merkle root, which is checked first");
+    assert!(accept(&n, &carrier).is_err());
+    // The same block with its header and coinbase commitment rebuilt for
+    // the new body, and mined: every other structural rule holds and the
+    // block is refused for the zero-value output alone.
+    {
+        let mut b = carrier.clone();
+        let c = core::block_rules::expected_coinbase_commitment(&b);
+        let script = &mut b.transactions[0].inputs[0].script_sig;
+        script[..core::block_rules::COINBASE_COMMITMENT_LEN].copy_from_slice(&c);
+        b.header.merkle_root = b.body_merkle_root();
+        b.header.nonce = 0;
+        while !b.validate_pow() {
+            b.header.nonce += 1;
+        }
+        assert!(b.validate_merkle(), "the header commits to this body");
+        assert_eq!(b.validate_structure_without_pow(), Err("zero-value output"));
+        assert_eq!(accept(&n, &b), Err("structural validation: zero-value output".to_string()));
+        // `accept_block` itself, without the structural gate of the ingress
+        // paths in front of it: its own consensus verdict, and nothing of
+        // the block is stored.
+        let direct = gnb::accept::accept_block(&b, b.block_hash(), b.height, &n.dag, &n.store, &n.mempool,
+                                               &n.node_state, Some(&n.tip_tx), &n.shielded);
+        assert_eq!(direct, Err("consensus rejection: zero-value output".to_string()));
+        assert!(!n.dag.read().has_block(&b.block_hash()));
+        assert_eq!(sel_tip(&n), Some(tips[3]));
+    }
+
     // Restart on the same data directory: the genesis check passes, the
     // chain is reloaded and reconciled.
     restart(&mut n);
