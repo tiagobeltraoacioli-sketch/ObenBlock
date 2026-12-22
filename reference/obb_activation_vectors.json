@@ -587,6 +587,250 @@
    "passing_bits": []
   },
   {
+   "label": "merged blue blocks count: ten of twenty",
+   "params": "small",
+   "window": 2,
+   "block_signals": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "epochs": [
+    {
+     "epoch": 6,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 37
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 38
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 38
+      }
+     ]
+    },
+    {
+     "epoch": 7,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 43
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 44
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 44
+      }
+     ]
+    },
+    {
+     "epoch": 8,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 49
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 50
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 50
+      }
+     ]
+    }
+   ],
+   "finalized_height": 60,
+   "tally": {
+    "miner_yes": [
+     10,
+     0,
+     0
+    ],
+    "miner_total": 20,
+    "witness_yes": [
+     210,
+     0,
+     0
+    ],
+    "witness_total": 300,
+    "final_ok": true
+   },
+   "passing_bits": []
+  },
+  {
+   "label": "merged blue blocks count: twelve of twenty",
+   "params": "small",
+   "window": 2,
+   "block_signals": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    1,
+    1
+   ],
+   "epochs": [
+    {
+     "epoch": 6,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 37
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 38
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 38
+      }
+     ]
+    },
+    {
+     "epoch": 7,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 43
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 44
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 44
+      }
+     ]
+    },
+    {
+     "epoch": 8,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 49
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 50
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 50
+      }
+     ]
+    }
+   ],
+   "finalized_height": 60,
+   "tally": {
+    "miner_yes": [
+     12,
+     0,
+     0
+    ],
+    "miner_total": 20,
+    "witness_yes": [
+     210,
+     0,
+     0
+    ],
+    "witness_total": 300,
+    "final_ok": true
+   },
+   "passing_bits": [
+    0
+   ]
+  },
+  {
    "label": "one witness changes its signal inside an epoch",
    "params": "small",
    "window": 2,

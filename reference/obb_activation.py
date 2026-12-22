@@ -16,8 +16,8 @@ window that no longer counts (`timeout`) and a delay. Window w counts for it
 when `start <= w < timeout`. The window passes for the bit when BOTH hold
 over that same window:
 
-    miners     2 * (selected-chain blocks of the window whose coinbase signal has the bit)
-                 > (selected-chain blocks of the window)
+    miners     2 * (blue blocks of the window whose coinbase signal has the bit)
+                 > (blue blocks of the window)
     witnesses  3 * (sum over the window's epochs of the weight of the witnesses of that
                     epoch's configuration that signalled the bit in their votes)
                  > 2 * (sum over the window's epochs of that configuration's total weight)
@@ -32,10 +32,16 @@ What is deliberately NOT here: any way to activate with hash power alone,
 any way to activate with witness weight alone, any forced activation at the
 timeout, any privileged signer.
 
-Heights. `height` is the DAG height of a selected-chain block (the selected
-parent's height + 1, docs/CONSENSUS.md), so a selected chain has exactly one
-block per height and a window has exactly `period_epochs * epoch_len` of
-them. `opening(e) = e * epoch_len` is the first height of epoch e.
+Heights. `height` is a block's DAG height (its selected parent's height + 1,
+docs/CONSENSUS.md), so a selected chain has exactly one block per height and
+`period_epochs * epoch_len` of them in a window. `opening(e) = e * epoch_len`
+is the first height of epoch e.
+
+Blocks counted. The blue blocks of a window are the selected-chain blocks
+with a height in the window and the blocks with a height in the window that
+the selected chain merged as blue (GHOSTDAG), as seen from the selected-chain
+block at height D_w - 1. Counting only the selected chain would let a miner
+that withholds blocks to win the selection count for more than its work.
 
     window w                epochs  w*P ..= (w+1)*P - 1
     vote cutoff of w        opening((w+1)*P + 1)        votes for the window's epochs count when
@@ -298,8 +304,9 @@ def tally_window(p: Dict[str, int], w: int, block_signals: Sequence[int],
                  epochs: Sequence[Tuple[Dict[str, int], Sequence[Vote]]], finalized_height: int) -> Tally:
     """The tally of window `w` from what a chain contains.
 
-    `block_signals`: the coinbase signal of every selected-chain block of the
-    window, ascending by height; exactly `window_blocks(p)` of them.
+    `block_signals`: the coinbase signal of every blue block of the window
+    (selected-chain blocks and the blocks merged as blue), in any order; the
+    selected chain alone contributes `window_blocks(p)`, so never fewer.
     `epochs`: for each epoch of the window, in order, its configuration
     (key id -> weight; empty before the witness layer is in force) and the
     included votes whose target lies in that epoch.
@@ -308,7 +315,7 @@ def tally_window(p: Dict[str, int], w: int, block_signals: Sequence[int],
     """
     if w < 0:
         raise ActivationError("window-range")
-    if len(block_signals) != window_blocks(p):
+    if len(block_signals) < window_blocks(p):
         raise ActivationError("window-blocks")
     if len(epochs) != p["period_epochs"]:
         raise ActivationError("window-epochs")
@@ -557,7 +564,8 @@ def threshold_cases() -> list:
 
 
 def _small_window(case: str):
-    """Spelled-out windows on the `small` parameters (3 epochs of 6 blocks)."""
+    """Spelled-out windows on the `small` parameters (3 epochs of 6 blocks:
+    18 selected-chain blocks)."""
     p, w = PARAMS["small"], 2
     first, cut = window_first_height(p, w), vote_cutoff_height(p, w)
     e0, e1, e2 = list(window_epochs(p, w))
@@ -570,6 +578,10 @@ def _small_window(case: str):
         pass
     elif case == "nine of eighteen blocks":
         blocks = [0b1] * 9 + [0] * 9
+    elif case == "merged blue blocks count: ten of twenty":
+        blocks = [0b1] * 10 + [0] * 8 + [0, 0]
+    elif case == "merged blue blocks count: twelve of twenty":
+        blocks = [0b1] * 10 + [0] * 8 + [1, 1]
     elif case == "one witness changes its signal inside an epoch":
         # a signals in one vote and not in another vote of the same epoch: it does not count there.
         epochs[1] = (cfg, full(e1) + [Vote("a", 0, opening(p, e1) + 4)])
@@ -596,7 +608,8 @@ def _small_window(case: str):
     return p, w, blocks, epochs, fin
 
 
-SMALL_WINDOW_CASES = ["passes", "nine of eighteen blocks", "one witness changes its signal inside an epoch",
+SMALL_WINDOW_CASES = ["passes", "nine of eighteen blocks", "merged blue blocks count: ten of twenty",
+                      "merged blue blocks count: twelve of twenty", "one witness changes its signal inside an epoch",
                       "a vote included at the cutoff is not counted", "a vote included in the settling epoch is counted",
                       "a key outside the configuration is ignored", "finalized checkpoint one block short",
                       "configurations change between epochs", "two bits in one window"]

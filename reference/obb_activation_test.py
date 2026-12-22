@@ -174,7 +174,8 @@ class WitnessSignals(unittest.TestCase):
         for case in r.SMALL_WINDOW_CASES:
             p, w, blocks, epochs, fin = r._small_window(case)
             tl = r.tally_window(p, w, blocks, epochs, fin)
-            self.assertEqual(tl.miner_total, 18, case)
+            self.assertEqual(tl.miner_total, len(blocks), case)
+            self.assertGreaterEqual(tl.miner_total, 18, case)
             self.assertEqual(tl.witness_total, sum(sum(c.values()) for c, _ in epochs), case)
             # Recount by hand, a different way: per bit, per epoch, per key.
             for bit in range(3):
@@ -187,16 +188,18 @@ class WitnessSignals(unittest.TestCase):
                         if mine and all(v.signal >> bit & 1 for v in mine):
                             want += wgt
                 self.assertEqual(tl.witness_yes[bit], want, case)
-        expect = {"passes": [0], "nine of eighteen blocks": [], "one witness changes its signal inside an epoch": [],
+        expect = {"passes": [0], "nine of eighteen blocks": [], "merged blue blocks count: ten of twenty": [],
+                  "merged blue blocks count: twelve of twenty": [0], "one witness changes its signal inside an epoch": [],
                   "a vote included at the cutoff is not counted": [], "a vote included in the settling epoch is counted": [0],
                   "a key outside the configuration is ignored": [], "finalized checkpoint one block short": [],
                   "configurations change between epochs": [0], "two bits in one window": [0, 2]}
+        self.assertEqual(sorted(expect), sorted(r.SMALL_WINDOW_CASES))
         for case, bits in expect.items():
             self.assertEqual(r.tally_window(*r._small_window(case)).passing_bits(), bits, case)
 
     def test_window_shape_is_checked(self):
         p, w, blocks, epochs, fin = r._small_window("passes")
-        for args in ((p, w, blocks[:-1], epochs, fin), (p, w, blocks + [0], epochs, fin), (p, w, blocks, epochs[:-1], fin),
+        for args in ((p, w, blocks[:-1], epochs, fin), (p, w, [], epochs, fin), (p, w, blocks, epochs[:-1], fin),
                      (p, -1, blocks, epochs, fin), (p, w, [1 << 32] + blocks[1:], epochs, fin)):
             with self.assertRaises(r.ActivationError):
                 r.tally_window(*args)
