@@ -264,7 +264,8 @@ This document describes the network the new genesis is meant to start. On
   (`crates/gnb-crypto/src/core/tokenomics.rs`; the tree at `23bb550` gave 8%
   to the snapshot holders and 10% to a team). The founder allocation needs
   the founder public key before the genesis can be mined
-  (`docs/OBENBLOCK-GENESIS.md`, "Founder key"); it is still pending.
+  (`docs/OBENBLOCK-GENESIS.md`, "Founder key"); it is written since 2026-12-22, and the owner's offline
+  `keycheck` of the keystore is still owed before the genesis.
 - There is no roster of editors, no independent attester, and no release
   key set. Builds have not been shown to be reproducible bit for bit, so an
   attestation today says "I built this commit", not "everyone gets these
