@@ -134,6 +134,12 @@ jobs:
         run: |
           python3 reference/obb_growth_cap_test.py -v
           python3 reference/obb_growth_cap.py --check
+      # docs/DESIGN-obenblock-activation.md (activation of consensus changes
+      # by the network): tallies, state machine, reference tests and vectors.
+      - name: Activation reference and reproducible vectors
+        run: |
+          python3 reference/obb_activation_test.py -v
+          python3 reference/obb_activation.py --check
       # docs/research/obenblock-partition-sim.md (ObenBlock O11, PoCI): the
       # partition simulator's required outcomes and its reproducible results.
       - name: Partition simulator (current rules vs PoCI)
