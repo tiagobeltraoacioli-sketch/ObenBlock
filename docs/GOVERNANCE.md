@@ -192,7 +192,7 @@ This document describes the network the new genesis is meant to start. On
   points to an address that was private when last recorded, and most
   documents still cite an address of a closed account.
 - Licenses, still open after the holder line, `NOTICE` and the OBIP license
-  text were added: seven source files out of several hundred carry an SPDX
+  text were added: ten source files out of several hundred carry an SPDX
   line; `tools/obenblock-stratum` is a port of an AGPL Bloch program and is
   marked MIT OR Apache-2.0 here; the fonts embedded in the site are under
   the SIL Open Font License and its text is not in the tree; the ports of
