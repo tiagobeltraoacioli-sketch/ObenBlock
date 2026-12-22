@@ -152,24 +152,49 @@ leave. Two criteria make sure neither block production nor finality stalls.
 
 ### 5.1 Stall relief (block production)
 
-ASERT computes the target of B from its selected parent and is fixed while B is
-being mined. If most of the hashrate leaves, the next block at that target can
-take hours. On top of ASERT, B's own timestamp relaxes B's target once B is
-late:
+ASERT fixes the target of B from its parents, and that target does not move
+while B is being mined. If most of the hashrate leaves, the next block at
+that target can take hours. On top of ASERT, B's own timestamp relaxes B's
+target once B is late (`crates/gnb-smh/src/stall_relief.rs`; normative
+reference `reference/obb_liveness.py`, vectors
+`reference/liveness_vectors.json`):
 
 ```text
-late(B)        = max(0, B.time - sp(B).time - 6 * T)              T = 30 s
-target_eff(B)  = min(pow_limit, target_asert(B) * 2^(floor(late(B) / 60) * 60 / H_r))
-                                                                  H_r = 1,800 s
-expected_bits(B) = canonical bits of target_eff(B)
+parent_time = the latest timestamp over B's parents (the ASERT input)
+base        = target of B's ASERT bits (the canonical compact value)
+late        = max(0, B.time - parent_time - grace)              grace = 6 T = 180 s
+steps       = floor(late / step)                                step = 60 s
+exponent    = floor(steps * step * 65536 / halflife)            halflife = 1,800 s
+shifts      = floor(exponent / 65536),  frac = exponent mod 65536
+factor      = 65536 + ((195766423245049*frac + 971821376*frac^2 + 5127*frac^3 + 2^47) >> 48)
+relaxed     = floor(base * factor * 2^(shifts - 16))
+target_eff  = base                                  if steps = 0
+              max(base, min(pow_limit, relaxed))    otherwise
+expected_bits(B) = canonical bits of target_eff
 ```
 
 - In words: after 3 minutes without a block, the target doubles every 30
-  minutes, in 60-second steps.
+  minutes, in 60-second steps. `2^x` is the 16.16 fixed point with the
+  aserti3-2d cubic that ASERT uses, so 30 steps are exactly a doubling.
+- The reference time is the latest parent timestamp, not the selected
+  parent's, and `base` is the target of the ASERT compact bits, not the
+  unrounded ASERT target: a pool needs only a template's `asert_bits` and
+  parent time to follow the steps. (Audit round 6, V-4: this section
+  described the relief with the selected parent's time and the unrounded
+  target; the code and the reference never did.)
+- The relief never makes a block harder: with no step it is `base` itself,
+  and otherwise at least `base`. It never passes the pow limit. From the
+  launch bits (`0x19009d69`, 1 EH/s) it reaches the pow limit after about
+  16 h of lateness.
 - The steps let a pool hand out one job per step. Within a step, `ntime`
   rolling does not change `bits`; each job advertises the step's window as
   `mintime`/`maxtime`, and pools refresh the job at each step
   (docs/OBENBLOCK-MINING.md §3.5).
+- Nothing in consensus can require B's parents to be recent, so a block may
+  claim relief over stale parents. The node does not store or relay such a
+  block when it arrives unrequested (`ingress::unrequested_relief_admission`,
+  audit round 6, D-1; OBIP-17 §3). The consensus bound is OBIP-17 §2, a
+  draft.
 - **Bound**: with a fraction `r` of the old hashrate left, the next block is
   expected after about `3 min + 30 min × log2(1/r)`:
   - 10 % left: about 1 h 45 min worst case, typically minutes;

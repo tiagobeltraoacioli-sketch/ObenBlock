@@ -291,6 +291,14 @@ reveals another policy fails the policy hash before any timelock is read.
    leaves out the signature verification only (node-local, see "Assumed-valid
    block" below).
 
+Dust on ObenBlock: besides the dust threshold, a non-coinbase transaction
+with an output of value 0 is invalid at every height
+(`Transaction::validate_dust_for`, `zero-value output`; audit round 6, M-2),
+so no transaction can add an entry to the UTXO set for the price of its
+bytes alone. GnB's rule is unchanged (a block may carry such an output; the
+mempool does not relay it). Coinbase outputs are bounded in number (one
+miner output and at most 16 witness-share outputs) and are not covered.
+
 Structural checks (size, merkle root, coinbase shape, duplicates, dust, and
 at/after the activation distinct parents, the 64-byte rule and the coinbase
 commitment) also run before `accept_block` on every ingress path, on the
@@ -1339,6 +1347,22 @@ Bitcoin Core's defences, adapted (`ingress::unrequested_block_admission`):
   unrequested orphan is buffered only outside initial block download; one
   claiming a height more than 1,000 above the tip is dropped before decoding
   (`ingress::unsolicited_height_too_far_ahead`).
+- **Unrequested stall relief** (ObenBlock; audit round 6, D-1): an
+  unrequested block whose parents are all known is dropped when the
+  stall-relief steps it claims over its latest parent exceed, by more than
+  `UNREQUESTED_RELIEF_SLACK_STEPS` = 2, the steps its timestamp earns over
+  the newest timestamp among this node's valid tips
+  (`ingress::unrequested_relief_admission`). Relief is for a stall; a block
+  that claims it by naming old parents while newer blocks exist is cheap to
+  make and cannot win fork choice. It is not a verdict on the block: a
+  requested block (sync, a missing parent, `submitblock`) is not subject to
+  it.
+- **Proof of work first** (ObenBlock; audit round 6, V-1): the SHA-256d
+  proof of a received block is a function of its 80-byte header and is
+  judged before the Merkle root and the structure of its body, so bytes
+  without a proof never make the node hash a body. GnB keeps its order
+  (structure first: one GnB-SMH evaluation costs far more than the
+  structure checks).
 - **`submitblock`**: refused below the minimum chain work
   (`ingress::submitted_block_admission`, before the proof of work). The
   tip-relative threshold `T` is not applied, as Bitcoin Core's `submitblock`

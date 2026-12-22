@@ -28,9 +28,16 @@ safe finality" (2026-10-18), with its P1/P2 items and references R1–R18.
 `docs/research/obenblock-partition-sim.md` on branch
 `obenblock/o11b-partition-sim`.
 
-Every OBIP except OBIP-1 is a Draft. None has a reference implementation or
-test vectors yet. Parameters marked `OPEN` are undecided. Nothing here claims
-that a research question is solved.
+Every OBIP except OBIP-1 (Active) and OBIP-14 and OBIP-15 (Rejected) is a
+Draft. No Draft has a reference implementation or test vectors yet; the
+policy rule of OBIP-17 §3 is implemented in the node
+(`ingress::unrequested_relief_admission`). Parameters marked `OPEN` are
+undecided. Nothing here claims that a research question is solved.
+
+OBIP-14 (kHeavyHash proof of work) and OBIP-15 (its stratum bridge) were
+rejected on 2026-12-22: the owner decided that SHA-256d is kept. Their text
+stays as the record; the work they describe exists on branch
+`claude/sweet-mccarthy-lxv2lc` (commit `58c5c04`) and is not merged.
 
 ## Index
 
@@ -49,6 +56,10 @@ that a research question is solved.
 | [11](obip-0011.md) | API/RPC | Operator-diversity metrics | Standards Track | Draft | none | default signals and privacy defaults; metric naming |
 | [12](obip-0012.md) | Consensus (hard fork) | Committee-based fast finality | Informational | Draft | none | formal model of a fork-choice option with PoCI; PQ sortition; measured bandwidth (with OBIP-2, OBIP-5) |
 | [13](obip-0013.md) | Consensus (hard fork) | Settlement layer with forced exits | Informational | Draft | 10 | OBIP-10 proof system chosen with an L1 verification cost bound; an L1 bridge primitive OBIP |
+| [14](obip-0014.md) | Consensus (hard fork) | kHeavyHash proof of work and relaunch genesis | Standards Track | Rejected | none | rejected 2026-12-22: SHA-256d is kept |
+| [15](obip-0015.md) | Applications | kHeavyHash stratum bridge | Standards Track | Rejected | 14 | rejected 2026-12-22 with OBIP-14 |
+| [16](obip-0016.md) | Consensus (hard fork) | Merge-set transaction acceptance and rewards | Standards Track | Draft | none | reference model; emission audit restated; UTXO commitment; OBIP-17 unit of height |
+| [17](obip-0017.md) | Consensus (hard fork) | Difficulty from DAG block production and tip-bound stall relief | Standards Track | Draft | none | reference model and simulator runs (widening DAG, relief flood); the policy part (§3) is in the node |
 
 "Requires" lists technical dependencies only. OBIP-1 applies to all and is
 not listed.
@@ -67,6 +78,11 @@ OBIP-5  ──> OBIP-6 (capacity), OBIP-12 (carriage)
 OBIP-9, OBIP-10 ──> OBIP-13             (OBIP-10 Requires; DA for off-L1 data)
 ```
 
+0. The policy part of **OBIP-17** (§3) needs no fork and is in the node
+   (audit round 6, D-1). Its consensus parts (§1, §2) and **OBIP-16** wait
+   for a reference model; both change what a block commits to and how it
+   is paid, so they are decided together with any other change to the
+   coinbase commitment.
 1. **OBIP-11** (API/RPC, no consensus effect). Cheap, and it gives the
    numbers (weight per effective operator) that the floor of OBIP-8 and every
    assumption of "less than a third Byzantine" need.
