@@ -356,7 +356,15 @@ def summarize(label, p, cfg=None, now=None):
         s["node_metrics"] = {k: nm.get(k) for k in ("gnb_finality_conflicts", "gnb_finality_anchor_unknown",
                                                     "gnb_powit_signer_halted", "gnb_bloch_anchor_conflict",
                                                     "gnb_deep_reorgs_total", "gnb_fork_depth",
-                                                    "gnb_block_rejected_total", "gnb_task_panics_total") if k in nm}
+                                                    "gnb_block_rejected_total", "gnb_task_panics_total",
+                                                    "gnb_supply_audit_ok", "gnb_supply_audit_height") if k in nm}
+        # Audit round 6, M-3: the node's periodic supply audit. 1 = ok,
+        # 0 = the UTXO sum exceeds the issuance or the set is inconsistent,
+        # -1 = not run yet (the first run is ten minutes after start).
+        if nm.get("gnb_supply_audit_ok") == 0:
+            alert(CRIT, "SUPPLY_AUDIT_FAILED",
+                  f"supply audit failed at height {int(nm.get('gnb_supply_audit_height') or 0)}: the UTXO sum "
+                  "disagrees with the emission schedule (node log; gettxoutsetinfo has the figures)")
         if nm.get("gnb_task_panics_total"):
             alert(WARN, "TASK_PANICS", f"{int(nm['gnb_task_panics_total'])} task panic(s) since start")
         if nm.get("gnb_deep_reorgs_total"):

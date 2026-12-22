@@ -13,6 +13,12 @@ gnb_bloch_anchor_conflict 0
 # HELP gnb_powit_signer_halted PoWit witness signers of this node halted by signer protection
 # TYPE gnb_powit_signer_halted gauge
 gnb_powit_signer_halted 0
+# HELP gnb_supply_audit_ok Periodic UTXO-set supply audit: 1 = the set is within the issuance and consistent, 0 = it is not (alert: gettxoutsetinfo has the figures), -1 = not run yet
+# TYPE gnb_supply_audit_ok gauge
+gnb_supply_audit_ok 1
+# HELP gnb_supply_audit_height Height of the applied tip at the last periodic supply audit
+# TYPE gnb_supply_audit_height gauge
+gnb_supply_audit_height 1000
 # HELP gnb_rpc_requests_total RPC requests
 # TYPE gnb_rpc_requests_total counter
 gnb_rpc_requests_total{method="getdaginfo",status="ok"} 120

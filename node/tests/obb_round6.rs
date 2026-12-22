@@ -10,6 +10,9 @@
 //!   root and structure.
 //! * D-1: an unrequested block that claims stall relief over stale parents
 //!   is dropped; the same block is taken when the node asked for it.
+//! * M-3: the supply audit runs as a periodic job and its result is a
+//!   metric (`storage::utxo_audit::run_periodic_audit`, what the timer in
+//!   main.rs calls).
 //!
 //! The chain id is process-wide, so every test here selects ObenBlock
 //! regtest and boots its own data directory.
@@ -202,4 +205,62 @@ fn an_unrequested_block_cannot_claim_relief_over_stale_parents() {
     }
     assert!(n.dag.read().has_block(&stale.block_hash()));
     assert_eq!(sel_tip(&n), Some(tip), "one block over the genesis does not outweigh three");
+}
+
+/// M-3. The supply audit is a metric of the running node, not only an RPC an
+/// operator has to remember to call: -1 before the first run, 1 with the
+/// height after a run over a sound set, 0 when the set holds more than the
+/// issuance allows, and back to 1 when it is sound again.
+#[test]
+fn the_supply_audit_is_a_metric() {
+    use gnb::storage::utxo_audit::{run_periodic_audit, PERIODIC_AUDIT_FIRST_DELAY_SECS, PERIODIC_AUDIT_INTERVAL_SECS};
+    let metrics = Arc::new(gnb::metrics::MetricsState::new("test", "obenblock-regtest"));
+    let gauge = |name: &str| metrics.registry.gather().iter().find(|f| f.name() == name)
+        .map(|f| f.get_metric()[0].get_gauge().value() as i64);
+    assert_eq!(gauge("gnb_supply_audit_ok"), Some(-1), "-1 until the first audit has run");
+    assert_eq!(gauge("gnb_supply_audit_height"), Some(0));
+    // The process-wide handle the node's setters write to (main.rs installs
+    // it the same way). This test binary installs it here only.
+    gnb::metrics::install(metrics.clone());
+    assert!(Arc::ptr_eq(gnb::metrics::get().expect("installed"), &metrics));
+    // Ten minutes after start, then once per epoch (720 blocks of 30 s).
+    assert_eq!((PERIODIC_AUDIT_FIRST_DELAY_SECS, PERIODIC_AUDIT_INTERVAL_SECS), (600, 21_600));
+
+    let n = boot(&snapshot());
+    let k = key();
+    let t0 = core::genesis_block().header.timestamp;
+    // The genesis ledger alone, then three connected blocks.
+    let at_genesis = run_periodic_audit(&n.store).expect("audit");
+    assert!(at_genesis.ok() && at_genesis.height == 0, "{at_genesis:?}");
+    assert_eq!((gauge("gnb_supply_audit_ok"), gauge("gnb_supply_audit_height")), (Some(1), Some(0)));
+    for i in 1..=3u64 {
+        let b = mine_one(&n, &k.spk, t0 + 10 * i);
+        accept(&n, &b).expect("accept");
+    }
+    let sound = run_periodic_audit(&n.store).expect("audit");
+    assert!(sound.ok(), "{sound:?}");
+    assert_eq!((sound.height, sound.applied_blocks), (3, 3));
+    assert_eq!((gauge("gnb_supply_audit_ok"), gauge("gnb_supply_audit_height")), (Some(1), Some(3)));
+
+    // An output no transaction created, worth one unit more than everything
+    // the set may still gain: the total is above the issuance.
+    let room = sound.unclaimed_sat().expect("within the bound");
+    let extra = core::TxOutput { value: u64::try_from(room).unwrap() + 1, script_pubkey: vec![0xEE; 20] };
+    n.store.put_utxo(&[0xEE; 32], 0, &extra).unwrap();
+    let inflated = run_periodic_audit(&n.store).expect("the audit itself runs");
+    assert!(!inflated.ok() && !inflated.supply_ok(), "{inflated:?}");
+    assert_eq!(inflated.total_sat, inflated.max_supply_sat() + 1);
+    assert_eq!((gauge("gnb_supply_audit_ok"), gauge("gnb_supply_audit_height")), (Some(0), Some(3)),
+               "the alert condition: gnb_supply_audit_ok == 0");
+    // The audit changed nothing and the node still works: it is a report.
+    assert_eq!(sel_tip(&n), Some(sound.best_block.unwrap()));
+    assert!(n.store.get_utxo(&[0xEE; 32], 0).unwrap().is_some());
+
+    // Exactly at the bound is sound (the comparison is not strict), and the
+    // gauge recovers.
+    n.store.put_utxo(&[0xEE; 32], 0, &core::TxOutput { value: u64::try_from(room).unwrap(), ..extra.clone() }).unwrap();
+    let at_bound = run_periodic_audit(&n.store).expect("audit");
+    assert!(at_bound.supply_ok() && at_bound.unclaimed_sat() == Some(0), "{at_bound:?}");
+    assert!(at_bound.ok(), "{at_bound:?}");
+    assert_eq!(gauge("gnb_supply_audit_ok"), Some(1));
 }

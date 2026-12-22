@@ -15,6 +15,7 @@ import copy
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -236,6 +237,40 @@ class HostSummary(unittest.TestCase):
         s = obbmon.summarize("136", d, now=NOW)
         self.assertEqual(codes(s["alerts"]), ["DISK_FULL", "MEMORY_LOW", "NODE_DUPLICATE", "NO_PEERS",
                                               "STRATUM_BLOCKS_REJECTED"])
+
+    def test_supply_audit_metric(self):
+        # Audit round 6, M-3: the node audits the UTXO sum against the
+        # emission schedule on a timer and exports gnb_supply_audit_ok
+        # (1 ok, 0 failed, -1 not run yet).
+        d = copy.deepcopy(BASE)
+        d["metrics"]["node"] = probe.parse_prometheus(text("node.prom"))
+        s = obbmon.summarize("209", d, now=NOW)
+        self.assertEqual((s["node_metrics"]["gnb_supply_audit_ok"], s["node_metrics"]["gnb_supply_audit_height"]), (1, 1000))
+        self.assertNotIn("SUPPLY_AUDIT_FAILED", codes(s["alerts"]))
+        d["metrics"]["node"]["gnb_supply_audit_ok"] = 0.0
+        s = obbmon.summarize("209", d, now=NOW)
+        self.assertEqual([(a["level"], a["code"]) for a in s["alerts"] if a["code"] == "SUPPLY_AUDIT_FAILED"],
+                         [("CRIT", "SUPPLY_AUDIT_FAILED")])
+        self.assertIn("height 1000", [a for a in s["alerts"] if a["code"] == "SUPPLY_AUDIT_FAILED"][0]["message"])
+        # Not run yet (the first run is ten minutes after start), or a node
+        # that does not export the series: no alert.
+        d["metrics"]["node"]["gnb_supply_audit_ok"] = -1.0
+        self.assertNotIn("SUPPLY_AUDIT_FAILED", codes(obbmon.summarize("209", d, now=NOW)["alerts"]))
+        del d["metrics"]["node"]["gnb_supply_audit_ok"]
+        self.assertNotIn("SUPPLY_AUDIT_FAILED", codes(obbmon.summarize("209", d, now=NOW)["alerts"]))
+
+    def test_alert_rules_read_series_the_node_exports(self):
+        # Every gnb_ series an alert rule reads is registered in
+        # node/src/metrics/mod.rs (a renamed metric would leave a rule that
+        # can never fire), and the supply audit has its rule.
+        rules = text("../prometheus/obenblock-alerts.yml")
+        with open(os.path.join(HERE, "..", "..", "node", "src", "metrics", "mod.rs"), encoding="utf-8") as fh:
+            node_metrics = fh.read()
+        used = set(re.findall(r"\bgnb_[a-z0-9_]+", rules))
+        self.assertIn("gnb_supply_audit_ok", used)
+        for name in sorted(used):
+            self.assertIn(f'"{name}"', node_metrics, name)
+        self.assertRegex(rules, r"alert: ObenBlockSupplyAuditFailed\n\s+expr: gnb_supply_audit_ok == 0\n\s+labels: \{severity: critical\}")
 
     def test_node_metrics_builtin_stratum_and_cpu_miner(self):
         d = copy.deepcopy(BASE)

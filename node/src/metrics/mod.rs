@@ -101,6 +101,12 @@ pub struct MetricsState {
     /// Highest slot a Bloch anchor corroborated (the node's finalized chain
     /// holds it); 0 until one does.
     pub bloch_anchor_corroborated_slot:  IntGauge,
+    /// Audit round 6, M-3: the periodic UTXO-set supply audit
+    /// (`storage::utxo_audit::run_periodic_audit`): 1 ok, 0 failed, -1 not
+    /// run yet.
+    pub supply_audit_ok:                 IntGauge,
+    /// Height of the applied tip at the last periodic supply audit.
+    pub supply_audit_height:             IntGauge,
 
     // ── Built-in stratum servers (docs/STRATUM.md) ──────────────
     // The legacy Bloch server's series, prefixed and labelled by protocol
@@ -287,6 +293,18 @@ impl MetricsState {
             registry
         ).expect("register bloch_anchor_corroborated_slot");
 
+        let supply_audit_ok = register_int_gauge_with_registry!(
+            opts!("gnb_supply_audit_ok",
+                  "Periodic UTXO-set supply audit: 1 = the set is within the issuance and consistent, 0 = it is \
+                   not (alert: gettxoutsetinfo has the figures), -1 = not run yet"),
+            registry
+        ).expect("register supply_audit_ok");
+        supply_audit_ok.set(-1);
+        let supply_audit_height = register_int_gauge_with_registry!(
+            opts!("gnb_supply_audit_height", "Height of the applied tip at the last periodic supply audit"),
+            registry
+        ).expect("register supply_audit_height");
+
         let stratum_sessions_total = register_int_counter_vec_with_registry!(
             opts!("gnb_stratum_sessions_total", "Stratum connections accepted (by protocol)"),
             &["protocol"],
@@ -357,6 +375,8 @@ impl MetricsState {
             powit_signer_halted,
             bloch_anchor_conflict,
             bloch_anchor_corroborated_slot,
+            supply_audit_ok,
+            supply_audit_height,
             stratum_sessions_total,
             stratum_sessions_active,
             stratum_shares_submitted_total,
@@ -534,6 +554,16 @@ pub fn inc_deep_reorg() {
 #[inline]
 pub fn set_finality_conflicts(n: i64) {
     if let Some(m) = METRICS.get() { m.finality_conflicts.set(n); }
+}
+
+/// The periodic supply audit ran (audit round 6, M-3): its verdict and the
+/// height of the applied tip it covered.
+#[inline]
+pub fn set_supply_audit(ok: bool, height: u64) {
+    if let Some(m) = METRICS.get() {
+        m.supply_audit_ok.set(i64::from(ok));
+        m.supply_audit_height.set(i64::try_from(height).unwrap_or(i64::MAX));
+    }
 }
 
 /// The advisory Bloch anchor raises (or clears) its conflict alert.

@@ -170,6 +170,39 @@ impl UtxoSetAudit {
     }
 }
 
+/// Audit round 6, M-3: the supply audit also runs on a timer, not only when
+/// an operator calls `gettxoutsetinfo`. Seconds after start-up before the
+/// first run (the node has loaded its chain and is serving peers by then).
+pub const PERIODIC_AUDIT_FIRST_DELAY_SECS: u64 = 600;
+/// Seconds between two periodic runs: six hours, one PoWit epoch of 720
+/// blocks of 30 s.
+pub const PERIODIC_AUDIT_INTERVAL_SECS: u64 = 6 * 3_600;
+
+/// One run of the periodic supply audit (audit round 6, M-3): the audit of
+/// [`Storage::utxo_set_audit`] over the network's genesis ledger, its
+/// verdict exported as `gnb_supply_audit_ok` / `gnb_supply_audit_height`
+/// (`crate::metrics::set_supply_audit`) and written to the log: one info
+/// line when it holds, an error naming every failed part when it does not.
+/// It changes nothing and never stops the node: a set above the issuance is
+/// for an operator to judge (`gettxoutsetinfo` has every figure). An audit
+/// that could not run (a storage error) returns the error and leaves the
+/// metric as it was; the caller logs it.
+pub fn run_periodic_audit(store: &Storage) -> Result<UtxoSetAudit, StorageError> {
+    let a = store.utxo_set_audit(GenesisLedger::NETWORK, &AtomicBool::new(false))?;
+    crate::metrics::set_supply_audit(a.ok(), a.height);
+    if a.ok() {
+        log::info!("supply audit: ok at height {} ({} outputs, {} sat of at most {})",
+                   a.height, a.txouts, a.total_sat, a.max_supply_sat());
+    } else {
+        log::error!("SUPPLY AUDIT FAILED at height {}: total {} sat, maximum {} sat, supply_ok={}, chain_ok={}, \
+                     aggregates_ok={:?}, undecodable rows {}, subsidy {} sat of a schedule of {} sat \
+                     (gettxoutsetinfo has the detail)",
+                    a.height, a.total_sat, a.max_supply_sat(), a.supply_ok(), a.chain_ok(), a.aggregates_ok(),
+                    a.undecodable, a.subsidy_sat, a.schedule_issued_sat);
+    }
+    Ok(a)
+}
+
 impl Storage {
     /// Audit the UTXO set against the issuance (module documentation). One
     /// pass over the UTXO set and one over the undo records, both in ONE

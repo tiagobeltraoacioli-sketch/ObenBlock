@@ -3004,6 +3004,29 @@ async fn main() {
         }
     });
 
+    // Audit round 6, M-3: the UTXO-set supply audit (`gettxoutsetinfo`) on a
+    // timer, not only on demand: ten minutes after start, then every six
+    // hours (one epoch). One pass over a RocksDB snapshot on a blocking
+    // thread; the result is a metric (`gnb_supply_audit_ok`) and, when the
+    // set exceeds the issuance or is inconsistent, an error in the log
+    // (`storage::utxo_audit::run_periodic_audit`). It never stops the node:
+    // an operator decides.
+    let store_for_audit = store.clone();
+    tokio::spawn(async move {
+        use storage::utxo_audit::{run_periodic_audit, PERIODIC_AUDIT_FIRST_DELAY_SECS, PERIODIC_AUDIT_INTERVAL_SECS};
+        tokio::time::sleep(tokio::time::Duration::from_secs(PERIODIC_AUDIT_FIRST_DELAY_SECS)).await;
+        let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(PERIODIC_AUDIT_INTERVAL_SECS));
+        loop {
+            interval.tick().await;
+            let st = store_for_audit.clone();
+            match tokio::task::spawn_blocking(move || run_periodic_audit(&st)).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => warn!("supply audit: could not run: {e}"),
+                Err(e) => warn!("supply audit: task failed: {e}"),
+            }
+        }
+    });
+
     // Periodic sync of gauges from NodeState to Prometheus.
     // Runs every 5s. Cheap — just atomic reads + atomic gauge sets.
     let state_for_metrics = node_state.clone();

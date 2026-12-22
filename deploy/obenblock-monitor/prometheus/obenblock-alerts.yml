@@ -21,6 +21,11 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: "{{ $labels.host }}: Bloch anchor contradicts the chain (getblochanchor)"
+      - alert: ObenBlockSupplyAuditFailed
+        expr: gnb_supply_audit_ok == 0
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.host }}: UTXO sum disagrees with the emission schedule (node log; gettxoutsetinfo)"
       - alert: ObenBlockSignerHalted
         expr: gnb_powit_signer_halted > 0
         labels: {severity: critical}
