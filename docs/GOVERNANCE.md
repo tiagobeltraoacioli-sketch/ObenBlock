@@ -126,6 +126,12 @@ independent attesters, not with one key.
   consensus: nothing spendable in the first year, then 36 monthly tranches.
   Before its height a tranche cannot be spent by anyone, the founder
   included.
+- The carry-over of the founder key, like any holder of the snapshot. The
+  Bloch Genesis-3 snapshot has 16 keys and the founder key holds 93.94% of
+  the carry-over: 169,093.00249282 OBB. The carry-over is not locked: these
+  coins are spendable from the first block, as every carry-over output is.
+  With the locked allocation that is 26.9% of the cap on one key
+  (`docs/MONETARY-POLICY.md`, "Who holds the carry-over").
 - Nothing in consensus: no key, no veto, no reserved seat, no fee, no
   special vote. As a miner or a witness the founder counts for the work
   done, like anyone.
@@ -139,7 +145,8 @@ These are part of the genesis rules:
 
 1. **Supply.** Never more than 1,000,000 OBB. No tail emission.
 2. **Genesis split.** 18% to the holders of the Bloch Genesis-3 snapshot
-   (180,000 OBB), 10% to the founder, locked as above (100,000 OBB), 72%
+   (180,000 OBB, not locked; the snapshot has 16 keys and the founder key
+   holds 93.94% of it), 10% to the founder, locked as above (100,000 OBB), 72%
    mined (720,000 OBB). No team allocation, no treasury, no premine beyond
    these.
 3. **Fee.** Every transaction pays at least 1% of what it sends to others
@@ -180,10 +187,11 @@ This document describes the network the new genesis is meant to start. On
 - The tree still has consensus switches that a release would set (listed as
   class C in the report). Each must become a genesis rule or a deployment
   before the genesis.
-- The constants of the tree at `23bb550` still give 8% to the snapshot
-  holders and 10% to a team; the split above is the owner's decision of
-  2026-12-22 and is being applied on the integration branch. Read this
-  section again against the final constants.
+- The constants of the tree give the split above since 2026-12-22
+  (`crates/gnb-crypto/src/core/tokenomics.rs`; the tree at `23bb550` gave 8%
+  to the snapshot holders and 10% to a team). The founder allocation needs
+  the founder public key before the genesis can be mined
+  (`docs/OBENBLOCK-GENESIS.md`, "Founder key"); it is still pending.
 - There is no roster of editors, no independent attester, and no release
   key set. Builds have not been shown to be reproducible bit for bit, so an
   attestation today says "I built this commit", not "everyone gets these

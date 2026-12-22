@@ -130,6 +130,7 @@ const EXPLAINED: &[(&str, &str, &str)] = &[
     ("docs/CONSENSUS.md", "team", "the genesis ledger held team tranches until 2026-12-22"),
     ("docs/LAUNCH.md", "team", "supply row: no team allocation"),
     ("docs/ANNOUNCEMENT-DRAFT.md", "team", "says: no team allocation"),
+    ("docs/GOVERNANCE.md", "team", "says: no team allocation; and what the tree at 23bb550 gave"),
     ("docs/RELEASE-NOTES-0.2.0.md", "team", "dated release notes of 0.2.0, with a note on the later decisions"),
     ("docs/RELEASE-NOTES-0.2.0.md", "72 locked", "dated release notes of 0.2.0, with a note on the later decisions"),
     // Dated records of decisions and audits: not rewritten.
@@ -345,7 +346,7 @@ mod distribution {
         for (path, exact) in [
             ("docs/MONETARY-POLICY.md", true), ("docs/OBENBLOCK-GENESIS.md", true),
             ("README.md", false), ("docs/DESIGN-obenblock.md", false), ("docs/LAUNCH.md", false),
-            ("docs/ANNOUNCEMENT-DRAFT.md", false), ("site/index.html", false),
+            ("docs/ANNOUNCEMENT-DRAFT.md", false), ("docs/GOVERNANCE.md", true), ("site/index.html", false),
             ("brand/obenblock/obenblock-preview.html", false), ("site/assets/explorer-views.js", false),
         ] {
             let text = std::fs::read_to_string(repo().join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
