@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Extract the SLH-DSA-SHAKE-256s cases from NIST's ACVP-Server FIPS 205 files.
 
 Usage: extract-acvp-slhdsa-256s.py <dir with the three internalProjection.json files> <output.json>

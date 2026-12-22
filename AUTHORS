@@ -1,0 +1,16 @@
+ObenBlock: authors and copyright holder
+=======================================
+
+Authors: The ObenBlock developers
+Copyright holder: Bloch Inc.
+
+"The ObenBlock developers" is the name under which the people who write this
+software sign it: the `authors` field of node/Cargo.toml, and this file. It
+states who wrote the work. It is not a copyright line and must not be used
+as one; the copyright line of this repository is in NOTICE.
+
+The author of each ObenBlock Improvement Proposal is named in its preamble.
+The history of the repository records who made each change.
+
+Code and material received from other projects keeps the names of its own
+authors and holders. NOTICE lists it ("Excepted paths", "Origin").

@@ -141,8 +141,10 @@ jobs:
           python3 reference/obb_activation_test.py -v
           python3 reference/obb_activation.py --check
       # NOTICE and docs/GOVERNANCE.md ("Open source"): the project's earlier
-      # holder names do not come back, and the upstream notices stay.
-      - name: Holder line and upstream notices
+      # holder names do not come back, the authors' name is not used as a
+      # holder, manifests, identifier lines and OBIPs name the repository's
+      # license, and the upstream notices stay.
+      - name: Holder line, license statements and upstream notices
         run: |
           python3 scripts/check-holder-line.py --self-test
           python3 scripts/check-holder-line.py

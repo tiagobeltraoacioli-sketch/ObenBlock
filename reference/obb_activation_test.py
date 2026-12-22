@@ -1,12 +1,19 @@
-# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests of the ObenBlock activation reference (reference/obb_activation.py):
 the rules of docs/DESIGN-obenblock-activation.md, independently of any Rust
 implementation.
 
     python3 reference/obb_activation_test.py -v
+
+Class `ReviewB` holds, part by part, the checks of the independent review
+of 2026-12-22 (`REVIEW-B-work/activation_boundaries.py`), written against
+the reference as it is now: what the review found correct still holds, and
+each finding shows the corrected behaviour.
 """
 from __future__ import annotations
 
+import hashlib
+import inspect
 import itertools
 import json
 import random
@@ -20,24 +27,49 @@ import obb_activation as r  # noqa: E402
 import obb_growth_cap as g  # noqa: E402
 
 P = r.PARAMS["mainnet"]
+SP = r.PARAMS["small"]
 N = r.window_blocks(P)
+L = P["epoch_len"]
 WT = 9_000_000
-A = r.Deployment(18, "example-a", 0, 4, 8, 1)
+A = r.Deployment(18, "example-a", 4, 8, 1)
+TA = r.signal_tag(P, A)
+ONE, THREE, NINE = r.demo_tag("one"), r.demo_tag("three"), r.demo_tag("nine")
+YES, NO = r.sig(ONE), r.NO_SIGNAL
+MERGE_DEPTH = 360          # docs/CONSENSUS.md, "Mergeset size and merge depth"
+FIRM_GRID = 60             # docs/DESIGN-obenblock-poci.md: firm checkpoints sit on slots that are multiples of 60
 
 
-def t(bit, my, wy, ok=True, n=N, wt=WT):
-    return r.tally_for_bit(bit, my, n, wy, wt, ok)
+def t(tag, my, wy, n=N, wt=WT):
+    return r.tally_for(tag, my, n, wy, wt)
 
 
-PASS, MINERS_ONLY, WITNESS_ONLY, NOT_FINAL, NOTHING = (
-    t(0, N, WT), t(0, N, 0), t(0, 0, WT), t(0, N, WT, ok=False), t(0, 0, 0))
+PASS, MINERS_ONLY, WITNESS_ONLY, NOTHING = t(TA, N, WT), t(TA, N, 0), t(TA, 0, WT), t(TA, 0, 0)
+
+
+def D(w, p=P):
+    return r.decision_height(p, w)
+
+
+def err(fn, *args, **kw):
+    try:
+        fn(*args, **kw)
+        return None
+    except r.ActivationError as e:
+        return e.args[0]
+
+
+def steady(p, upto_slot, lag=70, grid=FIRM_GRID, first=FIRM_GRID):
+    """Finality that follows the chain: the checkpoint of slot s is final in
+    the state of the block at height s + lag, for every grid slot up to
+    `upto_slot`."""
+    return [(s + lag, s) for s in range(first, upto_slot + 1, grid)]
 
 
 class Heights(unittest.TestCase):
     def test_mainnet_numbers(self):
         self.assertEqual(N, 40_320)                                   # 14 days of 30 s blocks
         self.assertEqual(r.window_first_height(P, 4), 224 * 720)      # the quiet time: 56 days
-        self.assertEqual(r.vote_cutoff_height(P, 0), 57 * 720)
+        self.assertEqual(r.cutoff_height(P, 0), 57 * 720)
         self.assertEqual(r.decision_height(P, 0), 58 * 720)
         self.assertEqual(r.decision_height(P, 1) - r.decision_height(P, 0), N)
 
@@ -47,169 +79,318 @@ class Heights(unittest.TestCase):
                 self.assertEqual(r.window_end_height(p, w), r.window_first_height(p, w + 1), name)
                 self.assertEqual(r.window_end_height(p, w) - r.window_first_height(p, w), r.window_blocks(p))
                 self.assertEqual(list(r.window_epochs(p, w))[0], r.epoch_of(p, r.window_first_height(p, w)))
-                # The decision of a window is an epoch opening inside the next window, after the vote cutoff.
+                # The decision point of a window is an epoch opening inside the next window, after the cutoff.
                 d = r.decision_height(p, w)
                 self.assertEqual(d % p["epoch_len"], 0)
-                self.assertLess(r.window_end_height(p, w), r.vote_cutoff_height(p, w))
-                self.assertLess(r.vote_cutoff_height(p, w), d)
+                self.assertLess(r.window_end_height(p, w), r.cutoff_height(p, w))
+                self.assertLess(r.cutoff_height(p, w), d)
                 self.assertLess(d, r.window_end_height(p, w + 1))
 
-    def test_last_decided_window_is_the_inverse_of_decision_height(self):
+    def test_last_due_window_is_the_inverse_of_decision_height(self):
         for name, p in r.PARAMS.items():
-            self.assertEqual(r.last_decided_window(p, 0), -1)
+            self.assertEqual(r.last_due_window(p, 0), -1)
             for w in range(0, 9):
                 d = r.decision_height(p, w)
-                self.assertEqual(r.last_decided_window(p, d), w, name)
-                self.assertEqual(r.last_decided_window(p, d - 1), w - 1, name)
-                self.assertEqual(r.last_decided_window(p, d + r.window_blocks(p) - 1), w, name)
+                self.assertEqual(r.last_due_window(p, d), w, name)
+                self.assertEqual(r.last_due_window(p, d - 1), w - 1, name)
+                self.assertEqual(r.last_due_window(p, d + r.window_blocks(p) - 1), w, name)
 
-    def test_late_votes_fit_below_the_cutoff(self):
-        # PoCI at the base (docs/DESIGN-obenblock-poci.md): a vote is included at most vote_ttl blocks
-        # above its target, and targets are checkpoint slots. With vote_ttl = epoch_len every vote for a
-        # target of epoch e is included below opening(e + 2): below the cutoff of e's window.
-        for epoch_len, interval, ttl in ((720, 60, 720), (20, 5, 20)):
-            p = dict(P, epoch_len=epoch_len)
-            for w in (0, 3):
-                last_epoch = list(r.window_epochs(p, w))[-1]
-                last_slot = r.opening(p, last_epoch) + epoch_len - interval
-                self.assertLess(last_slot + ttl, r.vote_cutoff_height(p, w))
+    def test_what_the_tally_reads_lies_below_the_cutoff(self):
+        # Statements are valid only in a block of their own epoch, so every statement for a window is
+        # below the window's end. A block of the window is merged, if ever, within MERGE_DEPTH of blue
+        # score; on mainnet the cutoff is a whole epoch (720 blocks) above the window's end.
+        for w in (0, 3):
+            last_epoch = list(r.window_epochs(P, w))[-1]
+            self.assertEqual(r.opening(P, last_epoch + 1), r.window_end_height(P, w))
+            self.assertLess(r.window_end_height(P, w), r.cutoff_height(P, w))
+            self.assertGreaterEqual(r.cutoff_height(P, w) - r.window_end_height(P, w), MERGE_DEPTH)
+        # The short clocks have epochs shorter than the merge depth: a block merged above the cutoff is
+        # simply not counted there (the tally stays a function of the chain below the cutoff).
+        self.assertLess(r.PARAMS["regtest"]["epoch_len"], MERGE_DEPTH)
 
     def test_params_are_checked(self):
-        for change, err in (({"settle_epochs": 1}, "params-settle"), ({"settle_epochs": 56}, "params-settle-period"),
-                            ({"min_delay_periods": 0}, "params-delay"), ({"quiet_periods": 0}, "params-quiet"),
-                            ({"epoch_len": 0}, "params-zero"), ({"min_life_periods": 53}, "params-life")):
-            with self.assertRaises(r.ActivationError) as cm:
-                r.check_params(dict(P, **change))
-            self.assertEqual(cm.exception.args[0], err)
+        for change, want in (({"settle_epochs": 1}, "params-settle"), ({"settle_epochs": 56}, "params-settle-period"),
+                             ({"min_delay_periods": 0}, "params-delay"), ({"quiet_periods": 0}, "params-quiet"),
+                             ({"epoch_len": 0}, "params-zero"), ({"min_life_periods": 53}, "params-life")):
+            self.assertEqual(err(r.check_params, dict(P, **change)), want)
+
+    def test_the_first_epoch_opening_at_or_above_a_height(self):
+        for h, want in ((0, 0), (1, 1), (719, 1), (720, 1), (721, 2), (1440, 2), (1441, 3)):
+            self.assertEqual(r.ceil_epoch(P, h), want)
+            self.assertGreaterEqual(r.opening(P, r.ceil_epoch(P, h)), h)
+            self.assertLess(r.opening(P, r.ceil_epoch(P, h)) - h, L)
 
 
 class Thresholds(unittest.TestCase):
     def test_miner_threshold_is_strictly_more_than_half(self):
-        self.assertFalse(t(3, N // 2, WT).passes(3))
-        self.assertTrue(t(3, N // 2 + 1, WT).passes(3))
+        self.assertFalse(t(THREE, N // 2, WT).passes(THREE))
+        self.assertTrue(t(THREE, N // 2 + 1, WT).passes(THREE))
 
     def test_witness_threshold_is_strictly_more_than_two_thirds(self):
-        self.assertFalse(t(3, N, 2 * WT // 3).passes(3))
-        self.assertTrue(t(3, N, 2 * WT // 3 + 1).passes(3))
+        self.assertFalse(t(THREE, N, 2 * WT // 3).passes(THREE))
+        self.assertTrue(t(THREE, N, 2 * WT // 3 + 1).passes(THREE))
         # Not divisible by three: 2/3 of 10 is 6.67, so 7 passes and 6 does not.
-        self.assertFalse(t(3, N, 6, wt=10).passes(3))
-        self.assertTrue(t(3, N, 7, wt=10).passes(3))
+        self.assertFalse(t(THREE, N, 6, wt=10).passes(THREE))
+        self.assertTrue(t(THREE, N, 7, wt=10).passes(THREE))
 
     def test_it_is_the_poci_quorum(self):
         # `poci::quorum`: 3 got > 2 total.
         for total in (1, 2, 3, 4, 100, 2**100 + 7):
             for got in {0, total // 3, 2 * total // 3, 2 * total // 3 + 1, total}:
-                self.assertEqual(t(0, N, got, wt=total).passes(0), 3 * got > 2 * total)
+                self.assertEqual(t(TA, N, got, wt=total).passes(TA), 3 * got > 2 * total)
 
     def test_neither_side_alone_and_never_without_finality(self):
-        self.assertFalse(MINERS_ONLY.passes(0))
-        self.assertFalse(WITNESS_ONLY.passes(0))
-        self.assertFalse(NOT_FINAL.passes(0))
-        self.assertTrue(PASS.passes(0))
+        self.assertFalse(MINERS_ONLY.passes(TA))
+        self.assertFalse(WITNESS_ONLY.passes(TA))
+        self.assertTrue(PASS.passes(TA))
+        # A tally changes a state only when its window is decided, and a window is decided only when
+        # its cutoff is final. Without finality, eight windows in which everybody signals change nothing.
+        self.assertEqual(r.decide(P, [PASS] * 8, []), [])
+        short = [(r.cutoff_height(P, 7) + 5, r.cutoff_height(P, 0) - 1)]
+        self.assertEqual(r.decide(P, [PASS] * 8, short), [])
+        self.assertEqual(r.state_at(P, A, [], 10**9).name, "defined")
 
     def test_no_witness_weight_means_no_pass(self):
-        self.assertFalse(t(0, N, 0, wt=0).passes(0))
+        self.assertFalse(t(TA, N, 0, wt=0).passes(TA))
 
-    def test_bits_are_independent(self):
-        tl = r.Tally(tuple(N if b == 4 else 0 for b in range(32)), N, tuple(WT if b in (4, 6) else 0 for b in range(32)),
-                     WT, True)
-        self.assertEqual(tl.passing_bits(), [4])
-        for b in (-1, 32):
-            with self.assertRaises(r.ActivationError):
-                tl.passes(b)
+    def test_tags_are_independent(self):
+        tl = r.Tally({ONE: N}, N, {ONE: WT, THREE: WT}, WT)
+        self.assertEqual(tl.passing_tags(), [ONE])
+        self.assertFalse(tl.passes(THREE))            # witnesses only
+        self.assertFalse(tl.passes(NINE))             # never named
+        for bad in (b"", bytes(16), bytes(15) + b"\x01" * 2, "one"):
+            self.assertEqual(err(tl.passes, bad), "tag-shape")
 
     def test_malformed_tallies_are_refused(self):
-        for bad in (r.Tally((0,) * 31, N, (0,) * 32, WT, True), r.Tally((N + 1,) + (0,) * 31, N, (0,) * 32, WT, True),
-                    r.Tally((0,) * 32, N, (WT + 1,) + (0,) * 31, WT, True), r.Tally((0,) * 32, -1, (0,) * 32, WT, True)):
+        for bad in (r.Tally({ONE: N + 1}, N, {}, WT), r.Tally({}, N, {ONE: WT + 1}, WT),
+                    r.Tally({}, -1, {}, WT), r.Tally({}, N, {}, -1), r.Tally({bytes(16): 0}, N, {}, WT),
+                    r.Tally({}, N, {b"short": 0}, WT), r.Tally({ONE: True}, N, {}, WT),
+                    r.Tally({}, 1 << 64, {}, WT)):
             with self.assertRaises(r.ActivationError):
                 r.check_tally(bad)
 
 
+class SignalField(unittest.TestCase):
+    """A signal names deployments (review finding A-4)."""
+
+    def test_every_value_of_the_field_is_valid(self):
+        rng = random.Random(7)
+        for field in [bytes(32), b"\xff" * 32] + [bytes(rng.randrange(256) for _ in range(32)) for _ in range(200)]:
+            self.assertEqual(r.check_signal(field), field)
+            self.assertLessEqual(len(r.signal_tags(field)), r.SIGNAL_SLOTS)
+        for bad in (bytes(31), bytes(33), bytes(4), 0, 1, "00" * 32, None):
+            self.assertEqual(err(r.check_signal, bad), "signal-width")
+
+    def test_what_a_field_names(self):
+        lo, hi = sorted((ONE, THREE))
+        self.assertEqual(r.signal_tags(r.NO_SIGNAL), frozenset())
+        self.assertEqual(r.signal_tags(lo + hi), {ONE, THREE})
+        self.assertEqual(r.signal_tags(hi + lo), {ONE, THREE})                 # order means nothing
+        self.assertEqual(r.signal_tags(ONE + ONE), {ONE})                      # a repeated slot names once
+        self.assertEqual(r.signal_tags(r.EMPTY_SLOT + ONE), {ONE})
+        self.assertEqual(r.signal_tags(b"\xff" * 32), {b"\xff" * 16})          # all ones names ONE tag, not everything
+
+    def test_what_a_node_writes(self):
+        lo, hi = sorted((ONE, THREE))
+        self.assertEqual(r.encode_signal([]), r.NO_SIGNAL)
+        self.assertEqual(r.encode_signal([ONE]), ONE + r.EMPTY_SLOT)
+        self.assertEqual(r.encode_signal([hi, lo]), lo + hi)
+        self.assertEqual(r.encode_signal([ONE, ONE]), ONE + r.EMPTY_SLOT)
+        self.assertEqual(err(r.encode_signal, [ONE, THREE, NINE]), "signal-slots")
+        self.assertEqual(err(r.encode_signal, [r.EMPTY_SLOT]), "tag-shape")
+        self.assertEqual((r.SIGNAL_SLOTS, r.SIGNAL_TAG_BYTES, r.SIGNAL_BYTES), (2, 16, 32))
+
+    def test_a_tag_is_the_first_sixteen_bytes_of_the_deployment_id(self):
+        self.assertEqual(TA, r.deployment_id(P, A)[:16])
+        self.assertEqual(len(TA), 16)
+        # Every field of the definition moves the tag, and so does the chain.
+        tags = {TA, r.signal_tag(P, r.Deployment(19, "example-a", 4, 8, 1)), r.signal_tag(P, r.Deployment(18, "example-b", 4, 8, 1)),
+                r.signal_tag(P, r.Deployment(18, "example-a", 5, 9, 1)), r.signal_tag(P, r.Deployment(18, "example-a", 4, 9, 1)),
+                r.signal_tag(P, r.Deployment(18, "example-a", 4, 8, 2)),
+                r.signal_tag(dict(P, chain_id=r.CHAIN_OBB_REGTEST), A)}
+        self.assertEqual(len(tags), 7)
+        self.assertEqual(err(r.check_tags_distinct, [ONE, THREE, ONE]), "table-tag")
+        r.check_tags_distinct([ONE, THREE, NINE])
+
+
 class WitnessSignals(unittest.TestCase):
-    SP = r.PARAMS["small"]
-
-    def yes(self, votes, config=None, epoch=6, cutoff=None, bit=0):
+    def yes(self, statements, config=None, epoch=6, tag=ONE):
         config = {"a": 40, "b": 30, "c": 30} if config is None else config
-        cutoff = r.opening(self.SP, epoch + 2) if cutoff is None else cutoff
-        return r.witness_epoch_yes(self.SP, epoch, config, votes, cutoff)[bit]
+        return r.witness_epoch_yes(SP, epoch, config, statements).get(tag, 0)
 
-    def v(self, key, signal, off=0, epoch=6):
-        return r.Vote(key, signal, r.opening(self.SP, epoch) + off)
+    def s(self, key, signal, off=0, epoch=6):
+        return r.Statement(key, signal, r.opening(SP, epoch) + off)
 
     def test_weight_of_the_configuration(self):
-        self.assertEqual(self.yes([self.v("a", 1), self.v("b", 1), self.v("c", 0)]), 70)
+        self.assertEqual(self.yes([self.s("a", YES), self.s("b", YES), self.s("c", NO)]), 70)
         self.assertEqual(self.yes([]), 0)
 
-    def test_every_vote_of_the_epoch_must_agree(self):
-        self.assertEqual(self.yes([self.v("a", 1), self.v("a", 1, 3)]), 40)
-        self.assertEqual(self.yes([self.v("a", 1), self.v("a", 0, 3)]), 0)
-        self.assertEqual(self.yes([self.v("a", 0), self.v("a", 1, 3)]), 0)
+    def test_every_statement_of_the_epoch_must_agree(self):
+        self.assertEqual(self.yes([self.s("a", YES), self.s("a", YES, 3)]), 40)
+        self.assertEqual(self.yes([self.s("a", YES), self.s("a", NO, 3)]), 0)
+        self.assertEqual(self.yes([self.s("a", NO), self.s("a", YES, 3)]), 0)
         # Order of inclusion does not matter.
-        votes = [self.v("a", 1), self.v("a", 3, 1), self.v("b", 1, 2), self.v("b", 2, 4), self.v("c", 3, 5)]
-        want = (self.yes(votes, bit=0), self.yes(votes, bit=1))
+        both, three = r.sig(ONE, THREE), r.sig(THREE)
+        sts = [self.s("a", YES), self.s("a", both, 1), self.s("b", YES, 2), self.s("b", three, 4), self.s("c", both, 5)]
+        want = (self.yes(sts, tag=ONE), self.yes(sts, tag=THREE))
         self.assertEqual(want, (70, 30))
-        for perm in itertools.permutations(votes):
-            self.assertEqual((self.yes(list(perm), bit=0), self.yes(list(perm), bit=1)), want)
+        for perm in itertools.permutations(sts):
+            self.assertEqual((self.yes(list(perm), tag=ONE), self.yes(list(perm), tag=THREE)), want)
 
-    def test_a_repeated_vote_adds_nothing(self):
-        self.assertEqual(self.yes([self.v("a", 1)] * 5), 40)
+    def test_a_repeated_statement_adds_nothing(self):
+        self.assertEqual(self.yes([self.s("a", YES)] * 5), 40)
 
-    def test_keys_outside_the_configuration_and_votes_outside_the_range(self):
-        self.assertEqual(self.yes([self.v("zz", 1)]), 0)
-        cut = r.opening(self.SP, 8)
-        self.assertEqual(self.yes([r.Vote("a", 1, cut)]), 0)
-        self.assertEqual(self.yes([r.Vote("a", 1, cut - 1)]), 40)
-        self.assertEqual(self.yes([r.Vote("a", 1, r.opening(self.SP, 6) - 1)]), 0)
-        # A vote that is not counted cannot spoil the counted ones either.
-        self.assertEqual(self.yes([self.v("a", 1), r.Vote("a", 0, cut)]), 40)
+    def test_leaving_statements_out_never_adds_weight(self):
+        # With one statement per key and epoch (the rule of the genesis format), a chain that includes
+        # fewer statements never counts more weight for any tag: leaving statements out cannot help a pass.
+        rng = random.Random(11)
+        cfg = {"a": 40, "b": 30, "c": 20, "d": 10}
+        fields = [NO, YES, r.sig(THREE), r.sig(ONE, THREE)]
+        for _ in range(300):
+            sts = [self.s(k, rng.choice(fields), rng.randrange(6)) for k in cfg if rng.random() < 0.8]
+            full = r.witness_epoch_yes(SP, 6, cfg, sts)
+            part = r.witness_epoch_yes(SP, 6, cfg, [x for x in sts if rng.random() < 0.6])
+            for tag in (ONE, THREE):
+                self.assertLessEqual(part.get(tag, 0), full.get(tag, 0))
+        # The same for blocks: a chain with fewer signalling blocks counts fewer.
+        self.assertFalse(r.miners_pass(9, 18))
+        self.assertTrue(r.miners_pass(10, 18))
+
+    def test_keys_outside_the_configuration_and_statements_outside_the_epoch(self):
+        self.assertEqual(self.yes([self.s("zz", YES)]), 0)
+        nxt = r.opening(SP, 7)
+        self.assertEqual(self.yes([r.Statement("a", YES, nxt)]), 0)             # the next epoch: not counted
+        self.assertEqual(self.yes([r.Statement("a", YES, nxt - 1)]), 40)        # the epoch's last block
+        self.assertEqual(self.yes([r.Statement("a", YES, r.opening(SP, 6) - 1)]), 0)
+        # A statement that is not counted cannot spoil the counted one either.
+        self.assertEqual(self.yes([self.s("a", YES), r.Statement("a", NO, nxt)]), 40)
 
     def test_bad_inputs(self):
-        for cfg in ({"a": 0}, {"a": -1}, {"a": True}):
-            with self.assertRaises(r.ActivationError):
-                self.yes([], config=cfg)
-        for sig in (-1, 1 << 32, True, 1.0):
-            with self.assertRaises(r.ActivationError):
-                self.yes([self.v("a", sig)])
+        for cfg in ({"a": 0}, {"a": -1}, {"a": True}, {"a": 1.5}):
+            self.assertEqual(err(self.yes, [], config=cfg), "config-weight")
+        for bad in (-1, 1, True, 1.0, bytes(4), bytes(33)):
+            self.assertEqual(err(self.yes, [self.s("a", bad)]), "signal-width")
 
-    def test_window_tally_from_blocks_and_votes(self):
+    def test_window_tally_from_blocks_and_statements(self):
         for case in r.SMALL_WINDOW_CASES:
-            p, w, blocks, epochs, fin = r._small_window(case)
-            tl = r.tally_window(p, w, blocks, epochs, fin)
+            p, w, blocks, epochs = r._small_window(case)
+            tl = r.tally_window(p, w, blocks, epochs)
             self.assertEqual(tl.miner_total, len(blocks), case)
             self.assertGreaterEqual(tl.miner_total, 18, case)
             self.assertEqual(tl.witness_total, sum(sum(c.values()) for c, _ in epochs), case)
-            # Recount by hand, a different way: per bit, per epoch, per key.
-            for bit in range(3):
-                self.assertEqual(tl.miner_yes[bit], sum(1 for s in blocks if s >> bit & 1), case)
+            # Recount by hand, a different way: per tag, per epoch, per key.
+            for tag in (ONE, THREE):
+                names = lambda field: any(field[i:i + 16] == tag for i in (0, 16))   # noqa: E731
+                self.assertEqual(tl.miner_yes.get(tag, 0), sum(1 for b in blocks if names(b)), case)
                 want = 0
-                for e, (cfg, votes) in zip(r.window_epochs(p, w), epochs):
+                for e, (cfg, sts) in zip(r.window_epochs(p, w), epochs):
                     for key, wgt in cfg.items():
-                        mine = [v for v in votes if v.key == key
-                                and r.opening(p, e) <= v.included_height < r.vote_cutoff_height(p, w)]
-                        if mine and all(v.signal >> bit & 1 for v in mine):
+                        mine = [x for x in sts if x.key == key and x.included_height // p["epoch_len"] == e]
+                        if mine and all(names(x.signal) for x in mine):
                             want += wgt
-                self.assertEqual(tl.witness_yes[bit], want, case)
-        expect = {"passes": [0], "nine of eighteen blocks": [], "merged blue blocks count: ten of twenty": [],
-                  "merged blue blocks count: twelve of twenty": [0], "one witness changes its signal inside an epoch": [],
-                  "a vote included at the cutoff is not counted": [], "a vote included in the settling epoch is counted": [0],
-                  "a key outside the configuration is ignored": [], "finalized checkpoint one block short": [],
-                  "configurations change between epochs": [0], "two bits in one window": [0, 2]}
+                self.assertEqual(tl.witness_yes.get(tag, 0), want, case)
+        expect = {"passes": [ONE], "nine of eighteen blocks": [], "merged blue blocks count: ten of twenty": [],
+                  "merged blue blocks count: twelve of twenty": [ONE],
+                  "two statements of one witness in an epoch that disagree": [],
+                  "a statement included in the next epoch is not counted": [],
+                  "a statement in the last block of its epoch is counted": [ONE],
+                  "a statement included below its epoch is not counted": [],
+                  "a key outside the configuration is ignored": [],
+                  "configurations change between epochs": [ONE], "two deployments in one window": sorted([ONE, THREE]),
+                  "tags in any order, and one tag twice": [ONE], "weights of 2^128 - 1": [ONE],
+                  "weights of 2^128 - 1, silent in one epoch of three": []}
         self.assertEqual(sorted(expect), sorted(r.SMALL_WINDOW_CASES))
-        for case, bits in expect.items():
-            self.assertEqual(r.tally_window(*r._small_window(case)).passing_bits(), bits, case)
+        for case, tags in expect.items():
+            self.assertEqual(r.tally_window(*r._small_window(case)).passing_tags(), tags, case)
 
     def test_window_shape_is_checked(self):
-        p, w, blocks, epochs, fin = r._small_window("passes")
-        for args in ((p, w, blocks[:-1], epochs, fin), (p, w, [], epochs, fin), (p, w, blocks, epochs[:-1], fin),
-                     (p, -1, blocks, epochs, fin), (p, w, [1 << 32] + blocks[1:], epochs, fin)):
+        p, w, blocks, epochs = r._small_window("passes")
+        for args in ((p, w, blocks[:-1], epochs), (p, w, [], epochs), (p, w, blocks, epochs[:-1]),
+                     (p, -1, blocks, epochs), (p, w, [bytes(4)] + blocks[1:], epochs)):
             with self.assertRaises(r.ActivationError):
                 r.tally_window(*args)
 
 
+class DerivedConfiguration(unittest.TestCase):
+    """Which configuration the tally reads (review finding A-1): the one PoCI
+    derives for the epoch, in force or not."""
+
+    def run_case(self, case):
+        p, w, blocks, rows, derived, in_force = r._config_case(case)
+        return r.tally_window(p, w, blocks, derived), r.tally_window(p, w, blocks, in_force), rows
+
+    def test_a_handoff_in_the_middle_of_an_epoch(self):
+        rule, in_force, rows = self.run_case("a handoff in the middle of each epoch")
+        self.assertEqual((rule.witness_yes[ONE], rule.witness_total, rule.passes(ONE)), (100, 120, True))
+        # The reading the review showed two implementations could take instead gives another outcome.
+        self.assertEqual((in_force.witness_yes[ONE], in_force.witness_total, in_force.passes(ONE)), (60, 100, False))
+        # Where a statement sits relative to the handoff does not enter the tally: only its epoch does.
+        e, derived, _, handoff, sts = rows[1]
+        self.assertTrue(any(x.included_height < handoff for x in sts) and any(x.included_height > handoff for x in sts))
+        moved = [r.Statement(x.key, x.signal, r.opening(SP, e)) for x in sts]
+        self.assertEqual(r.witness_epoch_yes(SP, e, derived, moved), r.witness_epoch_yes(SP, e, derived, sts))
+
+    def test_an_epoch_whose_handoff_never_happened(self):
+        rule, in_force, rows = self.run_case("an epoch whose handoff never happened")
+        e, derived, was_in_force, handoff, sts = rows[1]
+        self.assertIsNone(handoff)
+        self.assertIn("c", derived)
+        self.assertNotIn("c", was_in_force)
+        self.assertNotIn("c", {x.key for x in sts})            # it could not state: no configuration in force had it
+        # The derived configuration is counted all the same: c's weight is in the total and counts against.
+        self.assertEqual((rule.witness_yes[ONE], rule.witness_total, rule.passes(ONE)), (130, 200, False))
+        self.assertEqual((in_force.witness_yes[ONE], in_force.witness_total, in_force.passes(ONE)), (60, 60, True))
+
+    def test_the_vectors_pin_both_cases(self):
+        doc = json.loads(r.VECTOR_FILE.read_text())
+        by = {c["label"]: c for c in doc["configurations"]}
+        self.assertEqual(sorted(by), sorted(r.CONFIG_CASES))
+        self.assertEqual([by[c]["passes"] for c in r.CONFIG_CASES], [True, False])
+        self.assertEqual([by[c]["not_the_rule_in_force_at_opening"]["would_pass"] for c in r.CONFIG_CASES], [False, True])
+        self.assertIsNone(by["an epoch whose handoff never happened"]["epochs"][1]["handoff_height"])
+        self.assertIsNotNone(by["a handoff in the middle of each epoch"]["epochs"][1]["handoff_height"])
+
+
+class Widths(unittest.TestCase):
+    """Sums of u128 weights over a window (review finding A-7)."""
+
+    def test_sums_and_products_above_128_bits_are_exact(self):
+        big = r.U128_MAX
+        tl = r.tally_window(*r._small_window("weights of 2^128 - 1"))
+        self.assertEqual(tl.witness_total, 3 * big)
+        self.assertGreater(tl.witness_total, 1 << 128)
+        self.assertEqual(tl.passing_tags(), [ONE])
+        # A wrapping u128 would read the total as 2^128 - 3 and the same yes as far above it.
+        self.assertEqual((3 * big) % (1 << 128), (1 << 128) - 3)
+        two_of_three = r.tally_window(*r._small_window("weights of 2^128 - 1, silent in one epoch of three"))
+        self.assertEqual((two_of_three.witness_yes[ONE], two_of_three.witness_total), (2 * big, 3 * big))
+        self.assertFalse(two_of_three.passes(ONE))             # exactly two thirds
+        # The mainnet window: 56 totals of 2^128 - 1, and the products of the test.
+        total = 56 * big
+        self.assertEqual(total.bit_length(), 134)
+        self.assertEqual((3 * total).bit_length(), 136)
+        self.assertFalse(r.witnesses_pass(2 * total // 3, total))
+        self.assertTrue(r.witnesses_pass(2 * total // 3 + 1, total))
+
+    def test_bounds(self):
+        yes = lambda cfg: r.witness_epoch_yes(SP, 6, cfg, [])   # noqa: E731
+        self.assertEqual(yes({"a": r.U128_MAX}), {})
+        self.assertEqual(err(yes, {"a": r.U128_MAX + 1}), "config-weight")
+        self.assertEqual(err(yes, {"a": r.U128_MAX, "b": 1}), "config-total")           # the total of one configuration is a u128
+        self.assertEqual(err(r.witnesses_pass, 0, r.U256_MAX // 3 + 1), "tally-witness")  # 3 * total must fit 256 bits
+        self.assertFalse(r.witnesses_pass(0, r.U256_MAX // 3))
+        self.assertEqual(err(r.miners_pass, 0, r.U64_MAX + 1), "tally-miner")
+        self.assertLess(3 * 56 * r.U128_MAX, r.U256_MAX)                                # every window fits with room
+        doc = json.loads(r.VECTOR_FILE.read_text())
+        wide = [c for c in doc["thresholds"] if int(c["witness_total"]) > r.U128_MAX]
+        self.assertEqual([c["passes"] for c in wide], [False, True, True])
+
+
 def oracle(d, passes):
     """The state machine written a second time, from the prose of the
-    design: `passes[w]` says whether window w passes for the deployment's
-    bit. Returns the state name in force from each decision."""
+    design, for windows that are all decided on time: `passes[w]` says
+    whether window w passes for the deployment. Returns the state name in
+    force from each decision."""
     out, lock = [], None
     for w in range(len(passes)):
         if lock is None and d.start <= w < d.timeout and passes[w]:
@@ -225,12 +406,36 @@ def oracle(d, passes):
     return out
 
 
+def late_oracle(p, d, passes, heights):
+    """The same, for windows decided at `heights[w]` (on time or late): the
+    name in force at each decision, the lock window and the activation
+    height. Written from the prose: the first counting window that passes
+    locks in when it is decided; the rules apply from the first epoch
+    opening at or above that decision plus `delay` windows; the deployment
+    fails when its last counting window is decided without a pass."""
+    names, lock, act = [], None, None
+    for w, h in enumerate(heights):
+        if lock is None and d.start <= w < d.timeout and passes[w]:
+            lock = w
+            first_opening = -(-h // p["epoch_len"]) * p["epoch_len"]
+            act = first_opening + d.delay * p["period_epochs"] * p["epoch_len"]
+        if lock is not None:
+            names.append("active" if h >= act else "locked_in")
+        elif w >= d.timeout - 1:
+            names.append("failed")
+        elif w >= d.start - 2:
+            names.append("started")
+        else:
+            names.append("defined")
+    return names, lock, act
+
+
 class StateMachine(unittest.TestCase):
     def run_marks(self, d, marks):
-        table = {"P": PASS, "m": MINERS_ONLY, "w": WITNESS_ONLY, "f": NOT_FINAL, ".": NOTHING}
-        tallies = [r.tally_for_bit(d.bit, x.miner_yes[0], x.miner_total, x.witness_yes[0], x.witness_total, x.final_ok)
-                   for x in (table[c] for c in marks)]
-        return r.states(P, d, tallies), tallies
+        tag = r.signal_tag(P, d)
+        table = {"P": (N, WT), "m": (N, 0), "w": (0, WT), ".": (0, 0)}
+        decided = r.on_time(P, [t(tag, *table[c]) for c in marks])
+        return r.states(P, d, decided), decided
 
     def names(self, d, marks):
         return [s.name for s in self.run_marks(d, marks)[0]]
@@ -247,9 +452,16 @@ class StateMachine(unittest.TestCase):
                           "failed", "failed"])
 
     def test_hash_alone_witnesses_alone_or_no_finality_never_lock_in(self):
-        for marks in ("mmmmmmmmmm", "wwwwwwwwww", "ffffffffff", "mwfmwfmwfm"):
+        for marks in ("mmmmmmmmmm", "wwwwwwwwww", "mwmwmwmwmw"):
             self.assertNotIn("locked_in", self.names(A, marks), marks)
             self.assertEqual(self.names(A, marks)[-1], "failed", marks)
+        # Everybody signals in every counting window and finality stops one checkpoint below the first
+        # counting window's cutoff: that window is never decided, so nothing locks in (and nothing fails).
+        c4 = r.cutoff_height(P, 4)
+        decided = r.decide(P, [PASS] * 10, steady(P, c4 - FIRM_GRID))
+        self.assertEqual(len(decided), 4)
+        self.assertEqual([s.name for s in r.states(P, A, decided)], ["defined", "defined", "started", "started"])
+        self.assertEqual(r.state_at(P, A, decided, D(40)).name, "started")
 
     def test_the_last_counting_window_can_lock_in(self):
         names = self.names(A, ".......P..")
@@ -260,62 +472,69 @@ class StateMachine(unittest.TestCase):
         self.assertEqual(self.names(A, "........PP")[-1], "failed")
 
     def test_lock_in_cannot_be_undone_and_active_is_terminal(self):
-        for tail in (".....", "mwf..", "PPPPP"):
+        for tail in (".....", "mw...", "PPPPP"):
             self.assertEqual(self.names(A, "....P" + tail)[4:], ["locked_in"] + ["active"] * 5, tail)
 
     def test_the_delay(self):
         for delay in (1, 2, 3, 26):
-            d = r.Deployment(18, "example-a", 0, 4, 8, delay)
+            d = r.Deployment(18, "example-a", 4, 8, delay)
             sts, _ = self.run_marks(d, "....P" + "." * 30)
             first_active = next(w for w, s in enumerate(sts) if s.name == "active")
             self.assertEqual(first_active, 4 + delay)
-            self.assertEqual(r.activation_height(P, d, 4), r.decision_height(P, 4 + delay))
-            self.assertEqual(r.activation_height(P, d, 4) - r.decision_height(P, 4), delay * N)
-            self.assertEqual(r.activation_height(P, d, 4) % P["epoch_len"], 0)
+            self.assertEqual(sts[4], r.State("locked_in", 4, D(4)))
+            self.assertEqual(r.activation_height(P, d, D(4)), D(4 + delay))
+            self.assertEqual(r.activation_height(P, d, D(4)) - D(4), delay * N)
+            self.assertEqual(r.activation_height(P, d, D(4)) % P["epoch_len"], 0)
 
     def test_state_at_a_height(self):
-        sts, tallies = self.run_marks(A, "....P.....")
-        self.assertEqual(r.state_at(P, A, tallies, 0).name, "defined")
+        sts, decided = self.run_marks(A, "....P.....")
+        self.assertEqual(r.state_at(P, A, decided, 0).name, "defined")
         for w, s in enumerate(sts):
-            dh = r.decision_height(P, w)
-            self.assertEqual(r.state_at(P, A, tallies, dh), s)
-            self.assertEqual(r.state_at(P, A, tallies, dh + N - 1), s)
+            dh = D(w)
+            self.assertEqual(r.state_at(P, A, decided, dh), s)
+            self.assertEqual(r.state_at(P, A, decided, dh + N - 1), s)
             if w:
-                self.assertEqual(r.state_at(P, A, tallies, dh - 1), sts[w - 1])
-        act = r.activation_height(P, A, 4)
-        self.assertFalse(r.is_active(P, A, tallies, act - 1))
-        self.assertTrue(r.is_active(P, A, tallies, act))
-        with self.assertRaises(r.ActivationError):
-            r.state_at(P, A, tallies[:3], r.decision_height(P, 5))
+                self.assertEqual(r.state_at(P, A, decided, dh - 1), sts[w - 1])
+        act = r.activation_height(P, A, D(4))
+        self.assertFalse(r.is_active(P, A, decided, act - 1))
+        self.assertTrue(r.is_active(P, A, decided, act))
+        # A chain on which only three windows are decided: the state is the one after the third decision,
+        # however high the block.
+        self.assertEqual(r.state_at(P, A, decided[:3], D(5)).name, "started")
+        self.assertEqual(r.state_at(P, A, decided[:2], D(5)).name, "defined")
 
     def test_started_is_announced_before_the_first_counting_window_begins(self):
         for start in range(4, 12):
-            d = r.Deployment(18, "example-a", 0, start, start + 4, 1)
+            d = r.Deployment(18, "example-a", start, start + 4, 1)
             sts, _ = self.run_marks(d, "." * (start + 6))
             first_started = next(w for w, s in enumerate(sts) if s.name == "started")
             self.assertEqual(first_started, start - 2)
-            self.assertLess(r.decision_height(P, first_started), r.window_first_height(P, start))
+            self.assertLess(D(first_started), r.window_first_height(P, start))
         # On the short clocks a deployment may count from window 1: it is started from genesis.
-        d = r.Deployment(18, "example-a", 0, 1, 5, 1)
+        d = r.Deployment(18, "example-a", 1, 5, 1)
         self.assertEqual(r.initial_state(d).name, "started")
 
     def test_against_the_second_implementation_exhaustively(self):
         # Every pass/fail pattern over 9 windows, for several deployments.
-        for d in (r.Deployment(18, "x", 0, 4, 8, 1), r.Deployment(18, "x", 0, 4, 8, 2), r.Deployment(18, "x", 0, 5, 9, 1),
-                  r.Deployment(18, "x", 0, 4, 9, 3)):
+        for d in (r.Deployment(18, "x", 4, 8, 1), r.Deployment(18, "x", 4, 8, 2), r.Deployment(18, "x", 5, 9, 1),
+                  r.Deployment(18, "x", 4, 9, 3)):
+            tag = r.signal_tag(P, d)
+            yes, no = t(tag, N, WT), t(tag, 0, 0)
             for bits in itertools.product((False, True), repeat=9):
-                tallies = [PASS if b else NOTHING for b in bits]
-                self.assertEqual([s.name for s in r.states(P, d, tallies)], oracle(d, bits), (d, bits))
+                decided = r.on_time(P, [yes if b else no for b in bits])
+                self.assertEqual([s.name for s in r.states(P, d, decided)], oracle(d, bits), (d, bits))
 
     def test_random_timelines_keep_the_invariants(self):
         rng = random.Random(20261222)
-        kinds = [PASS, MINERS_ONLY, WITNESS_ONLY, NOT_FINAL, NOTHING]
         for _ in range(3_000):
             start = rng.randrange(4, 12)
-            d = r.Deployment(18, "x", 0, start, start + rng.randrange(4, 10), rng.randrange(1, 5))
+            d = r.Deployment(18, "x", start, start + rng.randrange(4, 10), rng.randrange(1, 5))
+            tag = r.signal_tag(P, d)
+            kinds = [t(tag, N, WT), t(tag, N, 0), t(tag, 0, WT), t(tag, 0, 0)]
             tallies = [rng.choice(kinds) for _ in range(rng.randrange(1, 30))]
-            sts = r.states(P, d, tallies)
-            self.assertEqual([s.name for s in sts], oracle(d, [x is PASS for x in tallies]))
+            decided = r.on_time(P, tallies)
+            sts = r.states(P, d, decided)
+            self.assertEqual([s.name for s in sts], oracle(d, [x is kinds[0] for x in tallies]))
             lock = next((s.lock_window for s in sts if s.lock_window is not None), None)
             for w, s in enumerate(sts):
                 prev = sts[w - 1].name if w else r.initial_state(d).name
@@ -326,68 +545,265 @@ class StateMachine(unittest.TestCase):
                 if s.name in ("locked_in", "active"):
                     self.assertIsNotNone(lock)
                     self.assertTrue(d.start <= lock < d.timeout)
-                    self.assertTrue(tallies[lock].passes(0))            # both thresholds, and final
+                    self.assertTrue(tallies[lock].passes(tag))          # both thresholds
                     self.assertEqual(s.name == "active", w >= lock + d.delay)
                 if s.name == "failed":
-                    self.assertFalse(any(tallies[x].passes(0) for x in range(d.start, min(d.timeout, w + 1))))
+                    self.assertFalse(any(tallies[x].passes(tag) for x in range(d.start, min(d.timeout, w + 1))))
 
     def test_bad_calls(self):
         with self.assertRaises(r.ActivationError):
-            r.next_state(P, A, r.State("nonsense"), 0, NOTHING)
+            r.next_state(P, A, r.State("nonsense"), 0, r.Decided(D(0), NOTHING))
         with self.assertRaises(r.ActivationError):
-            r.next_state(P, A, r.State("defined"), -1, NOTHING)
+            r.next_state(P, A, r.State("defined"), -1, r.Decided(D(0), NOTHING))
 
 
 def order(name):
     return {"defined": 0, "started": 1, "locked_in": 2, "failed": 2, "active": 3}[name]
 
 
+class LateDecisions(unittest.TestCase):
+    """A stalled window is decided late, not dropped (review finding A-3)."""
+
+    def test_when_a_window_is_decided(self):
+        c4, d4 = r.cutoff_height(P, 4), D(4)
+        for steps, want in (
+                ([(c4 + 130, c4)], d4),                 # final in time: decided at the decision point
+                ([(d4 - 1, c4)], d4),                   # final in the state of the parent of the block at D_w
+                ([(d4, c4)], d4 + 1),                   # final in the state of the block at D_w: one block late
+                ([(d4 + 5_000, c4)], d4 + 5_001),
+                ([(c4 + 130, c4 + 60)], d4),            # a checkpoint above the cutoff makes the cutoff final
+                ([(c4 + 130, c4 - 1)], None),           # one slot short
+                ([(c4 + 130, c4 - 60)], None),
+                ([], None)):
+            self.assertEqual(r.decided_height(P, 4, steps), want, steps)
+        # Slot c names the block at height c - 1: a checkpoint ON the cutoff slot makes every block below
+        # the cutoff final. The height of that last block is one less, and is not enough as a slot.
+        self.assertTrue(r.final_ok(P, 4, c4))
+        self.assertFalse(r.final_ok(P, 4, c4 - 1))
+        for bad in (-1, True, 1.0, None):
+            self.assertEqual(err(r.final_ok, P, 4, bad), "finality-slot")
+        for bad in ([(5, 5), (5, 6)], [(5, 5), (6, 5)], [(6, 5), (5, 6)], [(5, 5.0)], [(-1, 0)]):
+            self.assertEqual(err(r.decided_height, P, 4, bad), "finality-order")
+
+    def test_against_a_walk_over_every_block(self):
+        # A second way to find the decided height: give every block of a chain the finalized slot of
+        # its state and walk the heights. Small clock, random finality with stalls.
+        rng = random.Random(3)
+        top = 40 * SP["epoch_len"]
+        for _ in range(300):
+            slot_at, steps, cur, stalled_until = [], [], 0, 0
+            for h in range(top + 1):
+                if h >= stalled_until and rng.random() < 0.02:
+                    stalled_until = h + rng.randrange(1, 60)
+                if h >= stalled_until and cur < h and rng.random() < 0.4:
+                    cur = rng.randrange(cur + 1, h + 1)         # never above the block's own height
+                    steps.append((h, cur))
+                slot_at.append(cur)
+            got = []
+            for w in range(0, 10):
+                cut, dp = r.cutoff_height(SP, w), r.decision_height(SP, w)
+                self.assertLessEqual(dp, top)
+                want = next((h for h in range(dp, top + 2) if slot_at[h - 1] >= cut), None)
+                self.assertEqual(r.decided_height(SP, w, steps), want, (w, steps))
+                got.append(want)
+            # Windows are decided in order, and the list of decisions ends at the first undecided window.
+            done = list(itertools.takewhile(lambda x: x is not None, got))
+            self.assertTrue(all(x is None for x in got[len(done):]))
+            self.assertEqual(done, sorted(done))
+            decided = r.decide(SP, [r.Tally({}, 18, {}, 0)] * 10, steps)
+            self.assertEqual([x.height for x in decided], done)
+
+    def test_a_window_whose_cutoff_becomes_final_late_still_counts(self):
+        # The last counting window passes; finality is one checkpoint short at its decision point and
+        # resumes three epochs later.
+        c7, d7 = r.cutoff_height(P, 7), D(7)
+        resume = d7 + 3 * L + 7
+        steps = (steady(P, c7 - FIRM_GRID) + [(resume, c7 + 3 * L)]
+                 + steady(P, r.cutoff_height(P, 9), first=c7 + 3 * L + FIRM_GRID, lag=700))
+        tallies = [NOTHING] * 7 + [PASS] + [NOTHING] * 2
+        decided = r.decide(P, tallies, steps)
+        self.assertEqual([x.height - D(w) for w, x in enumerate(decided)], [0] * 7 + [3 * L + 8, 0, 0])
+        sts = r.states(P, A, decided)
+        self.assertEqual([s.name for s in sts][6:], ["started", "locked_in", "locked_in", "active"])
+        self.assertEqual(sts[7], r.State("locked_in", 7, resume + 1))
+        # Active from the first epoch opening at or above the decision, plus the delay: four epochs
+        # later than a decision on time would have given.
+        act = r.activation_height(P, A, resume + 1)
+        self.assertEqual(act, D(8) + 4 * L)
+        self.assertEqual((r.state_at(P, A, decided, act - 1).name, r.state_at(P, A, decided, act).name),
+                         ("locked_in", "active"))
+        # Until the late decision the deployment is neither failed nor locked in.
+        self.assertEqual(r.state_at(P, A, decided, resume).name, "started")
+        self.assertEqual(r.state_at(P, A, decided, resume + 1).name, "locked_in")
+
+    def test_the_timeout_counts_decided_windows(self):
+        # Nobody signals. The deployment fails when its last counting window (7) is decided, not when the
+        # chain reaches the height at which that would ordinarily happen.
+        late_by = 5 * N + 123
+        decided = [r.Decided(D(w), NOTHING) for w in range(7)] + [r.Decided(D(7) + late_by, NOTHING)]
+        self.assertEqual(r.state_at(P, A, decided, D(7)).name, "started")
+        self.assertEqual(r.state_at(P, A, decided, D(7) + late_by - 1).name, "started")
+        self.assertEqual(r.state_at(P, A, decided, D(7) + late_by).name, "failed")
+        # Never decided: never failed, never locked in.
+        self.assertEqual(r.state_at(P, A, decided[:7], D(500)).name, "started")
+        # A pass in a window after the life stays outside the life, however the decisions fall.
+        both = decided + [r.Decided(D(7) + late_by, PASS)]
+        self.assertEqual([s.name for s in r.states(P, A, both)][7:], ["failed", "failed"])
+
+    def test_windows_decided_at_one_block_are_decided_in_order(self):
+        # Finality resumes above the cutoffs of windows 6, 7 and 8 at once.
+        back = D(8) + 900
+        steps = steady(P, r.cutoff_height(P, 6) - FIRM_GRID) + [(back, r.cutoff_height(P, 8) + FIRM_GRID)]
+        for marks, want in ((".......P.", ["started", "locked_in", "locked_in"]),    # the last counting window passes
+                            ("......PP.", ["locked_in", "locked_in", "locked_in"]),  # the first pass is the lock-in
+                            ("........P", ["started", "failed", "failed"]),          # a pass after the life: failed first
+                            (".........", ["started", "failed", "failed"])):
+            tallies = [PASS if c == "P" else NOTHING for c in marks]
+            decided = r.decide(P, tallies, steps)
+            self.assertEqual([x.height for x in decided][6:], [back + 1] * 3, marks)
+            sts = r.states(P, A, decided)
+            self.assertEqual([s.name for s in sts][6:], want, marks)
+            lock = [s.lock_window for s in sts if s.lock_window is not None]
+            self.assertEqual(lock[:1], [marks.index("P")] if "locked_in" in want else [])
+
+    def test_the_activation_height_of_a_late_lock_in(self):
+        for delay in (1, 2, 26):
+            d = r.Deployment(18, "example-a", 4, 8, delay)
+            base = D(4)
+            for late, epochs_later in ((0, 0), (1, 1), (L - 1, 1), (L, 1), (L + 1, 2), (N, 56), (N + 1, 57)):
+                h = r.activation_height(P, d, base + late)
+                self.assertEqual(h, D(4 + delay) + epochs_later * L, (delay, late))
+                self.assertEqual(h % L, 0)
+                # Never sooner than `delay` whole windows after the decision, never an epoch more than that.
+                self.assertGreaterEqual(h - (base + late), delay * N)
+                self.assertLess(h - (base + late), delay * N + L)
+            # A later decision never gives an earlier activation.
+            hs = [r.activation_height(P, d, base + x) for x in range(0, 3 * L, 37)]
+            self.assertEqual(hs, sorted(hs))
+
+    def test_random_late_timelines_against_the_second_implementation(self):
+        rng = random.Random(1222)
+        for _ in range(2_000):
+            start = rng.randrange(4, 10)
+            d = r.Deployment(18, "x", start, start + rng.randrange(4, 8), rng.randrange(1, 4))
+            tag = r.signal_tag(P, d)
+            yes, no = t(tag, N, WT), t(tag, 0, 0)
+            passes = [rng.random() < 0.25 for _ in range(rng.randrange(1, 22))]
+            heights, prev = [], 0
+            for w in range(len(passes)):
+                late = rng.choice((0, 0, 0, 1, L, rng.randrange(0, 3 * N)))
+                prev = max(prev, D(w) + late)
+                heights.append(prev)
+            decided = [r.Decided(h, yes if ok else no) for h, ok in zip(heights, passes)]
+            names, lock, act = late_oracle(P, d, passes, heights)
+            sts = r.states(P, d, decided)
+            self.assertEqual([s.name for s in sts], names)
+            got_lock = next((s for s in sts if s.lock_window is not None), None)
+            self.assertEqual(None if got_lock is None else got_lock.lock_window, lock)
+            if lock is not None:
+                self.assertEqual(r.activation_height(P, d, got_lock.lock_height), act)
+                self.assertEqual((r.is_active(P, d, decided, act - 1), r.is_active(P, d, decided, act)), (False, True))
+            # The same windows decided on time: the same window locks in, or the deployment fails all the
+            # same. Lateness moves heights and nothing else.
+            on = r.states(P, d, r.on_time(P, [x.tally for x in decided]))
+            self.assertEqual(next((s.lock_window for s in on if s.lock_window is not None), None), lock)
+            self.assertEqual("failed" in [s.name for s in on], "failed" in names)
+
+    def test_stalling_cannot_choose_what_is_counted(self):
+        # 1. The tally of a window has no input but the window's own content: no finality, no height of
+        #    decision, nothing a staller controls.
+        self.assertEqual(list(inspect.signature(r.tally_window).parameters), ["p", "w", "block_signals", "epochs"])
+        self.assertEqual(list(r.Tally.__dataclass_fields__), ["miner_yes", "miner_total", "witness_yes", "witness_total"])
+        # 2. Nothing at or above the window's end, so nothing at or above the cutoff, enters it: statements
+        #    placed there (for the window's epochs or for later ones) change nothing.
+        p, w, blocks, epochs = r._small_window("nine of eighteen blocks")
+        base = r.tally_window(p, w, blocks, epochs)
+        rng = random.Random(5)
+        end, cut = r.window_end_height(p, w), r.cutoff_height(p, w)
+        self.assertLess(end, cut)
+        for _ in range(200):
+            extra = [r.Statement(rng.choice("abc"), YES, rng.randrange(end, cut + 100)) for _ in range(rng.randrange(1, 6))]
+            stuffed = [(cfg, list(sts) + extra) for cfg, sts in epochs]
+            self.assertEqual(r.tally_window(p, w, blocks, stuffed), base)
+        # 3. The decision needs that same cutoff final, so what is counted is final when it is counted,
+        #    however late: the finalized slot is at or above the cutoff at every decided height.
+        c7 = r.cutoff_height(P, 7)
+        steps = steady(P, c7 - FIRM_GRID) + [(D(9) + 11, c7)]
+        h = r.decided_height(P, 7, steps)
+        self.assertEqual(h, D(9) + 12)
+        self.assertTrue(r.final_ok(P, 7, [s for at, s in steps if at <= h - 1][-1]))
+        self.assertFalse(r.final_ok(P, 7, [s for at, s in steps if at <= h - 2][-1]))
+        # 4. So a staller moves the height of a decision and nothing else: with the same window contents,
+        #    every schedule of late decisions locks in the same window or fails the same deployment.
+        for marks in (".....P....", "....w.m.P.", "......mP..", ".........."):
+            tallies = [{"P": PASS, "m": MINERS_ONLY, "w": WITNESS_ONLY, ".": NOTHING}[c] for c in marks]
+            outcomes = set()
+            for _ in range(60):
+                heights, prev = [], 0
+                for x in range(len(marks)):
+                    prev = max(prev, D(x) + rng.choice((0, 0, 1, rng.randrange(0, 4 * N))))
+                    heights.append(prev)
+                sts = r.states(P, A, [r.Decided(hh, x) for hh, x in zip(heights, tallies)])
+                outcomes.add((next((s.lock_window for s in sts if s.lock_window is not None), None), sts[-1].name == "failed"))
+            self.assertEqual(len(outcomes), 1, marks)
+
+    def test_bad_decision_lists_are_refused(self):
+        ok = r.on_time(P, [NOTHING] * 3)
+        r.check_decided(P, ok)
+        for bad in ([r.Decided(D(0) - 1, NOTHING)],                                   # below its decision point
+                    ok[:1] + [r.Decided(D(1) - 1, NOTHING)],
+                    [r.Decided(D(2), NOTHING), r.Decided(D(1), NOTHING)],             # going back
+                    [r.Decided(float(D(0)), NOTHING)],
+                    [r.Decided(D(0), r.Tally({ONE: N + 1}, N, {}, WT))]):
+            with self.assertRaises(r.ActivationError):
+                r.check_decided(P, bad)
+        self.assertEqual(err(r.states, P, A, [r.Decided(D(0) - 1, NOTHING)]), "decided-order")
+
+
 class Deployments(unittest.TestCase):
     def test_bounds(self):
         r.check_deployment(P, A)
-        for d, err in ((r.Deployment(1, "x", 0, 4, 8, 1), "deployment-obip"), (r.Deployment(18, "x", 32, 4, 8, 1), "bit-range"),
-                       (r.Deployment(18, "x", 0, 3, 8, 1), "deployment-quiet"), (r.Deployment(18, "x", 0, 4, 7, 1), "deployment-life"),
-                       (r.Deployment(18, "x", 0, 4, 57, 1), "deployment-life"), (r.Deployment(18, "x", 0, 4, 8, 0), "deployment-delay"),
-                       (r.Deployment(18, "x", 0, 4, 8, 27), "deployment-delay"), (r.Deployment(18, "X", 0, 4, 8, 1), "deployment-name"),
-                       (r.Deployment(18, "é", 0, 4, 8, 1), "deployment-name"), (r.Deployment(18, "x", True, 4, 8, 1), "deployment-type")):
-            with self.assertRaises(r.ActivationError) as cm:
-                r.check_deployment(P, d)
-            self.assertEqual(cm.exception.args[0], err, d)
+        for d, want in ((r.Deployment(1, "x", 4, 8, 1), "deployment-obip"), (r.Deployment(18, "x", 3, 8, 1), "deployment-quiet"),
+                        (r.Deployment(18, "x", 4, 7, 1), "deployment-life"), (r.Deployment(18, "x", 4, 57, 1), "deployment-life"),
+                        (r.Deployment(18, "x", 4, 8, 0), "deployment-delay"), (r.Deployment(18, "x", 4, 8, 27), "deployment-delay"),
+                        (r.Deployment(18, "X", 4, 8, 1), "deployment-name"), (r.Deployment(18, "é", 4, 8, 1), "deployment-name"),
+                        (r.Deployment(18, 7, 4, 8, 1), "deployment-name"), (r.Deployment(18, "x", True, 8, 1), "deployment-type")):
+            self.assertEqual(err(r.check_deployment, P, d), want, d)
 
     def test_the_quiet_time_is_two_share_windows(self):
         # No window counts before epoch 224 = 2 x the 112-epoch share window (obb_growth_cap PARAMS).
         self.assertEqual(P["quiet_periods"] * P["period_epochs"], 2 * g.PARAMS["obenblock"]["window_epochs"])
 
     def test_the_earliest_possible_activation(self):
-        first = r.Deployment(18, "x", 0, P["quiet_periods"], P["quiet_periods"] + 4, 1)
-        h = r.activation_height(P, first, first.start)
+        first = r.Deployment(18, "x", P["quiet_periods"], P["quiet_periods"] + 4, 1)
+        h = r.activation_height(P, first, D(first.start))
         self.assertEqual(h, (6 * 56 + 2) * 720)                 # epoch 338
         self.assertEqual(h * 30 / 86_400, 84.5)                 # days after genesis at 30 s blocks
+        self.assertEqual(h, r.earliest_activation_height(P, D(first.start)))
 
     def test_every_field_changes_the_id(self):
         base = r.deployment_id(P, A)
-        for other in (r.Deployment(19, "example-a", 0, 4, 8, 1), r.Deployment(18, "example-b", 0, 4, 8, 1),
-                      r.Deployment(18, "example-a", 1, 4, 8, 1), r.Deployment(18, "example-a", 0, 5, 9, 1),
-                      r.Deployment(18, "example-a", 0, 4, 9, 1), r.Deployment(18, "example-a", 0, 4, 8, 2)):
+        for other in (r.Deployment(19, "example-a", 4, 8, 1), r.Deployment(18, "example-b", 4, 8, 1),
+                      r.Deployment(18, "example-a", 5, 9, 1), r.Deployment(18, "example-a", 4, 9, 1),
+                      r.Deployment(18, "example-a", 4, 8, 2)):
             self.assertNotEqual(r.deployment_id(P, other), base, other)
         self.assertNotEqual(r.deployment_id(dict(P, chain_id=r.CHAIN_OBB_REGTEST), A), base)
         self.assertEqual(len(base), 32)
 
     def test_table(self):
-        b = r.Deployment(19, "example-b", 0, 9, 13, 1)
-        r.check_table(P, [A, b])
-        for tab, err in (([A, r.Deployment(19, "example-b", 0, 8, 12, 1)], "table-bit-overlap"),
-                         ([A, r.Deployment(19, "example-b", 0, 6, 10, 1)], "table-bit-overlap"),
-                         ([A, r.Deployment(19, "example-a", 1, 4, 8, 1)], "table-name"),
-                         ([A, r.Deployment(18, "x", 0, 3, 8, 1)], "deployment-quiet")):
-            with self.assertRaises(r.ActivationError) as cm:
-                r.check_table(P, tab)
-            self.assertEqual(cm.exception.args[0], err)
-        r.check_table(P, [A, r.Deployment(19, "example-b", 1, 4, 8, 1)])   # other bits overlap freely
+        b = r.Deployment(19, "example-b", 4, 8, 1)
+        r.check_table(P, [A, b])                                            # two may count together
+        for tab, want in (([A, b, r.Deployment(20, "example-c", 7, 11, 1)], "table-slots"),
+                          ([A, b, r.Deployment(20, "example-c", 4, 8, 1)], "table-slots"),
+                          ([A, r.Deployment(19, "example-a", 9, 13, 1)], "table-name"),
+                          ([A, r.Deployment(18, "x", 3, 8, 1)], "deployment-quiet")):
+            self.assertEqual(err(r.check_table, P, tab), want)
+        r.check_table(P, [A, b, r.Deployment(20, "example-c", 8, 12, 1)])   # [start, timeout) is half open
+        r.check_table(P, [A, b, r.Deployment(20, "example-c", 8, 12, 1), r.Deployment(21, "example-d", 8, 12, 1)])
         r.check_table(P, [])
 
     def test_rules_id(self):
-        b = r.Deployment(19, "example-b", 7, 5, 9, 1)
+        b = r.Deployment(19, "example-b", 5, 9, 1)
         self.assertEqual(r.rules_id(P, [A, b]), r.rules_id(P, [b, A]))
         ids = {r.rules_id(P, []), r.rules_id(P, [A]), r.rules_id(P, [b]), r.rules_id(P, [A, b]),
                r.rules_id(r.PARAMS["regtest"], [])}
@@ -396,37 +812,234 @@ class Deployments(unittest.TestCase):
             r.rules_id(P, [A, A])
 
     def test_rules_id_changes_exactly_at_activation(self):
-        tallies = [NOTHING] * 4 + [PASS] + [NOTHING] * 4
-        act = r.activation_height(P, A, 4)
+        decided = r.on_time(P, [NOTHING] * 4 + [PASS] + [NOTHING] * 4)
+        act = r.activation_height(P, A, D(4))
         empty, with_a = r.rules_id(P, []), r.rules_id(P, [A])
-        for h in (0, r.decision_height(P, 4), act - 1):                    # locked in is not yet in force
-            self.assertEqual(r.rules_id_at(P, [A], tallies, h), empty)
+        for h in (0, D(4), act - 1):                                       # locked in is not yet in force
+            self.assertEqual(r.rules_id_at(P, [A], decided, h), empty)
         for h in (act, act + 1, act + N):
-            self.assertEqual(r.rules_id_at(P, [A], tallies, h), with_a)
-        # A node whose table lacks the deployment keeps the old id: its votes and the network's no longer add up.
-        self.assertEqual(r.rules_id_at(P, [], tallies, act), empty)
+            self.assertEqual(r.rules_id_at(P, [A], decided, h), with_a)
+        # A node whose table lacks the deployment keeps the old id.
+        self.assertEqual(r.rules_id_at(P, [], decided, act), empty)
 
-    def test_default_signal_and_unknown_bits(self):
-        b = r.Deployment(19, "example-b", 7, 5, 9, 1)
-        tallies = [NOTHING] * 5 + [PASS] + [NOTHING] * 4
-        sig = lambda h, declined=(): r.default_signal(P, [A, b], tallies, h, declined)
-        self.assertEqual(sig(r.window_first_height(P, 3)), 0)
-        self.assertEqual(sig(r.window_first_height(P, 4)), 0b1)
-        self.assertEqual(sig(r.window_first_height(P, 5)), 0b1000_0001)
-        self.assertEqual(sig(r.window_first_height(P, 5), ["example-a"]), 0b1000_0000)
-        self.assertEqual(sig(r.decision_height(P, 5)), 0b1000_0000)          # example-a is locked in: its bit is free
-        self.assertEqual(sig(r.window_first_height(P, 9)), 0)
-        both = r.Tally(tuple(N if x in (0, 9) else 0 for x in range(32)), N, tuple(WT if x in (0, 9) else 0 for x in range(32)),
-                       WT, True)
-        self.assertEqual(r.unknown_bits(P, [A, b], 5, both), [9])
-        self.assertEqual(r.unknown_bits(P, [A, b], 2, both), [0, 9])
-        self.assertEqual(r.unknown_bits(P, [], 5, both), [0, 9])
+    def test_signals_are_opt_in_and_unknown_tags_are_seen(self):
+        b = r.Deployment(19, "example-b", 5, 9, 1)
+        tb = r.signal_tag(P, b)
+        decided = r.on_time(P, [NOTHING] * 5 + [PASS] + [NOTHING] * 4)
+        sig = lambda h, names=(): r.signal_for(P, [A, b], decided, h, names)   # noqa: E731
+        both = ["example-a", "example-b"]
+        for h in (0, r.window_first_height(P, 4), r.window_first_height(P, 5), D(5)):
+            self.assertEqual(sig(h), r.NO_SIGNAL)                            # no opt-in, no signal, anywhere
+        self.assertEqual(sig(r.window_first_height(P, 3), both), r.NO_SIGNAL)
+        self.assertEqual(sig(r.window_first_height(P, 4), both), r.sig(TA))
+        self.assertEqual(sig(r.window_first_height(P, 5), both), r.sig(TA, tb))
+        self.assertEqual(sig(r.window_first_height(P, 5), ["example-b"]), r.sig(tb))
+        self.assertEqual(sig(D(5), both), r.sig(tb))                         # example-a is locked in: nothing to signal
+        self.assertEqual(sig(r.window_first_height(P, 9), both), r.NO_SIGNAL)
+        self.assertEqual(err(sig, 0, ["example-z"]), "signal-unknown-name")
+        seen = r.Tally({TA: N, NINE: N}, N, {TA: WT, NINE: WT}, WT)
+        at5 = r.on_time(P, [NOTHING] * 5 + [seen])
+        self.assertEqual([(w, tag) for w, tag, _ in r.unknown_passes(P, [A, b], at5)], [(5, NINE)])
+        self.assertEqual([(w, tag) for w, tag, _ in r.unknown_passes(P, [], at5)], [(5, x) for x in sorted([TA, NINE])])
+        at2 = r.on_time(P, [NOTHING] * 2 + [seen])
+        self.assertEqual(r.unknown_passes(P, [A, b], at2), [])               # below the quiet time nothing can count
+
+
+class RuleSetAndVotes(unittest.TestCase):
+    """What blocks commit to and votes sign (review finding A-2): the rule
+    set is in what a vote signs, not in the configuration id."""
+
+    decided = r.on_time(P, [NOTHING] * 4 + [PASS] + [NOTHING] * 4)
+    H = r.activation_height(P, A, D(4))
+    old_cfg, new_cfg = r.demo_config_id("epoch-337"), r.demo_config_id("epoch-338")
+
+    def vid(self, table, cfg, slot):
+        return r.vote_config_id_at(P, table, self.decided, cfg, slot)
+
+    def test_the_preimage(self):
+        cfg, rules = self.old_cfg, r.rules_id(P, [A])
+        th = hashlib.sha256(b"OBB/activation/vote-config").digest()
+        want = hashlib.sha256(th + th + cfg + rules).digest()
+        self.assertEqual(r.vote_config_id(cfg, rules), want)
+        self.assertEqual(len(th + th + cfg + rules), 128)
+        self.assertEqual(r.TAG_VOTE_CONFIG, b"OBB/activation/vote-config")
+        # Both halves move it, and the order is fixed.
+        self.assertEqual(len({want, r.vote_config_id(self.new_cfg, rules), r.vote_config_id(cfg, r.rules_id(P, [])),
+                              r.vote_config_id(rules, cfg)}), 4)
+        for bad in ((cfg[:31], rules), (cfg, rules + b"\x00"), ("x" * 32, rules), (cfg, None)):
+            self.assertEqual(err(r.vote_config_id, *bad), "vote-config-width")
+
+    def test_a_target_names_the_block_below_its_slot(self):
+        self.assertEqual([r.target_height(s) for s in (1, 60, self.H, self.H + 10)], [0, 59, self.H - 1, self.H + 9])
+        for bad in (0, -1, True, 1.5):
+            self.assertEqual(err(r.target_height, bad), "target-slot")
+
+    def test_the_rule_set_of_a_vote_changes_exactly_at_the_activation_height(self):
+        H = self.H
+        self.assertEqual(H, 338 * 720)
+        before, after = r.vote_config_id(self.old_cfg, r.rules_id(P, [])), r.vote_config_id(self.old_cfg, r.rules_id(P, [A]))
+        self.assertNotEqual(before, after)
+        # One configuration in force across the activation (the handoff has not happened yet): every
+        # target that names a block below H is signed under the old rule set, every target that names a
+        # block at or above H under the new one. Slot H names block H - 1, the last block of the old rules.
+        for slot in range(H - 130, H + 131):
+            self.assertEqual(self.vid([A], self.old_cfg, slot), before if slot <= H else after, slot)
+        # On the grids: the last old-rules target is slot H itself; the first new-rules targets are
+        # H + 10 (confirmations) and H + 60 (firm).
+        self.assertEqual((H % 10, H % 60), (0, 0))
+        self.assertEqual([self.vid([A], self.old_cfg, s) == after for s in (H, H + 10, H + 60)], [False, True, True])
+
+    def test_whatever_the_handoff_does(self):
+        H = self.H
+        # The handoff to the next configuration may come 61 blocks after the activation, a thousand
+        # blocks after it, or (finality stalled) never. Wherever it falls, votes of a node with the
+        # deployment and of a node without it are the same up to slot H and differ above it.
+        for handoff_slot in (H + 61, H + 1_000, None):
+            for slot in list(range(H - 70, H + 131)) + [H + 999, H + 1_000, H + 1_001, H + 5_000]:
+                cfg = self.new_cfg if handoff_slot is not None and slot >= handoff_slot else self.old_cfg
+                same = self.vid([A], cfg, slot) == self.vid([], cfg, slot)
+                self.assertEqual(same, slot <= H, (handoff_slot, slot))
+        # The configuration id is the same for both kinds of node the whole time: it does not carry the
+        # rule set, so a change of configuration and a change of rules are two separate events.
+        self.assertNotEqual(self.vid([A], self.old_cfg, H + 60), self.vid([A], self.new_cfg, H + 60))
+        self.assertNotEqual(self.vid([A], self.old_cfg, H), self.vid([A], self.new_cfg, H))
+
+    def test_a_block_commits_the_rule_set_of_its_own_height(self):
+        H = self.H
+        old, new = r.rules_id(P, []), r.rules_id(P, [A])
+        self.assertEqual([r.rules_id_at(P, [A], self.decided, h) for h in (H - 1, H, H + 1)], [old, new, new])
+        self.assertEqual([r.rules_id_at(P, [], self.decided, h) for h in (H - 1, H, H + 1)], [old, old, old])
+        # A lock-in decided late moves the height at which blocks and votes change, together.
+        late = [r.Decided(x.height + (1 if w >= 4 else 0), x.tally) for w, x in enumerate(self.decided)]
+        H2 = r.activation_height(P, A, D(4) + 1)
+        self.assertEqual(H2, H + L)
+        self.assertEqual([r.rules_id_at(P, [A], late, h) for h in (H, H2 - 1, H2)], [old, old, new])
+        self.assertEqual([r.vote_config_id_at(P, [A], late, self.old_cfg, s) == r.vote_config_id(self.old_cfg, new)
+                          for s in (H + 60, H2, H2 + 10)], [False, False, True])
+
+    def test_the_vectors_pin_it(self):
+        v = json.loads(r.VECTOR_FILE.read_text())["votes"]
+        self.assertEqual(v["activation_height"], self.H)
+        self.assertEqual([b["rules_id"] == b["rules_id_of_a_node_without_the_deployment"] for b in v["blocks"]],
+                         [True, False, False])
+        same = [x["vote_config_id"] == x["vote_config_id_of_a_node_without_the_deployment"] for x in v["votes"]]
+        self.assertEqual(same, [True, True, False, False, False])
+        self.assertEqual([x["target_slot"] - self.H for x in v["votes"]], [-60, 0, 10, 60, 60])
+        for x in v["votes"]:
+            self.assertEqual(x["target_height"], x["target_slot"] - 1)
+            self.assertEqual(r.vote_config_id(bytes.fromhex(x["config_id"]), bytes.fromhex(x["rules_id"])).hex(),
+                             x["vote_config_id"])
+        # The last two: one target, two configurations, one rule set.
+        self.assertEqual(v["votes"][3]["rules_id"], v["votes"][4]["rules_id"])
+        self.assertNotEqual(v["votes"][3]["vote_config_id"], v["votes"][4]["vote_config_id"])
+
+
+class Halt(unittest.TestCase):
+    """The node rule for a change it cannot read (review finding A-2)."""
+
+    X = r.Deployment(30, "unknown-to-the-node", 4, 8, 1)
+    TX = r.signal_tag(P, X)
+
+    def at(self, w, tally, late=0, length=8):
+        return [r.Decided(D(i) + (late if i >= w else 0), tally if i == w else NOTHING) for i in range(length)]
+
+    def test_an_unknown_pass_halts_at_the_earliest_height_it_could_activate(self):
+        decided = self.at(5, t(self.TX, N, WT))
+        halt = r.halt_height(P, [A], decided)
+        self.assertEqual(halt, D(5) + N)                                    # the decision plus one window
+        self.assertEqual(halt, r.earliest_activation_height(P, D(5)))
+        self.assertEqual([r.accepts_height(P, [A], decided, h) for h in (D(5), halt - 1, halt, halt + 1, halt + 10 * N)],
+                         [True, True, False, False, False])
+        self.assertEqual(r.unknown_passes(P, [A], decided), [(5, self.TX, halt)])
+        # Decided late: the halt moves with the decision, to the first epoch opening at or above it
+        # plus one window.
+        self.assertEqual(r.halt_height(P, [A], self.at(5, t(self.TX, N, WT), late=1)), D(5) + N + L)
+        self.assertEqual(r.halt_height(P, [A], self.at(5, t(self.TX, N, WT), late=L)), D(5) + N + L)
+
+    def test_the_halt_is_never_above_the_height_at_which_the_change_applies(self):
+        # Whatever the unknown definition is, the node stops at or below the first block of its rules.
+        rng = random.Random(9)
+        for delay in range(1, 27):
+            for _ in range(20):
+                start = rng.randrange(4, 9)
+                x = r.Deployment(30, "x", start, start + rng.randrange(4, 9), delay)
+                tx = r.signal_tag(P, x)
+                k = rng.randrange(x.start, x.timeout)
+                late = rng.choice((0, 1, L - 1, L, rng.randrange(0, 2 * N)))
+                decided = self.at(k, t(tx, N, WT), late=late, length=k + 2)
+                real = r.activation_height(P, x, decided[k].height)
+                self.assertTrue(r.is_active(P, x, decided, real))
+                halt = r.halt_height(P, [A], decided)
+                self.assertLessEqual(halt, real)
+                self.assertEqual(halt == real, delay == P["min_delay_periods"])
+                # And it is a whole window after the decision at the least: time to act.
+                self.assertGreaterEqual(halt - decided[k].height, N)
+
+    def test_one_majority_alone_halts_nobody(self):
+        for tally in (t(self.TX, N, 0), t(self.TX, 0, WT), t(self.TX, N // 2, WT), t(self.TX, N, 2 * WT // 3)):
+            self.assertIsNone(r.halt_height(P, [A], self.at(5, tally)))
+        # Nor does a pass that is not decided: finality is part of it.
+        undecided = self.at(5, t(self.TX, N, WT))[:5]
+        self.assertIsNone(r.halt_height(P, [A], undecided))
+
+    def test_what_the_node_knows_does_not_halt_it(self):
+        both = r.Tally({TA: N, self.TX: N}, N, {TA: WT, self.TX: WT}, WT)
+        self.assertIsNone(r.halt_height(P, [A, self.X], self.at(5, both)))
+        self.assertEqual(r.halt_height(P, [A], self.at(5, both)), D(5) + N)
+        self.assertEqual(r.halt_height(P, [], self.at(5, both)), D(5) + N)
+        # A known tag that passes outside its own life is read by its definition (it does not count) and
+        # is not a reason to stop.
+        late_def = r.Deployment(31, "starts-later", 9, 13, 1)
+        self.assertIsNone(r.halt_height(P, [late_def], self.at(5, t(r.signal_tag(P, late_def), N, WT))))
+        # Below the quiet time no definition can count a window: no halt.
+        self.assertIsNone(r.halt_height(P, [], self.at(3, both)))
+        self.assertEqual(r.halt_height(P, [], self.at(4, both)), D(4) + N)
+
+    def test_the_operator_acts(self):
+        both = r.Tally({self.TX: N, NINE: N}, N, {self.TX: WT, NINE: WT}, WT)
+        decided = self.at(5, both)
+        halt = D(5) + N
+        self.assertEqual(r.halt_height(P, [A], decided), halt)
+        # Acknowledging one of two tags is not enough; each is named.
+        self.assertEqual(r.halt_height(P, [A], decided, [NINE]), halt)
+        self.assertIsNone(r.halt_height(P, [A], decided, [NINE, self.TX]))
+        self.assertTrue(r.accepts_height(P, [A], decided, halt + 5, [NINE, self.TX]))
+        # Installing software that has the deployment: the tag is read by its definition, the node
+        # follows the change, and only the other tag is left to answer for.
+        self.assertEqual(r.halt_height(P, [A, self.X], decided), halt)
+        self.assertIsNone(r.halt_height(P, [A, self.X], decided, [NINE]))
+        self.assertTrue(r.is_active(P, self.X, decided, r.activation_height(P, self.X, D(5))))
+        # An acknowledgement covers the tag it names. Another unknown tag later halts again.
+        again = decided + [r.Decided(D(8), t(THREE, N, WT))]
+        self.assertEqual(r.halt_height(P, [A], again, [NINE, self.TX]), D(8) + N)
+        self.assertEqual(err(r.halt_height, P, [A], decided, [bytes(16)]), "tag-shape")
+
+    def test_the_first_unknown_pass_sets_the_height(self):
+        decided = [r.Decided(D(w), t(self.TX, N, WT) if w in (5, 7) else NOTHING) for w in range(9)]
+        self.assertEqual([h for _, _, h in r.unknown_passes(P, [A], decided)], [D(5) + N, D(7) + N])
+        self.assertEqual(r.halt_height(P, [A], decided), D(5) + N)
+
+    def test_the_vectors_pin_it(self):
+        cases = json.loads(r.VECTOR_FILE.read_text())["halt"]
+        by = {c["label"]: c for c in cases}
+        self.assertEqual(len(by), 7)
+        self.assertEqual([c["halt_height"] for c in cases], [283_680, 283_680, 284_400, None, 283_680, None, None])
+        for c in cases:
+            if c["halt_height"] is not None:
+                self.assertEqual(c["accepts"], {str(c["halt_height"] - 1): True, str(c["halt_height"]): False})
+        self.assertEqual(len(by["a node without example-a: its tag and an unknown tag pass window 5"]["unknown_passes"]), 2)
+        self.assertEqual(by["the same tags pass in window 2, below the quiet time: no definition can count it"]["unknown_passes"], [])
 
 
 class Capture(unittest.TestCase):
-    """What a renter of hash power can and cannot reach, with the witness
-    weights of the growth-cap reference (reference/obb_growth_cap.py, the cap
-    of W / 64 per epoch and the 112-epoch share window of the base)."""
+    """Output of a MODEL, not a property of the chain: `flood_scenario` of
+    the growth-cap reference (the cap of W / 64 per epoch, the 112-epoch
+    share window), in which the entrant includes the honest shares and the
+    floor `G_min` does not follow the entrant's own difficulty. The review
+    of 2026-12-22 (N-1, A-6) shows that neither holds for a miner that
+    controls the selected chain or brings more than about 93% of the hash.
+    The design's section 9.1 no longer rests on these figures; they stay
+    pinned so that a change of the model is noticed."""
 
     @classmethod
     def setUpClass(cls):
@@ -449,29 +1062,33 @@ class Capture(unittest.TestCase):
                 return s + 1
         return None
 
-    def test_half_of_the_hash_never_reaches_two_thirds_of_the_weight(self):
+    def test_model_half_of_the_hash_including_honest_shares(self):
         tr = self.traces[1]                                         # as much hash as everyone else together
         self.assertIsNone(self.first(tr, 2, 3))
         self.assertIsNone(self.first(tr, 1, 2))
         self.assertIsNone(self.first_window(tr, P["period_epochs"]))
-        self.assertEqual(self.first(tr, 1, 3), 57)                  # but one third (a veto) after 57 epochs
+        self.assertEqual(self.first(tr, 1, 3), 57)                  # one third (a veto) after 57 epochs
 
-    def test_two_thirds_of_the_hash_is_not_enough_either(self):
+    def test_model_two_thirds_of_the_hash_including_honest_shares(self):
         tr = self.traces[2]                                         # twice everyone else: exactly 2/3 in the limit
         self.assertIsNone(self.first(tr, 2, 3))
         self.assertIsNone(self.first_window(tr, P["period_epochs"]))
 
-    def test_nine_tenths_of_the_hash_needs_weeks(self):
+    def test_model_nine_tenths_of_the_hash_without_the_floor(self):
         tr = self.traces[9]
-        self.assertEqual(self.first(tr, 1, 3), 27)                  # one third: 6.75 days
-        self.assertEqual(self.first(tr, 2, 3), 71)                  # two thirds: 17.75 days
+        self.assertEqual(self.first(tr, 1, 3), 27)
+        self.assertEqual(self.first(tr, 2, 3), 71)
         self.assertEqual(g.epochs_to_grow(3), 71)                   # the bound of the cap alone
         s = self.first_window(tr, P["period_epochs"])
         self.assertEqual(s, 42)                                     # the sum over a window: late surplus pays for the early deficit
-        # Earliest lock-in decision: that window, then the two settling epochs; activation one window later.
         decision = s - 1 + P["period_epochs"] + P["settle_epochs"]
-        self.assertEqual(decision, 99)                              # epochs of sustained rental before lock-in: 24.75 days
-        self.assertEqual((decision + P["min_delay_periods"] * P["period_epochs"]) * 6 / 24, 38.75)   # days to activation
+        self.assertEqual(decision, 99)
+
+    def test_what_holds_whatever_the_weights_do(self):
+        # From the mechanism alone: a party that arrives with every majority at once still needs one
+        # whole window and the settling time before a lock-in, and the delay before the activation.
+        self.assertEqual(P["period_epochs"] + P["settle_epochs"], 58)                  # epochs: 14.5 days
+        self.assertEqual((58 + P["min_delay_periods"] * P["period_epochs"]) * 6 / 24, 28.5)   # days to an activation
 
 
 class Vectors(unittest.TestCase):
@@ -480,23 +1097,264 @@ class Vectors(unittest.TestCase):
 
     def test_vectors_hold_what_the_tests_expect(self):
         doc = json.loads(r.VECTOR_FILE.read_text())
-        self.assertEqual(doc["format"], "obb-activation-vectors-v1")
+        self.assertEqual(doc["format"], "obb-activation-vectors-v3")
         by = {c["label"]: c["passes"] for c in doc["thresholds"]}
-        self.assertEqual(sum(by.values()), 2)
+        self.assertEqual(sum(by.values()), 4)
         self.assertTrue(by["both one above the edge"] and by["both everything"])
         for c in doc["timelines"]:
             p = r.PARAMS[c["params"]]
             d = r.Deployment(**c["deployment"])
-            tallies = [r.tally_for_bit(d.bit, x["miner_yes"], x["miner_total"], int(x["witness_yes"]),
-                                       int(x["witness_total"]), x["final_ok"]) for x in c["windows"]]
-            self.assertEqual([s.name for s in r.states(p, d, tallies)], [x["state"] for x in c["windows"]], c["label"])
-            self.assertEqual([x["state"] for x in c["windows"]], oracle(d, [x["marks"] == "P" for x in c["windows"]]))
-            locked = [x for x in c["windows"] if x["state"] == "locked_in"]
-            self.assertEqual(c["activation_height"] is not None, bool(locked), c["label"])
+            tag = bytes.fromhex(c["tag"])
+            self.assertEqual(tag, r.signal_tag(p, d))
+            decided = [r.Decided(x["decided_height"], r.tally_for(tag, x["miner_yes"], x["miner_total"],
+                                                                   int(x["witness_yes"]), int(x["witness_total"])))
+                       for x in c["windows"]]
+            names = [x["state"] for x in c["windows"]]
+            self.assertEqual([s.name for s in r.states(p, d, decided)], names, c["label"])
+            passes = [x["marks"] == "P" for x in c["windows"]]
+            want, lock, act = late_oracle(p, d, passes, [x["decided_height"] for x in c["windows"]])
+            self.assertEqual((names, c["activation_height"]), (want, act), c["label"])
+            if all(x["decided_height"] == x["decision_point"] for x in c["windows"]):
+                self.assertEqual(names, oracle(d, passes), c["label"])
+            self.assertEqual(c["state_long_after"],
+                             "active" if lock is not None else ("failed" if "failed" in names else names[-1]))
         hash_only = next(c for c in doc["timelines"] if c["label"].startswith("hash alone"))
         self.assertEqual(hash_only["windows"][-1]["state"], "failed")
         self.assertIsNone(hash_only["activation_height"])
         self.assertEqual(doc["deployments"]["rules_ids"][2]["rules_id"], doc["deployments"]["rules_ids"][3]["rules_id"])
+        for f in doc["fields"]["fields"]:
+            self.assertEqual(sorted(x.hex() for x in r.signal_tags(bytes.fromhex(f["field"]))), f["names"], f["label"])
+        for d in doc["deployments"]["valid"]:
+            self.assertEqual(d["tag"], d["id"][:32])
+
+    def test_late_decisions_in_the_vectors(self):
+        doc = json.loads(r.VECTOR_FILE.read_text())
+        for c in doc["decisions"]:
+            p = r.PARAMS[c["params"]]
+            steps = [tuple(s) for s in c["finality"]]
+            for x in c["windows"]:
+                self.assertEqual(r.decided_height(p, x["window"], steps), x["decided_height"], c["label"])
+                self.assertEqual((x["cutoff_height"], x["decision_point"]),
+                                 (r.cutoff_height(p, x["window"]), r.decision_height(p, x["window"])))
+        got = {c["label"]: [None if x["decided_height"] is None else x["decided_height"] - x["decision_point"]
+                            for x in c["windows"]] for c in doc["decisions"]}
+        self.assertEqual(got["final in the state of the last block below the decision point"], [0, None])
+        self.assertEqual(got["final in the state of the block at the decision point: one block late"], [1, None])
+        self.assertEqual(got["one checkpoint short at the decision point, final three epochs later"], [3 * 720 + 8, None])
+        self.assertEqual(got["finality never reaches the cutoff: not decided, not dropped"], [None, None])
+        self.assertEqual(got["a checkpoint one slot below the cutoff does not decide the window"], [None, None])
+        self.assertEqual(got["finality resumes above two cutoffs at once: both windows decided at one block"], [N + 901, 901])
+        late = {c["label"]: c for c in doc["timelines"] if c["label"].startswith(("the passing window is decided one block",
+                                                                                 "the last counting window passes and is decided",
+                                                                                 "finality stalls"))}
+        self.assertEqual(len(late), 4)
+        on_time = next(c for c in doc["timelines"] if c["label"].startswith("defined, started, locked in"))
+        one_late = late["the passing window is decided one block late: active one epoch later than on time"]
+        self.assertEqual(one_late["activation_height"], on_time["activation_height"] + 720)
+        last = late["the last counting window passes and is decided two windows late: locked in, not failed"]
+        self.assertEqual([x["state"] for x in last["windows"]][7], "locked_in")
+        stalled = late["finality stalls for good after a passing window: nothing is decided, nothing locks in, nothing fails"]
+        self.assertEqual((stalled["undecided_marks"], stalled["activation_height"], stalled["state_long_after"]),
+                         ("PPPP..", None, "started"))
+        held = late["finality stalls after the lock-in: the activation height does not move"]
+        self.assertEqual((held["activation_height"], held["state_long_after"]), (on_time["activation_height"], "active"))
+
+
+class ReviewB(unittest.TestCase):
+    """`REVIEW-B-work/activation_boundaries.py`, part by part."""
+
+    M, S = P, SP
+    dep = r.Deployment(18, "example-a", 4, 8, 1)
+    tag = r.signal_tag(P, dep)
+    none = r.tally_for(tag, 0, N, 0, WT)
+    yes = r.tally_for(tag, N, N, WT, WT)
+
+    def test_part_01_window_edges(self):
+        M, dep, none, yes = self.M, self.dep, self.none, self.yes
+        self.assertEqual(r.window_first_height(M, 4), 224 * 720)
+        self.assertEqual(r.cutoff_height(M, 4), 281 * 720)
+        self.assertEqual(r.decision_height(M, 4), 282 * 720)
+        for w in (0, 4, 5):
+            d = r.decision_height(M, w)
+            self.assertEqual((r.last_due_window(M, d - 1), r.last_due_window(M, d)), (w - 1, w))
+        tl = r.on_time(M, [none] * 4 + [yes] + [none] * 6)
+        self.assertEqual(r.activation_height(M, dep, r.decision_height(M, 4)), 338 * 720)
+        self.assertEqual(r.state_at(M, dep, tl, 338 * 720 - 1).name, r.LOCKED_IN)
+        self.assertEqual(r.state_at(M, dep, tl, 338 * 720).name, r.ACTIVE)
+        self.assertEqual(r.activation_height(M, dep, r.decision_height(M, 4)) % 720, 0)
+        # A pass in window 3, before the quiet time ends, does not lock in.
+        self.assertEqual(r.states(M, dep, r.on_time(M, [none] * 3 + [yes] + [none] * 6))[3].name, r.STARTED)
+
+    def test_part_02_exact_thresholds(self):
+        tag = self.tag
+        for total in (1, 2, 3, 40_320, 40_321):
+            half = total // 2
+            self.assertEqual((r.tally_for(tag, half, total, 3, 3).passes(tag),
+                              r.tally_for(tag, half + 1, total, 3, 3).passes(tag)), (False, True), total)
+        for total in (3, 6, 7, 2**64 + 1, 3 * 2**126, 2**128 - 1):
+            two = 2 * total // 3
+            self.assertEqual((r.tally_for(tag, 1, 1, two, total).passes(tag),
+                              r.tally_for(tag, 1, 1, two + 1, total).passes(tag)), (False, True), total)
+        self.assertIs(r.tally_for(tag, 1, 1, 0, 0).passes(tag), False)
+
+    def test_part_03_empty_set_one_witness_and_wide_sums(self):
+        S = self.S
+        blocks = [YES] * r.window_blocks(S)
+        e0, e1, e2 = list(r.window_epochs(S, 2))
+        s = lambda k, e: r.Statement(k, YES, r.opening(S, e))   # noqa: E731
+        tl = r.tally_window(S, 2, blocks, [({}, []), ({}, []), ({}, [])])
+        self.assertEqual((tl.witness_total, tl.passing_tags()), (0, []))
+        tl = r.tally_window(S, 2, blocks, [({"a": 1}, [s("a", e)]) for e in (e0, e1, e2)])
+        self.assertEqual(tl.passing_tags(), [ONE])
+        tl = r.tally_window(S, 2, blocks, [({"a": 1}, [s("a", e0)]), ({"a": 1}, [s("a", e1)]), ({"a": 1}, [])])
+        self.assertEqual(tl.passing_tags(), [])                # exactly two thirds
+        # The finding: nothing pinned the width. Now the bound of each input is stated and checked, the
+        # sums are exact above 128 bits, and vectors hold them (class Widths).
+        big = 2**128 - 1
+        tl = r.tally_window(S, 2, blocks, [({"a": big}, [s("a", e)]) for e in (e0, e1, e2)])
+        self.assertEqual(tl.witness_total, 3 * big)
+        self.assertEqual(tl.passing_tags(), [ONE])
+        self.assertEqual(err(r.tally_window, S, 2, blocks, [({"a": big + 1}, [])] * 3), "config-weight")
+        doc = json.loads(r.VECTOR_FILE.read_text())
+        self.assertIn("weights of 2^128 - 1", [c["label"] for c in doc["windows"]])
+        self.assertTrue(any("256-bit" in n for n in doc["notes"]))
+
+    def test_part_04_every_field_value(self):
+        S = self.S
+        self.assertEqual((r.check_signal(bytes(32)), r.check_signal(b"\xff" * 32)), (bytes(32), b"\xff" * 32))
+        self.assertEqual([err(r.check_signal, x) for x in (2**32, -1, True, bytes(4))], ["signal-width"] * 4)
+        e0, e1, e2 = list(r.window_epochs(S, 2))
+        ones = b"\xff" * 32
+        tl = r.tally_window(S, 2, [ones] * r.window_blocks(S),
+                            [({"a": 5}, [r.Statement("a", ones, r.opening(S, e))]) for e in (e0, e1, e2)])
+        # The finding: all ones locked in every deployment at once. A field now names at most two
+        # deployments, and all ones names one tag that no definition has.
+        self.assertEqual(tl.passing_tags(), [b"\xff" * 16])
+        self.assertFalse(tl.passes(self.tag))
+        self.assertNotIn(b"\xff" * 16, {r.signal_tag(P, d) for d in (self.dep, A)})
+
+    def test_part_05_configuration_change_in_a_window(self):
+        # The finding: the text did not say which configuration. It does now (the derived one), and the
+        # vector holds the review's own numbers for both readings.
+        p, w, blocks, rows, derived, in_force = r._config_case("a handoff in the middle of each epoch")
+        rule, other = r.tally_window(p, w, blocks, derived), r.tally_window(p, w, blocks, in_force)
+        self.assertEqual((rule.witness_yes[ONE], rule.witness_total, rule.passes(ONE)), (100, 120, True))
+        self.assertEqual((other.witness_yes[ONE], other.witness_total, other.passes(ONE)), (60, 100, False))
+        self.assertIn("DERIVES", r.tally_window.__doc__)
+
+    def test_part_06_what_is_counted_for_a_witness(self):
+        S = self.S
+        e0 = list(r.window_epochs(S, 2))[0]
+        cfg = {"a": 40, "b": 30, "c": 30}
+        yes = lambda sts: r.witness_epoch_yes(S, e0, cfg, sts).get(ONE, 0)   # noqa: E731
+        # The finding: a message for epoch e0 found in a block of epoch e0 + 1 was counted. Not any more.
+        self.assertEqual(yes([r.Statement("a", YES, r.opening(S, e0 + 1) + 1)]), 0)
+        self.assertEqual(yes([r.Statement("a", YES, r.opening(S, e0 + 1))]), 0)
+        self.assertEqual(yes([r.Statement("a", YES, r.opening(S, e0 + 1) - 1)]), 40)
+        self.assertEqual(yes([r.Statement("a", YES, r.opening(S, e0) - 1)]), 0)
+        self.assertEqual(yes([r.Statement("a", YES, r.opening(S, e0)), r.Statement("a", NO, r.opening(S, e0) + 1)]), 0)
+        self.assertEqual(err(r.witness_epoch_yes, S, e0, {"a": 0}, []), "config-weight")
+
+    def test_part_07_finality_reads_a_slot(self):
+        S = self.S
+        cut = r.cutoff_height(S, 2)
+        self.assertEqual((r.final_ok(S, 2, cut), r.final_ok(S, 2, cut - 1)), (True, False))
+        # The finding: the argument was called a height. It is a slot, the text says so, and the block
+        # that slot `cut` names is at height cut - 1: passing that height is the error the name invited.
+        self.assertEqual(list(inspect.signature(r.final_ok).parameters), ["p", "w", "finalized_slot"])
+        height_of_the_block_the_cutoff_slot_names = cut - 1
+        self.assertFalse(r.final_ok(S, 2, height_of_the_block_the_cutoff_slot_names))
+        self.assertIn("SLOT", r.final_ok.__doc__)
+        d2 = r.decision_height(S, 2)
+        self.assertEqual((r.decided_height(S, 2, [(cut + 1, cut)]), r.decided_height(S, 2, [(cut + 1, cut - 1)])), (d2, None))
+
+    def test_part_08_lock_in_timeout_and_the_last_counting_window(self):
+        M, dep, none, yes = self.M, self.dep, self.none, self.yes
+        d7 = r.decision_height(M, 7)
+        last = r.on_time(M, [none] * 7 + [yes] + [none] * 3)
+        after = r.on_time(M, [none] * 8 + [yes] + [none] * 3)
+        self.assertEqual(r.states(M, dep, last)[7], r.State(r.LOCKED_IN, 7, d7))        # pass in window timeout - 1
+        self.assertEqual(r.states(M, dep, after)[8].name, r.FAILED)                     # pass in window timeout
+        nine = r.states(M, dep, r.on_time(M, [none] * 9))
+        self.assertEqual((nine[6].name, nine[7].name), (r.STARTED, r.FAILED))           # failed at D_(timeout-1)
+        # The finding: both thresholds pass in the last window, finality is one checkpoint short at D_7,
+        # and the deployment was "failed for good". Now the window waits for its cutoff to be final and
+        # then counts: locked in, late.
+        c7 = r.cutoff_height(M, 7)
+        one_short = steady(M, c7 - FIRM_GRID)
+        self.assertEqual(one_short[-1][1], c7 - 60)
+        stalled = r.decide(M, [none] * 7 + [yes, yes], one_short)
+        self.assertEqual(len(stalled), 7)                                                # window 7: not decided, not failed
+        self.assertEqual(r.state_at(M, dep, stalled, d7 + 10 * N).name, r.STARTED)
+        resumed = one_short + [(d7 + 500, c7), (d7 + 560, c7 + 1200)] + steady(M, r.cutoff_height(M, 8), first=c7 + 1260)
+        decided = r.decide(M, [none] * 7 + [yes, yes], resumed)
+        self.assertEqual([s.name for s in r.states(M, dep, decided)][7:], [r.LOCKED_IN, r.LOCKED_IN])
+        self.assertEqual(decided[7].height, d7 + 501)
+        self.assertEqual(r.activation_height(M, dep, decided[7].height), r.decision_height(M, 8) + 720)
+
+    def test_part_09_a_definition_written_after_the_signals(self):
+        M, dep = self.M, self.dep
+        # A tag passes in window 5 while no table reads it.
+        unk = r.Tally({NINE: N}, N, {NINE: WT}, WT)
+        hist = r.on_time(M, [self.none] * 5 + [unk] + [self.none] * 4)
+        self.assertEqual([(w, x) for w, x, _ in r.unknown_passes(M, [dep], hist)], [(5, NINE)])
+        # The finding: a table that later gained a definition on the same bit read the old signals as
+        # its own lock-in. A definition now answers only to its own tag, and its tag is a hash of it.
+        late = r.Deployment(40, "written-later", 4, 8, 1)
+        self.assertNotEqual(r.signal_tag(M, late), NINE)
+        self.assertEqual([s.name for s in r.states(M, late, hist)][4:8], ["started", "started", "started", "failed"])
+        self.assertEqual(r.rules_id_at(M, [dep, late], hist, r.decision_height(M, 9)), r.rules_id(M, []))
+        # No choice of the free fields reaches a given tag short of a second preimage of 128 bits.
+        for i in range(2_000):
+            self.assertNotEqual(r.signal_tag(M, r.Deployment(40 + i % 7, "written-later-%d" % i, 4 + i % 3, 8 + i % 3 + i % 5, 1)), NINE)
+        # The finding also said: "every node warns, nothing changes". Every node now stops, by rule, one
+        # window after the decision, until its operator has answered for the tag.
+        self.assertEqual(r.halt_height(M, [dep], hist), r.decision_height(M, 5) + N)
+        self.assertEqual(r.halt_height(M, [dep, late], hist), r.decision_height(M, 5) + N)   # the late definition is not it
+        self.assertIsNone(r.halt_height(M, [dep], hist, [NINE]))
+
+    def test_part_10_two_definitions_never_share_a_signal(self):
+        M = self.M
+        d1, d2 = r.Deployment(30, "change-x", 4, 8, 1), r.Deployment(31, "change-y", 4, 8, 1)
+        t1, t2 = r.signal_tag(M, d1), r.signal_tag(M, d2)
+        self.assertNotEqual(t1, t2)
+        for_x = r.tally_for(t1, N, N, WT, WT)                   # everyone signals for change-x
+        tl = r.on_time(M, [self.none] * 4 + [for_x] + [self.none] * 4)
+        # The finding: both locked in on the same signals. Now only the one that was named does.
+        self.assertEqual(r.states(M, d1, tl)[4].name, r.LOCKED_IN)
+        self.assertEqual([s.name for s in r.states(M, d2, tl)][4:8], ["started", "started", "started", "failed"])
+        h = r.activation_height(M, d1, r.decision_height(M, 4))
+        self.assertEqual(r.rules_id_at(M, [d1, d2], tl, h), r.rules_id(M, [d1]))
+        r.check_table(M, [d1, d2])                              # they may sit in one table: each has its own tag
+        self.assertEqual(err(r.check_table, M, [d1, d2, r.Deployment(32, "change-z", 4, 8, 1)]), "table-slots")
+        # A node whose table has change-y in place of change-x does not follow the lock-in of change-x
+        # in silence: the tag is unknown to it and it stops.
+        self.assertEqual(r.halt_height(M, [d2], tl), r.decision_height(M, 4) + N)
+
+    def test_part_11_no_signal_without_the_operator(self):
+        M, dep, none, yes = self.M, self.dep, self.none, self.yes
+        tl = r.on_time(M, [none] * 4 + [yes] + [none] * 6)
+        tab = [dep]
+        inside = r.window_first_height(M, 4)
+        # The finding: a node that installed a release signalled for everything in its table. Now it
+        # signals nothing until its operator names the deployment.
+        self.assertEqual(r.signal_for(M, tab, tl, inside), r.NO_SIGNAL)
+        self.assertEqual(r.signal_for(M, tab, tl, inside, ["example-a"]), r.sig(self.tag))
+        self.assertEqual(r.signal_for(M, tab, tl, r.window_first_height(M, 3), ["example-a"]), r.NO_SIGNAL)
+        self.assertEqual(r.signal_for(M, tab, tl, r.decision_height(M, 4), ["example-a"]), r.NO_SIGNAL)
+        # Still signalling between the end of the passing window and its decision (two epochs of window 5).
+        self.assertEqual(r.signal_for(M, tab, tl, r.decision_height(M, 4) - 1, ["example-a"]), r.sig(self.tag))
+        doc = json.loads(r.VECTOR_FILE.read_text())
+        self.assertEqual({p["signal_no_opt_in"] for p in doc["signals"][0]["probes"]}, {r.NO_SIGNAL.hex()})
+
+    def test_part_12_shape_checks(self):
+        S = self.S
+        p, w, blocks, ep = r._small_window("passes")
+        self.assertEqual(err(r.tally_window, S, 2, blocks[:-1], ep), "window-blocks")
+        self.assertEqual(r.tally_window(S, 2, blocks + [NO] * 10_000, ep).miner_total, 10_018)
+        self.assertEqual([err(r.check_deployment, P, r.Deployment(18, "x", 4, 7, 1)),
+                          err(r.check_deployment, P, r.Deployment(18, "x", 4, 57, 1))], ["deployment-life"] * 2)
+        self.assertIsNone(err(r.check_deployment, P, r.Deployment(18, "x", 4, 8, 1)))
 
 
 if __name__ == "__main__":

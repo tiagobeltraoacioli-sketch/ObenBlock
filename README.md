@@ -173,15 +173,43 @@ cd rust && cargo test --release --locked
 
 ## License
 
-Copyright (c) 2026 The ObenBlock developers. Where each part comes from, and
-the notices of earlier holders that stay: `NOTICE`.
+Copyright (C) 2026 Bloch Inc.
 
-The node and `gnb-crypto` are AGPL-3.0-or-later, as inherited from Bloch
-(see `LICENSE`). `crates/gnb-smh`, `reference/`, `rust/` and `analysis/` are MIT OR Apache-2.0
-(see `LICENSE-APACHE` and `LICENSE-MIT`).
+Authors: The ObenBlock developers ([`AUTHORS`](AUTHORS)).
 
-Each crate's `Cargo.toml` names its license. A path that names none (`docs/`,
-`site/`, `deploy/`, `worker/`, `brand/`, `scripts/`, `test/`, `genesis/`,
-`tools/ponte/`, `tools/release/`) is under the root `LICENSE`,
-AGPL-3.0-or-later. The OBIPs in `docs/obip/` are BSD-2-Clause
-(`docs/obip/LICENSE`). Vendored code keeps its own license and notices.
+This project is licensed under the GNU Affero General Public License, version
+3 or any later version (`AGPL-3.0-or-later`): the text is
+[`LICENSE`](LICENSE), the scope is [`NOTICE`](NOTICE). A file that carries
+its own `SPDX-License-Identifier` line is governed by that line; a file
+without one is covered by `NOTICE`. The documents, the OBIPs in `docs/obip/`
+among them, are under the same license.
+
+The paths below keep other terms. `NOTICE` gives the reason for each.
+
+| Path | License | Text |
+|---|---|---|
+| `crates/pqcrypto-internals/` (vendored fork of rustpq/pqcrypto, with PQClean sources) | MIT OR Apache-2.0 | its own `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE` |
+| the routines ported from Bitcoin Core and Bitcoin Cash Node, and Bitcoin Core's test vectors, in `audit/consistency/` | MIT (their origin's) | cited in its manifest and `src/lib.rs` |
+| third-party test vectors under `crates/*/tests/vectors/` and `tools/relsig/tests/vectors/` | their own terms | the `PROVENANCE` file beside each set |
+| the fonts embedded in `site/assets/fonts.css` and `brand/obenblock/obenblock-preview.html` | SIL Open Font License 1.1 | not in the tree yet |
+
+The node, `crates/gnb-crypto` and `crates/coherence-core` derive from the
+Bloch node, which is under the same license (`NOTICE`, "Origin").
+
+On 2026-12-22 the parts that named `MIT OR Apache-2.0` (`crates/gnb-smh`,
+`rust/`, `reference/`, `analysis/`, `tools/relsig`, `tools/obenblock-stratum`,
+`audit/consistency`) and the OBIPs (BSD-2-Clause) moved to
+`AGPL-3.0-or-later`. Versions published earlier under other terms remain
+available under those terms; `LICENSE-MIT` and `LICENSE-APACHE` are kept for
+them. Terms other than these are granted only by Bloch Inc., in writing.
+
+**Integration and listing.** Bloch Inc. authorizes anyone to integrate
+ObenBlock and to list its coin (OBB) on any exchange or DEX, freely, as with
+Bitcoin: there is no permission to ask, no fee to pay and no agreement to
+make with Bloch Inc. For that purpose anyone may use the name ObenBlock and
+the code OBB to identify the coin. This is a permission added to the license;
+it removes none of the license's conditions. Apart from it, no right to use
+the names, logos or marks of the project is granted.
+
+ObenBlock is the test chain of Bloch: its coin is used in tests of the Bloch
+DEX and of the bridge to the Bloch L2.

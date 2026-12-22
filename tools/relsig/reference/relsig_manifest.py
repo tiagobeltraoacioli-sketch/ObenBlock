@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Reference implementation of the relsig manifest, version 1.
 
 An independent second implementation of the canonical manifest form of

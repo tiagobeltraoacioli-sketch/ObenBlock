@@ -1,90 +1,131 @@
 ObenBlock
-Copyright (c) 2026 The ObenBlock developers
+Copyright (C) 2026 Bloch Inc.
 
-This file says where the parts of this repository come from and under which
-license each was received. It replaces no notice: the names of earlier
-holders and authors in upstream files stay as they are.
+ObenBlock is the test chain of Bloch: a proof-of-work BlockDAG whose coin
+(OBB) is used in tests of the Bloch DEX and of the bridge to the Bloch L2.
+This repository holds the node, the consensus and cryptography crates, the
+wallet, the mining and release tools, the reference models, the site and the
+documents.
+
+Authors: The ObenBlock developers (see AUTHORS).
+
+This project is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version (SPDX identifier: AGPL-3.0-or-later). The text of the license
+is in the file LICENSE. The project is distributed WITHOUT ANY WARRANTY; see
+the license for details.
 
 
-1. Derived from the Bloch node: AGPL-3.0-or-later
+How to read the license of a file
+---------------------------------
+
+1. A file that carries its own SPDX-License-Identifier line is governed by
+   that line.
+2. A file without such a line is governed by this notice: AGPL-3.0-or-later,
+   unless it lies under one of the excepted paths below. This includes the
+   documents, and among them the ObenBlock Improvement Proposals (docs/obip/).
+3. The `license` field of a crate's Cargo.toml states the license of that
+   crate's own sources.
+
+
+Excepted paths
+--------------
+
+Third-party code and material. It keeps the license and the notices of its
+origin.
+
+  crates/pqcrypto-internals/        MIT OR Apache-2.0
+      Vendored fork of the upstream pqcrypto-internals crate
+      (rustpq/pqcrypto, version 0.2.11), with the PQClean C sources that
+      crate carries. Its own LICENSE-MIT, LICENSE-APACHE and NOTICE, and the
+      notices in its C sources, are unchanged.
+
+  audit/consistency/                MIT, for what is ported
+      The crate is AGPL-3.0-or-later (its manifest). It contains
+      line-for-line ports of consensus routines of Bitcoin Core and of
+      Bitcoin Cash Node and uses Bitcoin Core's test vectors; its manifest
+      and src/lib.rs cite each one. Both projects are under the MIT license.
+      The copyright in the ported routines and in the vectors is theirs, and
+      their terms continue to apply to them.
+
+  crates/*/tests/vectors/
+  tools/relsig/tests/vectors/
+      Test vectors of the NIST ACVP-Server, the NIST KEM submissions, the
+      Falcon round-3 submission, Project Wycheproof and minisign. Each set
+      has a PROVENANCE file next to it. The extraction scripts beside them
+      are this project's and carry their own identifier line.
+
+  site/assets/fonts.css
+  brand/obenblock/obenblock-preview.html
+      Poppins, Figtree and JetBrains Mono, embedded; SIL Open Font
+      License 1.1.
+
+  genesis/bloch-g3-carryover.tsv.gz
+      The Bloch Genesis-3 terminal snapshot: data read from the Bloch chain.
+      This notice makes no statement about it.
+
+Dependencies fetched at build time by Cargo are not part of this tree. Each
+is under its own license (Cargo.lock; the policy is in deny.toml).
+
+
+Origin
+------
 
 This repository began on 2026-10-08 as a fork of the Bloch node (the
 "Bloch-SIS" implementation of the Bloch protocol, whose Genesis-3 ledger the
-genesis of this chain carries over). That implementation was licensed to the
-public under the GNU Affero General Public License, version 3 or any later
-version (text: LICENSE). What derives from it stays under that license:
-
-  node/                        the full node, its command-line programs and
-                               its fuzz targets (node/fuzz/)
-  crates/gnb-crypto/           cryptography, wallet and transaction library;
-                               its manifest still names "Bloch-SIS Protocol"
-                               and the Bloch repository, as received
-  crates/coherence-core/       shielded-pool primitives
-
-Added in this repository after the fork, under the same license (their
-manifests):
-
-  crates/gnb-secret/, crates/gnb-wallet-wasm/
-
-The copyright in the Bloch code belongs to its authors, as named in the Bloch
-repository's own AUTHORS and LICENSE files. Those names are not repeated here
-and are not replaced by the line at the top of this file, which covers the
-work done in this repository.
-
-  tools/obenblock-stratum/     a port of the Bloch pool proxy, which was
-                               AGPL-3.0-or-later when it was ported. The
-                               manifest here says "MIT OR Apache-2.0". Until
-                               the holder of the Bloch pool proxy confirms
-                               that grant in writing, treat this tool as
-                               AGPL-3.0-or-later.
-  genesis/bloch-g3-carryover.tsv.gz
-                               the Bloch Genesis-3 terminal snapshot: data
-                               read from the Bloch chain.
-  brand/                       the marks are derived from the Bloch Inc
-                               wordmark (brand/README.md).
+genesis of this chain carries over). The Bloch node is licensed under
+AGPL-3.0-or-later, and its repository names Bloch Inc. as the copyright
+holder. node/, crates/gnb-crypto/ and crates/coherence-core/ derive from it;
+tools/obenblock-stratum/ is a port of the Bloch pool proxy. The notices that
+name this origin stay as received, for example the `authors` and
+`repository` fields of crates/gnb-crypto/Cargo.toml. The marks in brand/ are
+derived from the Bloch Inc wordmark (brand/README.md).
 
 
-2. Written for this project: MIT OR Apache-2.0
+Earlier versions
+----------------
 
-  crates/gnb-smh/, rust/, reference/, analysis/     (README.md, "License")
-  tools/relsig/, audit/consistency/                 (their manifests)
-
-Copyright (c) 2026 The ObenBlock developers. Texts: LICENSE-MIT and
-LICENSE-APACHE. Until 2026-12-22 LICENSE-MIT named the same authors under the
-project's earlier name.
-
-audit/consistency/ contains line-for-line ports of consensus routines of
-Bitcoin Core and of Bitcoin Cash Node, and uses Bitcoin Core's test vectors
-(its manifest and src/lib.rs cite each one). Both projects are under the MIT
-license; the copyright in the ported routines is theirs.
+Until 2026-12-22 these parts named other terms: crates/gnb-smh/, rust/,
+reference/, analysis/, tools/relsig/ and audit/consistency/ named MIT OR
+Apache-2.0 (texts: LICENSE-MIT, LICENSE-APACHE), and the proposals in
+docs/obip/ named the BSD 2-clause license. Versions published under those
+terms remain available under those terms. tools/obenblock-stratum/ was also
+marked MIT OR Apache-2.0 while being a port of an AGPL-3.0-or-later program;
+this notice makes no statement about what that marking granted. This notice
+governs this version and later ones.
 
 
-3. Third-party code and data, under their own terms
+Other terms
+-----------
 
-  crates/pqcrypto-internals/   a fork of rustpq/pqcrypto, version 0.2.11,
-                               MIT OR Apache-2.0. Its LICENSE-MIT,
-                               LICENSE-APACHE and NOTICE, and the notices in
-                               its C sources, are unchanged.
-  crates/*/tests/vectors/, tools/relsig/tests/vectors/
-                               test vectors of the NIST ACVP-Server, the
-                               NIST KEM submissions, the Falcon round-3
-                               submission and Project Wycheproof. Each set
-                               has a *-PROVENANCE.md file next to it.
-  site/assets/fonts.css        Poppins, Figtree and JetBrains Mono, embedded;
-                               SIL Open Font License 1.1.
-  Dependencies                 fetched by Cargo under their own licenses
-                               (Cargo.lock; policy in deny.toml).
+Terms other than those above are granted only by Bloch Inc., in writing.
 
 
-4. Everything else
+Integration and listing
+-----------------------
 
-A path that names no license (docs/, site/, deploy/, worker/, brand/,
-scripts/, test/, genesis/, tools/ponte/, tools/release/ and the files at the
-root) is under the root LICENSE, AGPL-3.0-or-later. The OBIPs in docs/obip/
-are under the BSD 2-clause license (docs/obip/LICENSE).
+Bloch Inc. authorizes anyone to integrate ObenBlock and to list its coin
+(OBB) on any exchange or DEX, freely, as with Bitcoin: there is no permission
+to ask, no fee to pay and no agreement to make with Bloch Inc. For that
+purpose anyone may use the name ObenBlock and the code OBB to identify the
+coin.
+
+This is a permission added to the license above. It removes none of the
+conditions of the license, which apply as written to whoever distributes
+this software or runs a modified version of it for others.
 
 
-5. New files
+Names and marks
+---------------
 
-A new source file carries an SPDX-License-Identifier line that matches the
-part of the tree it is in. It needs no holder line.
+Apart from the use stated under "Integration and listing", no right to use
+the names, logos or marks of the project is granted.
+
+
+New files
+---------
+
+A new source file carries the line "SPDX-License-Identifier:
+AGPL-3.0-or-later", unless it lies under an excepted path. It needs no holder
+line.
