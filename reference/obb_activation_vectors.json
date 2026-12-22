@@ -1,0 +1,3463 @@
+{
+ "format": "obb-activation-vectors-v1",
+ "description": "ObenBlock activation of consensus changes (docs/DESIGN-obenblock-activation.md; reference/obb_activation.py)",
+ "constants": {
+  "signal_bits": 32,
+  "miner_num": 1,
+  "miner_den": 2,
+  "witness_num": 2,
+  "witness_den": 3,
+  "bit_gap_periods": 1,
+  "tag_deployment": "OBB/activation/deployment",
+  "tag_rules": "OBB/activation/rules",
+  "params": {
+   "mainnet": {
+    "chain_id": 1329725441,
+    "epoch_len": 720,
+    "period_epochs": 56,
+    "settle_epochs": 2,
+    "quiet_periods": 4,
+    "min_delay_periods": 1,
+    "max_delay_periods": 26,
+    "min_life_periods": 4,
+    "max_life_periods": 52
+   },
+   "regtest": {
+    "chain_id": 1329725442,
+    "epoch_len": 20,
+    "period_epochs": 4,
+    "settle_epochs": 2,
+    "quiet_periods": 1,
+    "min_delay_periods": 1,
+    "max_delay_periods": 26,
+    "min_life_periods": 4,
+    "max_life_periods": 52
+   },
+   "small": {
+    "chain_id": 1329725442,
+    "epoch_len": 6,
+    "period_epochs": 3,
+    "settle_epochs": 2,
+    "quiet_periods": 1,
+    "min_delay_periods": 1,
+    "max_delay_periods": 26,
+    "min_life_periods": 4,
+    "max_life_periods": 52
+   }
+  }
+ },
+ "notes": [
+  "witness weights are decimal strings (u128 in the implementation)",
+  "timeline marks: P both pass, m miners only, w witnesses only, f both but not final, . neither"
+ ],
+ "heights": [
+  {
+   "params": "mainnet",
+   "window_blocks": 40320,
+   "windows": [
+    {
+     "window": 0,
+     "first_height": 0,
+     "end_height": 40320,
+     "vote_cutoff_height": 41040,
+     "decision_height": 41760
+    },
+    {
+     "window": 1,
+     "first_height": 40320,
+     "end_height": 80640,
+     "vote_cutoff_height": 81360,
+     "decision_height": 82080
+    },
+    {
+     "window": 4,
+     "first_height": 161280,
+     "end_height": 201600,
+     "vote_cutoff_height": 202320,
+     "decision_height": 203040
+    },
+    {
+     "window": 5,
+     "first_height": 201600,
+     "end_height": 241920,
+     "vote_cutoff_height": 242640,
+     "decision_height": 243360
+    },
+    {
+     "window": 30,
+     "first_height": 1209600,
+     "end_height": 1249920,
+     "vote_cutoff_height": 1250640,
+     "decision_height": 1251360
+    }
+   ],
+   "probes": [
+    {
+     "height": 0,
+     "last_decided_window": -1
+    },
+    {
+     "height": 41759,
+     "last_decided_window": -1
+    },
+    {
+     "height": 41760,
+     "last_decided_window": 0
+    },
+    {
+     "height": 82079,
+     "last_decided_window": 0
+    },
+    {
+     "height": 82080,
+     "last_decided_window": 1
+    },
+    {
+     "height": 324003,
+     "last_decided_window": 7
+    }
+   ]
+  },
+  {
+   "params": "regtest",
+   "window_blocks": 80,
+   "windows": [
+    {
+     "window": 0,
+     "first_height": 0,
+     "end_height": 80,
+     "vote_cutoff_height": 100,
+     "decision_height": 120
+    },
+    {
+     "window": 1,
+     "first_height": 80,
+     "end_height": 160,
+     "vote_cutoff_height": 180,
+     "decision_height": 200
+    },
+    {
+     "window": 4,
+     "first_height": 320,
+     "end_height": 400,
+     "vote_cutoff_height": 420,
+     "decision_height": 440
+    },
+    {
+     "window": 5,
+     "first_height": 400,
+     "end_height": 480,
+     "vote_cutoff_height": 500,
+     "decision_height": 520
+    },
+    {
+     "window": 30,
+     "first_height": 2400,
+     "end_height": 2480,
+     "vote_cutoff_height": 2500,
+     "decision_height": 2520
+    }
+   ],
+   "probes": [
+    {
+     "height": 0,
+     "last_decided_window": -1
+    },
+    {
+     "height": 119,
+     "last_decided_window": -1
+    },
+    {
+     "height": 120,
+     "last_decided_window": 0
+    },
+    {
+     "height": 199,
+     "last_decided_window": 0
+    },
+    {
+     "height": 200,
+     "last_decided_window": 1
+    },
+    {
+     "height": 683,
+     "last_decided_window": 7
+    }
+   ]
+  },
+  {
+   "params": "small",
+   "window_blocks": 18,
+   "windows": [
+    {
+     "window": 0,
+     "first_height": 0,
+     "end_height": 18,
+     "vote_cutoff_height": 24,
+     "decision_height": 30
+    },
+    {
+     "window": 1,
+     "first_height": 18,
+     "end_height": 36,
+     "vote_cutoff_height": 42,
+     "decision_height": 48
+    },
+    {
+     "window": 4,
+     "first_height": 72,
+     "end_height": 90,
+     "vote_cutoff_height": 96,
+     "decision_height": 102
+    },
+    {
+     "window": 5,
+     "first_height": 90,
+     "end_height": 108,
+     "vote_cutoff_height": 114,
+     "decision_height": 120
+    },
+    {
+     "window": 30,
+     "first_height": 540,
+     "end_height": 558,
+     "vote_cutoff_height": 564,
+     "decision_height": 570
+    }
+   ],
+   "probes": [
+    {
+     "height": 0,
+     "last_decided_window": -1
+    },
+    {
+     "height": 29,
+     "last_decided_window": -1
+    },
+    {
+     "height": 30,
+     "last_decided_window": 0
+    },
+    {
+     "height": 47,
+     "last_decided_window": 0
+    },
+    {
+     "height": 48,
+     "last_decided_window": 1
+    },
+    {
+     "height": 159,
+     "last_decided_window": 7
+    }
+   ]
+  }
+ ],
+ "thresholds": [
+  {
+   "label": "both one above the edge",
+   "bit": 5,
+   "miner_yes": 20161,
+   "miner_total": 40320,
+   "witness_yes": "6000001",
+   "witness_total": "9000000",
+   "final_ok": true,
+   "passes": true
+  },
+  {
+   "label": "miners exactly half",
+   "bit": 5,
+   "miner_yes": 20160,
+   "miner_total": 40320,
+   "witness_yes": "9000000",
+   "witness_total": "9000000",
+   "final_ok": true,
+   "passes": false
+  },
+  {
+   "label": "witnesses exactly two thirds",
+   "bit": 5,
+   "miner_yes": 40320,
+   "miner_total": 40320,
+   "witness_yes": "6000000",
+   "witness_total": "9000000",
+   "final_ok": true,
+   "passes": false
+  },
+  {
+   "label": "hash alone: every block, no witness weight",
+   "bit": 5,
+   "miner_yes": 40320,
+   "miner_total": 40320,
+   "witness_yes": "0",
+   "witness_total": "9000000",
+   "final_ok": true,
+   "passes": false
+  },
+  {
+   "label": "witnesses alone: all weight, no block",
+   "bit": 5,
+   "miner_yes": 0,
+   "miner_total": 40320,
+   "witness_yes": "9000000",
+   "witness_total": "9000000",
+   "final_ok": true,
+   "passes": false
+  },
+  {
+   "label": "both pass, tally not below a finalized checkpoint",
+   "bit": 5,
+   "miner_yes": 40320,
+   "miner_total": 40320,
+   "witness_yes": "9000000",
+   "witness_total": "9000000",
+   "final_ok": false,
+   "passes": false
+  },
+  {
+   "label": "both everything",
+   "bit": 5,
+   "miner_yes": 40320,
+   "miner_total": 40320,
+   "witness_yes": "9000000",
+   "witness_total": "9000000",
+   "final_ok": true,
+   "passes": true
+  },
+  {
+   "label": "nothing",
+   "bit": 5,
+   "miner_yes": 0,
+   "miner_total": 40320,
+   "witness_yes": "0",
+   "witness_total": "9000000",
+   "final_ok": true,
+   "passes": false
+  },
+  {
+   "label": "no witness weight exists",
+   "bit": 5,
+   "miner_yes": 40320,
+   "miner_total": 40320,
+   "witness_yes": "0",
+   "witness_total": "0",
+   "final_ok": true,
+   "passes": false
+  }
+ ],
+ "windows": [
+  {
+   "label": "passes",
+   "params": "small",
+   "window": 2,
+   "block_signals": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "epochs": [
+    {
+     "epoch": 6,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 37
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 38
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 38
+      }
+     ]
+    },
+    {
+     "epoch": 7,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 43
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 44
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 44
+      }
+     ]
+    },
+    {
+     "epoch": 8,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 49
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 50
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 50
+      }
+     ]
+    }
+   ],
+   "finalized_height": 60,
+   "tally": {
+    "miner_yes": [
+     10,
+     0,
+     0
+    ],
+    "miner_total": 18,
+    "witness_yes": [
+     210,
+     0,
+     0
+    ],
+    "witness_total": 300,
+    "final_ok": true
+   },
+   "passing_bits": [
+    0
+   ]
+  },
+  {
+   "label": "nine of eighteen blocks",
+   "params": "small",
+   "window": 2,
+   "block_signals": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "epochs": [
+    {
+     "epoch": 6,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 37
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 38
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 38
+      }
+     ]
+    },
+    {
+     "epoch": 7,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 43
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 44
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 44
+      }
+     ]
+    },
+    {
+     "epoch": 8,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 49
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 50
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 50
+      }
+     ]
+    }
+   ],
+   "finalized_height": 60,
+   "tally": {
+    "miner_yes": [
+     9,
+     0,
+     0
+    ],
+    "miner_total": 18,
+    "witness_yes": [
+     210,
+     0,
+     0
+    ],
+    "witness_total": 300,
+    "final_ok": true
+   },
+   "passing_bits": []
+  },
+  {
+   "label": "one witness changes its signal inside an epoch",
+   "params": "small",
+   "window": 2,
+   "block_signals": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "epochs": [
+    {
+     "epoch": 6,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 37
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 38
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 38
+      }
+     ]
+    },
+    {
+     "epoch": 7,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 43
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 44
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 44
+      },
+      {
+       "key": "a",
+       "signal": 0,
+       "included_height": 46
+      }
+     ]
+    },
+    {
+     "epoch": 8,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 49
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 50
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 50
+      }
+     ]
+    }
+   ],
+   "finalized_height": 60,
+   "tally": {
+    "miner_yes": [
+     10,
+     0,
+     0
+    ],
+    "miner_total": 18,
+    "witness_yes": [
+     170,
+     0,
+     0
+    ],
+    "witness_total": 300,
+    "final_ok": true
+   },
+   "passing_bits": []
+  },
+  {
+   "label": "a vote included at the cutoff is not counted",
+   "params": "small",
+   "window": 2,
+   "block_signals": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "epochs": [
+    {
+     "epoch": 6,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 37
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 38
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 38
+      }
+     ]
+    },
+    {
+     "epoch": 7,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 43
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 44
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 44
+      }
+     ]
+    },
+    {
+     "epoch": 8,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 60
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 49
+      }
+     ]
+    }
+   ],
+   "finalized_height": 60,
+   "tally": {
+    "miner_yes": [
+     10,
+     0,
+     0
+    ],
+    "miner_total": 18,
+    "witness_yes": [
+     170,
+     0,
+     0
+    ],
+    "witness_total": 300,
+    "final_ok": true
+   },
+   "passing_bits": []
+  },
+  {
+   "label": "a vote included in the settling epoch is counted",
+   "params": "small",
+   "window": 2,
+   "block_signals": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "epochs": [
+    {
+     "epoch": 6,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 37
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 38
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 38
+      }
+     ]
+    },
+    {
+     "epoch": 7,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 43
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 44
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 44
+      }
+     ]
+    },
+    {
+     "epoch": 8,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 59
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 49
+      }
+     ]
+    }
+   ],
+   "finalized_height": 60,
+   "tally": {
+    "miner_yes": [
+     10,
+     0,
+     0
+    ],
+    "miner_total": 18,
+    "witness_yes": [
+     210,
+     0,
+     0
+    ],
+    "witness_total": 300,
+    "final_ok": true
+   },
+   "passing_bits": [
+    0
+   ]
+  },
+  {
+   "label": "a key outside the configuration is ignored",
+   "params": "small",
+   "window": 2,
+   "block_signals": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "epochs": [
+    {
+     "epoch": 6,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "zz",
+       "signal": 1,
+       "included_height": 37
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 37
+      }
+     ]
+    },
+    {
+     "epoch": 7,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 43
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 44
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 44
+      },
+      {
+       "key": "zz",
+       "signal": 1,
+       "included_height": 43
+      }
+     ]
+    },
+    {
+     "epoch": 8,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 49
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 50
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 50
+      },
+      {
+       "key": "zz",
+       "signal": 1,
+       "included_height": 49
+      }
+     ]
+    }
+   ],
+   "finalized_height": 60,
+   "tally": {
+    "miner_yes": [
+     10,
+     0,
+     0
+    ],
+    "miner_total": 18,
+    "witness_yes": [
+     170,
+     0,
+     0
+    ],
+    "witness_total": 300,
+    "final_ok": true
+   },
+   "passing_bits": []
+  },
+  {
+   "label": "finalized checkpoint one block short",
+   "params": "small",
+   "window": 2,
+   "block_signals": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "epochs": [
+    {
+     "epoch": 6,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 37
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 38
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 38
+      }
+     ]
+    },
+    {
+     "epoch": 7,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 43
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 44
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 44
+      }
+     ]
+    },
+    {
+     "epoch": 8,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 49
+      },
+      {
+       "key": "b",
+       "signal": 1,
+       "included_height": 50
+      },
+      {
+       "key": "c",
+       "signal": 0,
+       "included_height": 50
+      }
+     ]
+    }
+   ],
+   "finalized_height": 59,
+   "tally": {
+    "miner_yes": [
+     10,
+     0,
+     0
+    ],
+    "miner_total": 18,
+    "witness_yes": [
+     210,
+     0,
+     0
+    ],
+    "witness_total": 300,
+    "final_ok": false
+   },
+   "passing_bits": []
+  },
+  {
+   "label": "configurations change between epochs",
+   "params": "small",
+   "window": 2,
+   "block_signals": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "epochs": [
+    {
+     "epoch": 6,
+     "config": {
+      "a": 10,
+      "b": 10
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 36
+      }
+     ]
+    },
+    {
+     "epoch": 7,
+     "config": {
+      "a": 10,
+      "b": 10,
+      "c": 40
+     },
+     "votes": [
+      {
+       "key": "c",
+       "signal": 1,
+       "included_height": 42
+      },
+      {
+       "key": "a",
+       "signal": 1,
+       "included_height": 42
+      }
+     ]
+    },
+    {
+     "epoch": 8,
+     "config": {
+      "c": 40
+     },
+     "votes": [
+      {
+       "key": "c",
+       "signal": 1,
+       "included_height": 48
+      }
+     ]
+    }
+   ],
+   "finalized_height": 60,
+   "tally": {
+    "miner_yes": [
+     10,
+     0,
+     0
+    ],
+    "miner_total": 18,
+    "witness_yes": [
+     100,
+     0,
+     0
+    ],
+    "witness_total": 120,
+    "final_ok": true
+   },
+   "passing_bits": [
+    0
+   ]
+  },
+  {
+   "label": "two bits in one window",
+   "params": "small",
+   "window": 2,
+   "block_signals": [
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4
+   ],
+   "epochs": [
+    {
+     "epoch": 6,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 5,
+       "included_height": 36
+      },
+      {
+       "key": "b",
+       "signal": 5,
+       "included_height": 36
+      },
+      {
+       "key": "c",
+       "signal": 4,
+       "included_height": 36
+      }
+     ]
+    },
+    {
+     "epoch": 7,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 5,
+       "included_height": 42
+      },
+      {
+       "key": "b",
+       "signal": 5,
+       "included_height": 42
+      },
+      {
+       "key": "c",
+       "signal": 4,
+       "included_height": 42
+      }
+     ]
+    },
+    {
+     "epoch": 8,
+     "config": {
+      "a": 40,
+      "b": 30,
+      "c": 30
+     },
+     "votes": [
+      {
+       "key": "a",
+       "signal": 5,
+       "included_height": 48
+      },
+      {
+       "key": "b",
+       "signal": 5,
+       "included_height": 48
+      },
+      {
+       "key": "c",
+       "signal": 4,
+       "included_height": 48
+      }
+     ]
+    }
+   ],
+   "finalized_height": 60,
+   "tally": {
+    "miner_yes": [
+     10,
+     0,
+     18
+    ],
+    "miner_total": 18,
+    "witness_yes": [
+     210,
+     0,
+     300
+    ],
+    "witness_total": 300,
+    "final_ok": true
+   },
+   "passing_bits": [
+    0,
+    2
+   ]
+  }
+ ],
+ "deployments": {
+  "params": "mainnet",
+  "valid": [
+   {
+    "deployment": {
+     "obip": 18,
+     "name": "example-a",
+     "bit": 0,
+     "start": 4,
+     "timeout": 8,
+     "delay": 1
+    },
+    "id": "b204fa278ae2caf04beccb8015a9c2fbe5043219fb200f8a6e95f190797380fb"
+   },
+   {
+    "deployment": {
+     "obip": 19,
+     "name": "example-b",
+     "bit": 31,
+     "start": 10,
+     "timeout": 62,
+     "delay": 26
+    },
+    "id": "e46c835fa4aed4c942986cdf506f13595b7598d11228f0cba9bcd9f816f339ac"
+   },
+   {
+    "deployment": {
+     "obip": 20,
+     "name": "example-c",
+     "bit": 0,
+     "start": 9,
+     "timeout": 13,
+     "delay": 2
+    },
+    "id": "27edf9c1b4605ce59f615dae418bbd0b60bb8ff92e46e0f0b866e460493b288c"
+   }
+  ],
+  "invalid": [
+   {
+    "deployment": {
+     "obip": 1,
+     "name": "process",
+     "bit": 0,
+     "start": 4,
+     "timeout": 8,
+     "delay": 1
+    },
+    "error": "deployment-obip"
+   },
+   {
+    "deployment": {
+     "obip": 18,
+     "name": "x",
+     "bit": 32,
+     "start": 4,
+     "timeout": 8,
+     "delay": 1
+    },
+    "error": "bit-range"
+   },
+   {
+    "deployment": {
+     "obip": 18,
+     "name": "x",
+     "bit": -1,
+     "start": 4,
+     "timeout": 8,
+     "delay": 1
+    },
+    "error": "bit-range"
+   },
+   {
+    "deployment": {
+     "obip": 18,
+     "name": "",
+     "bit": 0,
+     "start": 4,
+     "timeout": 8,
+     "delay": 1
+    },
+    "error": "deployment-name"
+   },
+   {
+    "deployment": {
+     "obip": 18,
+     "name": "Upper",
+     "bit": 0,
+     "start": 4,
+     "timeout": 8,
+     "delay": 1
+    },
+    "error": "deployment-name"
+   },
+   {
+    "deployment": {
+     "obip": 18,
+     "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "bit": 0,
+     "start": 4,
+     "timeout": 8,
+     "delay": 1
+    },
+    "error": "deployment-name"
+   },
+   {
+    "deployment": {
+     "obip": 18,
+     "name": "x",
+     "bit": 0,
+     "start": 3,
+     "timeout": 8,
+     "delay": 1
+    },
+    "error": "deployment-quiet"
+   },
+   {
+    "deployment": {
+     "obip": 18,
+     "name": "x",
+     "bit": 0,
+     "start": 4,
+     "timeout": 7,
+     "delay": 1
+    },
+    "error": "deployment-life"
+   },
+   {
+    "deployment": {
+     "obip": 18,
+     "name": "x",
+     "bit": 0,
+     "start": 4,
+     "timeout": 57,
+     "delay": 1
+    },
+    "error": "deployment-life"
+   },
+   {
+    "deployment": {
+     "obip": 18,
+     "name": "x",
+     "bit": 0,
+     "start": 4,
+     "timeout": 8,
+     "delay": 0
+    },
+    "error": "deployment-delay"
+   },
+   {
+    "deployment": {
+     "obip": 18,
+     "name": "x",
+     "bit": 0,
+     "start": 4,
+     "timeout": 8,
+     "delay": 27
+    },
+    "error": "deployment-delay"
+   }
+  ],
+  "tables": [
+   {
+    "label": "three entries, bit 0 reused after a gap",
+    "table": [
+     {
+      "obip": 18,
+      "name": "example-a",
+      "bit": 0,
+      "start": 4,
+      "timeout": 8,
+      "delay": 1
+     },
+     {
+      "obip": 19,
+      "name": "example-b",
+      "bit": 31,
+      "start": 10,
+      "timeout": 62,
+      "delay": 26
+     },
+     {
+      "obip": 20,
+      "name": "example-c",
+      "bit": 0,
+      "start": 9,
+      "timeout": 13,
+      "delay": 2
+     }
+    ],
+    "error": null
+   },
+   {
+    "label": "same bit, second starts at the first one's timeout",
+    "table": [
+     {
+      "obip": 18,
+      "name": "example-a",
+      "bit": 0,
+      "start": 4,
+      "timeout": 8,
+      "delay": 1
+     },
+     {
+      "obip": 21,
+      "name": "z",
+      "bit": 0,
+      "start": 8,
+      "timeout": 12,
+      "delay": 1
+     }
+    ],
+    "error": "table-bit-overlap"
+   },
+   {
+    "label": "same bit, one window of gap",
+    "table": [
+     {
+      "obip": 18,
+      "name": "example-a",
+      "bit": 0,
+      "start": 4,
+      "timeout": 8,
+      "delay": 1
+     },
+     {
+      "obip": 21,
+      "name": "z",
+      "bit": 0,
+      "start": 9,
+      "timeout": 13,
+      "delay": 1
+     }
+    ],
+    "error": null
+   },
+   {
+    "label": "same name twice",
+    "table": [
+     {
+      "obip": 18,
+      "name": "example-a",
+      "bit": 0,
+      "start": 4,
+      "timeout": 8,
+      "delay": 1
+     },
+     {
+      "obip": 21,
+      "name": "example-a",
+      "bit": 3,
+      "start": 4,
+      "timeout": 8,
+      "delay": 1
+     }
+    ],
+    "error": "table-name"
+   }
+  ],
+  "rules_ids": [
+   {
+    "active": [],
+    "rules_id": "59c21ecda6434ed4b34712eea3d5784f29b730d08632ce49f19904e86c40949d"
+   },
+   {
+    "active": [
+     "example-a"
+    ],
+    "rules_id": "13e4f42e22f890e2d441eb5a367a1f56342b3b6b2688b1479bb6637be715de01"
+   },
+   {
+    "active": [
+     "example-a",
+     "example-b"
+    ],
+    "rules_id": "1defbcc0d62074d6f574d4ae2d3805376df31a838613a2e7059922d025d05d62"
+   },
+   {
+    "active": [
+     "example-b",
+     "example-a"
+    ],
+    "rules_id": "1defbcc0d62074d6f574d4ae2d3805376df31a838613a2e7059922d025d05d62"
+   }
+  ],
+  "rules_id_other_chain_empty": {
+   "params": "regtest",
+   "rules_id": "7e01bfdecda0709d70c1bd0e983980d94a964cd27ef2663bee435548e2e8ed88"
+  }
+ },
+ "timelines": [
+  {
+   "label": "defined, started, locked in at the first counting window, active one window later",
+   "params": "mainnet",
+   "deployment": {
+    "obip": 18,
+    "name": "example-a",
+    "bit": 0,
+    "start": 4,
+    "timeout": 8,
+    "delay": 1
+   },
+   "initial": {
+    "state": "defined",
+    "lock_window": null
+   },
+   "windows": [
+    {
+     "window": 0,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 41760,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 1,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 82080,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 2,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 122400,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 3,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 162720,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 4,
+     "marks": "P",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 203040,
+     "state": "locked_in",
+     "lock_window": 4
+    },
+    {
+     "window": 5,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 243360,
+     "state": "active",
+     "lock_window": 4
+    },
+    {
+     "window": 6,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 283680,
+     "state": "active",
+     "lock_window": 4
+    },
+    {
+     "window": 7,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 324000,
+     "state": "active",
+     "lock_window": 4
+    },
+    {
+     "window": 8,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 364320,
+     "state": "active",
+     "lock_window": 4
+    },
+    {
+     "window": 9,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 404640,
+     "state": "active",
+     "lock_window": 4
+    }
+   ],
+   "activation_height": 243360
+  },
+  {
+   "label": "signals before the start do not count",
+   "params": "mainnet",
+   "deployment": {
+    "obip": 18,
+    "name": "example-a",
+    "bit": 0,
+    "start": 4,
+    "timeout": 8,
+    "delay": 1
+   },
+   "initial": {
+    "state": "defined",
+    "lock_window": null
+   },
+   "windows": [
+    {
+     "window": 0,
+     "marks": "P",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 41760,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 1,
+     "marks": "P",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 82080,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 2,
+     "marks": "P",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 122400,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 3,
+     "marks": "P",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 162720,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 4,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 203040,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 5,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 243360,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 6,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 283680,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 7,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 324000,
+     "state": "failed",
+     "lock_window": null
+    },
+    {
+     "window": 8,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 364320,
+     "state": "failed",
+     "lock_window": null
+    },
+    {
+     "window": 9,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 404640,
+     "state": "failed",
+     "lock_window": null
+    }
+   ],
+   "activation_height": null
+  },
+  {
+   "label": "hash alone for the whole life: failed",
+   "params": "mainnet",
+   "deployment": {
+    "obip": 18,
+    "name": "example-a",
+    "bit": 0,
+    "start": 4,
+    "timeout": 8,
+    "delay": 1
+   },
+   "initial": {
+    "state": "defined",
+    "lock_window": null
+   },
+   "windows": [
+    {
+     "window": 0,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 41760,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 1,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 82080,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 2,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 122400,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 3,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 162720,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 4,
+     "marks": "m",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "6000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 203040,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 5,
+     "marks": "m",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "6000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 243360,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 6,
+     "marks": "m",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "6000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 283680,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 7,
+     "marks": "m",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "6000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 324000,
+     "state": "failed",
+     "lock_window": null
+    },
+    {
+     "window": 8,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 364320,
+     "state": "failed",
+     "lock_window": null
+    },
+    {
+     "window": 9,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 404640,
+     "state": "failed",
+     "lock_window": null
+    }
+   ],
+   "activation_height": null
+  },
+  {
+   "label": "witnesses alone for the whole life: failed",
+   "params": "mainnet",
+   "deployment": {
+    "obip": 18,
+    "name": "example-a",
+    "bit": 0,
+    "start": 4,
+    "timeout": 8,
+    "delay": 1
+   },
+   "initial": {
+    "state": "defined",
+    "lock_window": null
+   },
+   "windows": [
+    {
+     "window": 0,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 41760,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 1,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 82080,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 2,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 122400,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 3,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 162720,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 4,
+     "marks": "w",
+     "miner_yes": 20160,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 203040,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 5,
+     "marks": "w",
+     "miner_yes": 20160,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 243360,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 6,
+     "marks": "w",
+     "miner_yes": 20160,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 283680,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 7,
+     "marks": "w",
+     "miner_yes": 20160,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 324000,
+     "state": "failed",
+     "lock_window": null
+    },
+    {
+     "window": 8,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 364320,
+     "state": "failed",
+     "lock_window": null
+    },
+    {
+     "window": 9,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 404640,
+     "state": "failed",
+     "lock_window": null
+    }
+   ],
+   "activation_height": null
+  },
+  {
+   "label": "both pass but never below a finalized checkpoint: failed",
+   "params": "mainnet",
+   "deployment": {
+    "obip": 18,
+    "name": "example-a",
+    "bit": 0,
+    "start": 4,
+    "timeout": 8,
+    "delay": 1
+   },
+   "initial": {
+    "state": "defined",
+    "lock_window": null
+   },
+   "windows": [
+    {
+     "window": 0,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 41760,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 1,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 82080,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 2,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 122400,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 3,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 162720,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 4,
+     "marks": "f",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": false,
+     "decision_height": 203040,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 5,
+     "marks": "f",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": false,
+     "decision_height": 243360,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 6,
+     "marks": "f",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": false,
+     "decision_height": 283680,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 7,
+     "marks": "f",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": false,
+     "decision_height": 324000,
+     "state": "failed",
+     "lock_window": null
+    },
+    {
+     "window": 8,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 364320,
+     "state": "failed",
+     "lock_window": null
+    },
+    {
+     "window": 9,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 404640,
+     "state": "failed",
+     "lock_window": null
+    }
+   ],
+   "activation_height": null
+  },
+  {
+   "label": "locks in at the last counting window",
+   "params": "mainnet",
+   "deployment": {
+    "obip": 18,
+    "name": "example-a",
+    "bit": 0,
+    "start": 4,
+    "timeout": 8,
+    "delay": 1
+   },
+   "initial": {
+    "state": "defined",
+    "lock_window": null
+   },
+   "windows": [
+    {
+     "window": 0,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 41760,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 1,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 82080,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 2,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 122400,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 3,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 162720,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 4,
+     "marks": "m",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "6000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 203040,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 5,
+     "marks": "w",
+     "miner_yes": 20160,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 243360,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 6,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 283680,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 7,
+     "marks": "P",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 324000,
+     "state": "locked_in",
+     "lock_window": 7
+    },
+    {
+     "window": 8,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 364320,
+     "state": "active",
+     "lock_window": 7
+    },
+    {
+     "window": 9,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 404640,
+     "state": "active",
+     "lock_window": 7
+    }
+   ],
+   "activation_height": 364320
+  },
+  {
+   "label": "a pass after the timeout does not count",
+   "params": "mainnet",
+   "deployment": {
+    "obip": 18,
+    "name": "example-a",
+    "bit": 0,
+    "start": 4,
+    "timeout": 8,
+    "delay": 1
+   },
+   "initial": {
+    "state": "defined",
+    "lock_window": null
+   },
+   "windows": [
+    {
+     "window": 0,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 41760,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 1,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 82080,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 2,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 122400,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 3,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 162720,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 4,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 203040,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 5,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 243360,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 6,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 283680,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 7,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 324000,
+     "state": "failed",
+     "lock_window": null
+    },
+    {
+     "window": 8,
+     "marks": "P",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 364320,
+     "state": "failed",
+     "lock_window": null
+    },
+    {
+     "window": 9,
+     "marks": "P",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 404640,
+     "state": "failed",
+     "lock_window": null
+    }
+   ],
+   "activation_height": null
+  },
+  {
+   "label": "nothing ever signals: failed at the timeout",
+   "params": "mainnet",
+   "deployment": {
+    "obip": 18,
+    "name": "example-a",
+    "bit": 0,
+    "start": 4,
+    "timeout": 8,
+    "delay": 1
+   },
+   "initial": {
+    "state": "defined",
+    "lock_window": null
+   },
+   "windows": [
+    {
+     "window": 0,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 41760,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 1,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 82080,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 2,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 122400,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 3,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 162720,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 4,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 203040,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 5,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 243360,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 6,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 283680,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 7,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 324000,
+     "state": "failed",
+     "lock_window": null
+    },
+    {
+     "window": 8,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 364320,
+     "state": "failed",
+     "lock_window": null
+    },
+    {
+     "window": 9,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 404640,
+     "state": "failed",
+     "lock_window": null
+    }
+   ],
+   "activation_height": null
+  },
+  {
+   "label": "a delay of three windows",
+   "params": "mainnet",
+   "deployment": {
+    "obip": 19,
+    "name": "example-b",
+    "bit": 7,
+    "start": 4,
+    "timeout": 8,
+    "delay": 3
+   },
+   "initial": {
+    "state": "defined",
+    "lock_window": null
+   },
+   "windows": [
+    {
+     "window": 0,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 41760,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 1,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 82080,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 2,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 122400,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 3,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 162720,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 4,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 203040,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 5,
+     "marks": "P",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 243360,
+     "state": "locked_in",
+     "lock_window": 5
+    },
+    {
+     "window": 6,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 283680,
+     "state": "locked_in",
+     "lock_window": 5
+    },
+    {
+     "window": 7,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 324000,
+     "state": "locked_in",
+     "lock_window": 5
+    },
+    {
+     "window": 8,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 364320,
+     "state": "active",
+     "lock_window": 5
+    },
+    {
+     "window": 9,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 404640,
+     "state": "active",
+     "lock_window": 5
+    },
+    {
+     "window": 10,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 444960,
+     "state": "active",
+     "lock_window": 5
+    },
+    {
+     "window": 11,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 485280,
+     "state": "active",
+     "lock_window": 5
+    }
+   ],
+   "activation_height": 364320
+  },
+  {
+   "label": "after lock-in, later passing windows change nothing",
+   "params": "mainnet",
+   "deployment": {
+    "obip": 18,
+    "name": "example-a",
+    "bit": 0,
+    "start": 4,
+    "timeout": 8,
+    "delay": 1
+   },
+   "initial": {
+    "state": "defined",
+    "lock_window": null
+   },
+   "windows": [
+    {
+     "window": 0,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 41760,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 1,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 82080,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 2,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 122400,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 3,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 162720,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 4,
+     "marks": "P",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 203040,
+     "state": "locked_in",
+     "lock_window": 4
+    },
+    {
+     "window": 5,
+     "marks": "P",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 243360,
+     "state": "active",
+     "lock_window": 4
+    },
+    {
+     "window": 6,
+     "marks": "P",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 283680,
+     "state": "active",
+     "lock_window": 4
+    },
+    {
+     "window": 7,
+     "marks": "P",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 324000,
+     "state": "active",
+     "lock_window": 4
+    },
+    {
+     "window": 8,
+     "marks": "P",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 364320,
+     "state": "active",
+     "lock_window": 4
+    },
+    {
+     "window": 9,
+     "marks": "P",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 404640,
+     "state": "active",
+     "lock_window": 4
+    }
+   ],
+   "activation_height": 243360
+  },
+  {
+   "label": "after lock-in, silence does not undo it",
+   "params": "mainnet",
+   "deployment": {
+    "obip": 18,
+    "name": "example-a",
+    "bit": 0,
+    "start": 4,
+    "timeout": 8,
+    "delay": 1
+   },
+   "initial": {
+    "state": "defined",
+    "lock_window": null
+   },
+   "windows": [
+    {
+     "window": 0,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 41760,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 1,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 82080,
+     "state": "defined",
+     "lock_window": null
+    },
+    {
+     "window": 2,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 122400,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 3,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 162720,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 4,
+     "marks": "P",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 203040,
+     "state": "locked_in",
+     "lock_window": 4
+    },
+    {
+     "window": 5,
+     "marks": "m",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "6000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 243360,
+     "state": "active",
+     "lock_window": 4
+    },
+    {
+     "window": 6,
+     "marks": "w",
+     "miner_yes": 20160,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 283680,
+     "state": "active",
+     "lock_window": 4
+    },
+    {
+     "window": 7,
+     "marks": "f",
+     "miner_yes": 40320,
+     "miner_total": 40320,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": false,
+     "decision_height": 324000,
+     "state": "active",
+     "lock_window": 4
+    },
+    {
+     "window": 8,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 364320,
+     "state": "active",
+     "lock_window": 4
+    },
+    {
+     "window": 9,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 40320,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 404640,
+     "state": "active",
+     "lock_window": 4
+    }
+   ],
+   "activation_height": 243360
+  },
+  {
+   "label": "regtest clock",
+   "params": "regtest",
+   "deployment": {
+    "obip": 18,
+    "name": "example-a",
+    "bit": 2,
+    "start": 1,
+    "timeout": 5,
+    "delay": 1
+   },
+   "initial": {
+    "state": "started",
+    "lock_window": null
+   },
+   "windows": [
+    {
+     "window": 0,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 80,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 120,
+     "state": "started",
+     "lock_window": null
+    },
+    {
+     "window": 1,
+     "marks": "P",
+     "miner_yes": 80,
+     "miner_total": 80,
+     "witness_yes": "9000000",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 200,
+     "state": "locked_in",
+     "lock_window": 1
+    },
+    {
+     "window": 2,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 80,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 280,
+     "state": "active",
+     "lock_window": 1
+    },
+    {
+     "window": 3,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 80,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 360,
+     "state": "active",
+     "lock_window": 1
+    },
+    {
+     "window": 4,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 80,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 440,
+     "state": "active",
+     "lock_window": 1
+    },
+    {
+     "window": 5,
+     "marks": ".",
+     "miner_yes": 0,
+     "miner_total": 80,
+     "witness_yes": "0",
+     "witness_total": "9000000",
+     "final_ok": true,
+     "decision_height": 520,
+     "state": "active",
+     "lock_window": 1
+    }
+   ],
+   "activation_height": 280
+  }
+ ],
+ "signals": [
+  {
+   "params": "mainnet",
+   "table": [
+    {
+     "obip": 18,
+     "name": "example-a",
+     "bit": 0,
+     "start": 4,
+     "timeout": 8,
+     "delay": 1
+    },
+    {
+     "obip": 19,
+     "name": "example-b",
+     "bit": 7,
+     "start": 5,
+     "timeout": 9,
+     "delay": 1
+    }
+   ],
+   "lock_in_window_of_example_a": 5,
+   "probes": [
+    {
+     "height": 120960,
+     "window_of_height": 3,
+     "default_signal": 0,
+     "default_signal_declining_example_b": 0,
+     "states": {
+      "example-a": "defined",
+      "example-b": "defined"
+     },
+     "rules_id": "59c21ecda6434ed4b34712eea3d5784f29b730d08632ce49f19904e86c40949d"
+    },
+    {
+     "height": 161280,
+     "window_of_height": 4,
+     "default_signal": 1,
+     "default_signal_declining_example_b": 1,
+     "states": {
+      "example-a": "started",
+      "example-b": "defined"
+     },
+     "rules_id": "59c21ecda6434ed4b34712eea3d5784f29b730d08632ce49f19904e86c40949d"
+    },
+    {
+     "height": 201600,
+     "window_of_height": 5,
+     "default_signal": 129,
+     "default_signal_declining_example_b": 1,
+     "states": {
+      "example-a": "started",
+      "example-b": "started"
+     },
+     "rules_id": "59c21ecda6434ed4b34712eea3d5784f29b730d08632ce49f19904e86c40949d"
+    },
+    {
+     "height": 243359,
+     "window_of_height": 6,
+     "default_signal": 129,
+     "default_signal_declining_example_b": 1,
+     "states": {
+      "example-a": "started",
+      "example-b": "started"
+     },
+     "rules_id": "59c21ecda6434ed4b34712eea3d5784f29b730d08632ce49f19904e86c40949d"
+    },
+    {
+     "height": 243360,
+     "window_of_height": 6,
+     "default_signal": 128,
+     "default_signal_declining_example_b": 0,
+     "states": {
+      "example-a": "locked_in",
+      "example-b": "started"
+     },
+     "rules_id": "59c21ecda6434ed4b34712eea3d5784f29b730d08632ce49f19904e86c40949d"
+    },
+    {
+     "height": 283680,
+     "window_of_height": 7,
+     "default_signal": 128,
+     "default_signal_declining_example_b": 0,
+     "states": {
+      "example-a": "active",
+      "example-b": "started"
+     },
+     "rules_id": "13e4f42e22f890e2d441eb5a367a1f56342b3b6b2688b1479bb6637be715de01"
+    },
+    {
+     "height": 362880,
+     "window_of_height": 9,
+     "default_signal": 0,
+     "default_signal_declining_example_b": 0,
+     "states": {
+      "example-a": "active",
+      "example-b": "started"
+     },
+     "rules_id": "13e4f42e22f890e2d441eb5a367a1f56342b3b6b2688b1479bb6637be715de01"
+    }
+   ],
+   "unknown_bits": [
+    {
+     "window": 5,
+     "passing_bits": [
+      0,
+      9
+     ],
+     "unknown": [
+      9
+     ]
+    },
+    {
+     "window": 2,
+     "passing_bits": [
+      0,
+      9
+     ],
+     "unknown": [
+      0,
+      9
+     ]
+    }
+   ]
+  }
+ ]
+}
