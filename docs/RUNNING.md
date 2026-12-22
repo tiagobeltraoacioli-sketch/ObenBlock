@@ -1234,15 +1234,15 @@ or from GnB before the fix, authenticate neither: editing `gnb1q…` to
 other network. Every path that opens a keystore therefore authenticates the
 network (re-audit CRY-7): a v3 file proves its own; a v2 file opens only for
 a network the caller states, on every path, not only for spending:
-`gnb-cli send`, `keyinfo`, `importfounder` and `pubkey` (`--mainnet` /
-`--testnet`), `gnb-cli policysign` and `vaultlock` (the network of the spend
-or vault file), `gnb-wallet send`, `sign`, `address` and `pubkey` (same
-flags), the web
-wallet's `open` (the page states mainnet; this takes effect with the
-rebuilt `site/wallet/gnb_wallet.wasm`: the file the site serves, pinned in
-`site/wallet/app.js`, was built before this fix, and the same holds for the
-wallet fixes B2-T2, CRY-4 and CRY-8, so the WASM must be rebuilt and
-re-pinned before release), and the library
+`gnb-cli send`, `keyinfo`, `keycheck`, `importfounder` and `pubkey`
+(`--mainnet` / `--testnet`), `gnb-cli policysign` and `vaultlock` (the
+network of the spend or vault file), `gnb-wallet send`, `sign`, `address`
+and `pubkey` (same flags), the web
+wallet's `open` (the page states the network it is switched to; the
+committed `site/wallet/gnb_wallet.wasm`, pinned in `site/wallet/app.js`, was
+rebuilt from this source in the G3-RESTORE round, SHA-256 `eb567a42…e5ea`,
+so it carries this fix and the wallet fixes B2-T2, CRY-4 and CRY-8; the
+file a site serves must be that binary), and the library
 (`Keypair::from_encrypted_bytes_on` / `load_encrypted_on`;
 `from_encrypted_bytes` / `load_encrypted` open v3 files only). The stored
 address must be a valid address of that network and match the decrypted
@@ -1265,6 +1265,159 @@ calls are `Keypair::unlock_for_spending` (verify in memory, then
 once) and, for front ends without a filesystem,
 `Keypair::unlock_for_spending_bytes` (a front end that stores the v3 JSON
 must also keep, or offer for download, the original v2 bytes).
+
+### Recovery phrases: two seed rules (G3-RESTORE)
+
+A recovery phrase (24 or 12 words) becomes a key through a **seed rule**, and
+there are two:
+
+| Rule | Name in files and tools | Who writes phrases under it |
+| --- | --- | --- |
+| BIP39 | `v2-bip39-sha512` (`v2`) | every ObenBlock and GnB tool: the web wallet's Create, `gnb-cli newwallet`, `gnb-wallet new` |
+| older | `v1-pbkdf2-sha256` (`v1`) | the **Bloch wallet** (PBKDF2-HMAC-SHA256 instead of BIP39's HMAC-SHA512) |
+
+The same words give a **different key and address under each rule**. The
+Bloch Genesis-3 carry-over pays, on ObenBlock, the keys Bloch holders already
+have: a holder who made the phrase in the Bloch wallet and kept only the
+words reaches those coins under the **older rule**. Restored under the BIP39
+rule, the same words open a valid but empty address, with no error. For that
+reason no ObenBlock tool assumes a rule (the K-M3 decision recorded in
+`crates/gnb-crypto/src/wallet/seed.rs`):
+
+- **Web wallet** (Restore from words). The core derives the address of each
+  rule (`restore_candidates`: public data, nothing is unlocked), the page asks
+  the site's node about both with the calls the wallet already makes
+  (`getbalance`, `getaddresshistory`, `carryover/<address>`), and opens the
+  one that has coins or history, saying which rule it used and naming the
+  other address. If both have, if neither has, or if a lookup failed, it
+  shows both addresses with their rule and the user chooses. The key is
+  unlocked only by `restore {words, seed_version}`; `restore` without a rule
+  is refused. The two addresses of one phrase are sent to the site's node
+  together, which lets that node link them.
+- **`gnb-cli restorewallet <path.json>`** and **`gnb-wallet restore`** take
+  `--seed-version v1|v2` and `--address <expected>` (any form of the address:
+  `obb1q…`, `gnb1q…` or the `bloch1q…` one a Bloch holder knows; on a GnB
+  build, `gnb1q…` or `bloch1q…`). With a rule, the key of that rule is
+  restored; with an address, the rule that derives it is found, and a phrase
+  that does not derive it is refused; with both, they must agree. **With
+  neither, both candidate addresses are printed and no wallet file is
+  written.** An unknown rule, or an address of another network, is refused
+  before the phrase is asked.
+- The older rule exists for the hybrid suite only (ML-DSA-65 + Falcon-1024,
+  the only suite Bloch keys have). `--seed-version v1` with
+  `--suite conservative` or `--suite cold` is refused; those suites derive
+  from the BIP39 seed alone and need no choice. The `--suite` rule itself is
+  unchanged.
+
+```sh
+# A Bloch holder who knows the address the coins were on:
+gnb-cli --chain obenblock restorewallet holder.json --address bloch1q…
+# A Bloch holder who knows only that the phrase came from the Bloch wallet:
+gnb-cli --chain obenblock restorewallet holder.json --seed-version v1
+# A phrase made by an ObenBlock or GnB tool:
+gnb-cli --chain obenblock restorewallet mine.json --seed-version v2
+```
+
+Known answers: for three public BIP39 test phrases the older rule gives the
+key the Bloch production web wallet core gives, and the BIP39 rule the key
+ObenBlock always restored (`wallet::audit_2026_10_wallet_fixes::restore_candidates_match_the_bloch_wallet_core_under_v1_and_bip39_under_v2`
+in `crates/gnb-crypto`, the same table in `crates/gnb-wallet-wasm` and in
+`site/tests/wallet-restore-seed-rules.test.mjs`).
+`node scripts/wallet-cross-check.mjs <bloch_wallet_wasm.wasm> site/wallet/gnb_wallet.wasm`
+repeats the comparison against the Bloch core itself (that file is not in
+this repository) and, with `--keystore <file> --password-env <NAME>`, checks
+that a keystore written by a Bloch tool opens here as the same key. Use it
+with test material only.
+
+### What a Bloch Genesis-3 holder can open (G3-RESTORE)
+
+| The holder has | Web wallet | `gnb-cli` / `gnb-wallet` |
+| --- | --- | --- |
+| the recovery phrase of the Bloch wallet | Restore from words: the carried-over address is found by lookup, or chosen as "Older rule (Bloch wallet)" | `restorewallet --seed-version v1`, or `--address <the bloch1q… address>` |
+| a single-key JSON keystore written by a Bloch tool (version 2, `bloch1q…`) and its password | Open a keystore: the same key, shown as `obb1q…` | `gnb-cli --chain obenblock --mainnet keycheck`, `send`, `pubkey`, `keyinfo`; `gnb-wallet --chain obenblock --mainnet send`, `sign`, `address`, `pubkey` (a version-2 file needs the network stated; see above for the v2 to v3 rewrite and its `.v2.bak` copy) |
+| an HD wallet file (`hd-wallet-v1`), its phrase and its password | refused with a message that names the format; there is no web path | see "HD wallet files" below: at most the addresses are listed. **No ObenBlock command spends from an HD wallet file or exports one of its keys** |
+
+#### Single-key wallet file versions
+
+Every Bloch tool that writes a single-key wallet file (`bloch-cli newwallet`,
+`postern-wallet new`) writes **keystore version 2**, and has since the first
+commit of the Bloch source; no Bloch tool writes version 3 or a keyfile.
+Version 2 holds enveloped keys (builds since 2026-07-12) or pre-envelope raw
+keys (builds before). Which ObenBlock tool opens which version:
+
+| File | `gnb-cli keycheck`, `pubkey`, `send` | `gnb-cli keyinfo` | `gnb-wallet address`, `pubkey`, `sign`, `send` | Web wallet, Open a keystore |
+| --- | --- | --- | --- | --- |
+| keystore v2, enveloped keys (Bloch tools since 2026-07-12; GnB before v3) | yes, with `--mainnet` | yes, with `--mainnet` | yes, with `--mainnet` | yes |
+| keystore v2, pre-envelope keys (Bloch builds before 2026-07-12) | yes, with `--mainnet` | yes, with `--mainnet` | yes, with `--mainnet` | yes |
+| keystore v3 (every ObenBlock and GnB tool today) | yes | yes | yes | yes |
+| keyfile v1 (a library format; no Bloch tool writes it) | yes | no: it reads keystores only | no: it reads keystores only | yes |
+
+A version-2 file authenticates no network, so the command-line tools open it
+only for a stated one (`--mainnet`, or `--testnet` / `--regtest`); the web
+wallet states the network it is switched to. `send` and `sign` rewrite a
+version-2 file as version 3 once the command completes and keep the original
+as `<file>.v2.bak`; the other commands and the web wallet never change the
+file. One test fixture per row, each with a published test password, is in
+`crates/gnb-crypto/tests/vectors/keystore-fixtures` (the first is a file the
+Bloch command-line wallet wrote; `KEYSTORE-FIXTURES.md` there has the
+provenance). They are opened by the library
+(`every_keystore_fixture_opens_as_its_key`), the web wallet core
+(`the_web_core_opens_every_keystore_fixture`,
+`site/tests/wallet-keystore-fixtures.test.mjs`) and the real `gnb-cli`
+binary (`node/tests/keycheck_cli.rs`).
+
+#### Checking a wallet file offline: `gnb-cli keycheck`
+
+```sh
+gnb-cli --chain obenblock --mainnet keycheck wallet.json
+```
+
+(in an ObenBlock release the same program is installed as `obenblock-cli`,
+with the same arguments) asks for the password of `wallet.json` and prints
+two lines:
+
+```text
+address: obb1q…
+stored key matches the address: yes
+```
+
+The address is the one ObenBlock shows for the key (for a Bloch keystore, the
+`bloch1q…` address with the prefix `obb1q`: same 40-digit key hash, same
+8-digit checksum). "Matches" means both that the address is the hash of the
+stored public key and that the stored secret key makes a signature the stored
+public key verifies (made in memory and discarded). The command writes
+nothing (a version-2 file is not rewritten), contacts no node and prints no
+key material; the exit code is 0 only for `yes`. A wrong password, an edited
+file or a file of another network prints `Failed to load wallet: …` and no
+address. Run it on the release binary before a key is assigned funds: a file
+that opens and shows an address is not yet proof that it can spend from it
+(`keystore-v3-wrong-secret-key.json` among the fixtures is a file that opens
+and answers `NO`).
+
+#### HD wallet files
+
+An HD wallet file holds several keys and is locked by its recovery phrase
+**and** its password.
+
+- `gnb-cli addresses <file>` lists the addresses recorded in the file and
+  asks for no secret. `gnb-cli newaddress` and `importfounder` open the file
+  with the phrase and the password (`--allow-large-hd-wallet` for a large
+  historical file).
+- A file before its version 3, as a Bloch tool wrote it (random keys stored
+  encrypted, `bloch1q…` addresses), is read by those commands. The phrase and
+  the password only unlock such a file: the phrase alone does not bring its
+  keys back.
+- A **version-3** file whose seed-derived addresses are recorded as
+  `bloch1q…` (what a current Bloch tool writes) is **refused** by all three
+  ("derived address and wallet network differ").
+- The single-key readers (`send`, `sign`, `pubkey`, `keyinfo`, `keycheck`,
+  the web wallet) refuse every HD wallet file.
+
+So a holder whose carried-over coins sit on keys of an HD wallet file has no
+ObenBlock tool to spend them with today. The behaviour is pinned by
+`hd_wallet::tests::hd_wallet_file_opens_through_the_hd_readers_only`, on
+files this library wrote with the addresses rewritten to the Bloch form; no
+HD wallet file written by a Bloch tool was available as a fixture.
 
 ### Address checksum and the network (CRY-7)
 

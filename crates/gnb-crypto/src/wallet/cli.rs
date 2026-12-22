@@ -134,6 +134,19 @@ enum Cmd {
         /// for new keys is not `hybrid`.
         #[arg(long, value_parser = crate::crypto::KeySuite::parse)]
         suite: Option<crate::crypto::KeySuite>,
+        /// Seed rule of the phrase (G3-RESTORE): `v2` (BIP39, phrases of the
+        /// ObenBlock and GnB tools) or `v1` (the older rule of the Bloch
+        /// wallet: the Genesis-3 carry-over keys). A hybrid phrase derives a
+        /// different key under each; without this and without `--address`
+        /// both candidate addresses are printed and no keystore is written.
+        #[arg(long, value_parser = crate::wallet::SeedVersion::parse)]
+        seed_version: Option<crate::wallet::SeedVersion>,
+        /// The address the restored key must have (any accepted form of the
+        /// single-key address, e.g. the `bloch1q…` one a Genesis-3 holder
+        /// knows): picks the seed rule that derives it, or checks the named
+        /// one.
+        #[arg(long)]
+        address: Option<String>,
     },
     /// Show address of a keystore. On a network that has scheduled the
     /// 256-bit address form (ObenBlock, once its activation height is set)
@@ -235,6 +248,27 @@ enum Cmd {
     },
 }
 
+/// G3-RESTORE: what a `restore` request can be refused for before the
+/// phrase is asked: the older seed rule for a suite that never used it, and
+/// an expected address that is not a single-key address of `network`.
+fn check_restore_request(
+    suite: crate::crypto::KeySuite,
+    seed_version: Option<crate::wallet::SeedVersion>,
+    expected_address: Option<&str>,
+    network: crate::address::Network,
+) -> Result<(), String> {
+    if suite != crate::crypto::KeySuite::Hybrid
+        && seed_version == Some(crate::wallet::SeedVersion::V1LegacyPbkdf2Sha256)
+    {
+        return Err(crate::wallet::RestoreError::LegacyRuleNeedsHybridSuite(suite).to_string());
+    }
+    if let Some(address) = expected_address {
+        crate::address::Address::parse_for_network_in(address.trim(), network, crate::address::process_family())
+            .map_err(|e| format!("--address {address}: not a single-key address of this network ({e:?})"))?;
+    }
+    Ok(())
+}
+
 /// The algorithms of a key suite, for the `new` / `restore` output.
 fn suite_algorithm(suite: crate::crypto::KeySuite) -> &'static str {
     match suite {
@@ -295,6 +329,10 @@ pub fn main() {
             if !random_key && (suite != crate::crypto::KeySuite::Hybrid || default != crate::crypto::KeySuite::Hybrid) {
                 // The phrase alone does not say which of its keys this is.
                 label("restore with", &format!("gnb-wallet restore --suite {}", suite.name()));
+            } else if !random_key {
+                // G3-RESTORE: a hybrid phrase is a different key under each
+                // seed rule; this one is made under the BIP39 rule.
+                label("restore with", "gnb-wallet restore --seed-version v2");
             }
             println!();
 
@@ -313,16 +351,28 @@ pub fn main() {
             }
         }
 
-        Cmd::Restore { output, suite } => {
+        Cmd::Restore { output, suite, seed_version, address } => {
             let network = cli_network(cli.testnet);
             // Never a silent non-hybrid default: one phrase, one key per suite.
             let chain_id = crate::core::ChainId::for_network(network);
             let suite = crate::wallet::restore_key_suite(suite, chain_id).unwrap_or_else(|e| err(&e));
             suite.check_scheduled_on(chain_id).unwrap_or_else(|e| err(&e));
-            let phrase = prompt_password(&format!("  {}recovery phrase (24 words):{} ", MUTED, RESET));
-            let kp = crate::wallet::keypair_from_mnemonic_for_suite(&phrase, network, suite)
+            // G3-RESTORE: never a silent seed rule either. What can be
+            // refused without the phrase is refused before the prompt.
+            check_restore_request(suite, seed_version, address.as_deref(), network).unwrap_or_else(|e| err(&e));
+            let words = prompt_password(&format!("  {}recovery phrase (24 words):{} ", MUTED, RESET));
+            let phrase = crate::wallet::SeedPhrase::parse(&words)
                 .unwrap_or_else(|e| err(&format!("Restore failed: {e}")));
+            drop(words);
+            let restored = crate::wallet::restore_keypair(&phrase, network, suite, seed_version, address.as_deref());
             drop(phrase);
+            let (version, kp) = restored.unwrap_or_else(|e| match e {
+                crate::wallet::RestoreError::ChoiceNeeded(_) => err(&format!(
+                    "{e}\nrun the command again with --seed-version v1 or v2, or with --address <the address you \
+                     expect>; no keystore was written")),
+                other => err(&format!("Restore failed: {other}; no keystore was written")),
+            });
+            label("seed rule", &format!("{} ({})", version.name(), version.summary()));
             label("algorithm", suite_algorithm(suite));
             println!("  {} {}", amber("address"), bold(&crate::address::display_address(&kp.address)));
             label("network", if cli.testnet { "testnet" } else { "mainnet" });
@@ -1302,6 +1352,9 @@ mod audit_2026_10_cli_tests {
         assert!(matches!(cli.cmd, Cmd::New { random_key: false, suite: None, .. }));
         let cli = Cli::try_parse_from(["gnb-wallet", "--testnet", "restore"]).unwrap();
         assert!(cli.testnet && matches!(cli.cmd, Cmd::Restore { suite: None, .. }));
+        // G3-RESTORE: no seed rule and no expected address unless stated.
+        assert!(matches!(Cli::try_parse_from(["gnb-wallet", "restore"]).unwrap().cmd,
+            Cmd::Restore { seed_version: None, address: None, .. }));
         // Suite 0x0004: `--suite` on both commands, by name or by id.
         use crate::crypto::KeySuite;
         for (arg, want) in [("hybrid", KeySuite::Hybrid), ("conservative", KeySuite::Conservative),
@@ -1313,6 +1366,46 @@ mod audit_2026_10_cli_tests {
         }
         assert!(Cli::try_parse_from(["gnb-wallet", "new", "--suite", "mldsa"]).is_err());
         assert!(Cli::try_parse_from(["gnb-wallet", "new", "--suite", "0x0002"]).is_err());
+    }
+
+    /// G3-RESTORE: `restore` takes the seed rule (`--seed-version v1|v2` or
+    /// the stable names) and the expected address; an unknown rule is a
+    /// parse error, and what needs no phrase is refused before the prompt.
+    #[test]
+    fn restore_takes_a_seed_rule_and_an_expected_address() {
+        use crate::address::{Address, Network};
+        use crate::crypto::KeySuite;
+        use crate::wallet::SeedVersion;
+        for (arg, want) in [("v1", SeedVersion::V1LegacyPbkdf2Sha256), ("v1-pbkdf2-sha256", SeedVersion::V1LegacyPbkdf2Sha256),
+                            ("v2", SeedVersion::V2Bip39Sha512), ("v2-bip39-sha512", SeedVersion::V2Bip39Sha512)] {
+            let cli = Cli::try_parse_from(["gnb-wallet", "restore", "--seed-version", arg]).unwrap();
+            assert!(matches!(cli.cmd, Cmd::Restore { seed_version: Some(v), address: None, .. } if v == want), "{arg}");
+        }
+        for bad in ["v3", "V1", "bip39", ""] {
+            assert!(Cli::try_parse_from(["gnb-wallet", "restore", "--seed-version", bad]).is_err(), "{bad}");
+        }
+        assert!(Cli::try_parse_from(["gnb-wallet", "restore", "--seed-version"]).is_err());
+        let main = Address::from_hash([0x5a; 20], Network::Mainnet).to_string();
+        let cli = Cli::try_parse_from(["gnb-wallet", "restore", "--address", &main, "--seed-version", "v1"]).unwrap();
+        assert!(matches!(&cli.cmd, Cmd::Restore { address: Some(a), seed_version: Some(_), .. } if *a == main));
+
+        // Refused before the phrase is asked.
+        let v1 = Some(SeedVersion::V1LegacyPbkdf2Sha256);
+        for suite in [KeySuite::Conservative, KeySuite::Cold] {
+            let e = check_restore_request(suite, v1, None, Network::Mainnet).unwrap_err();
+            assert!(e.contains("hybrid keys only"), "{e}");
+            assert!(check_restore_request(suite, Some(SeedVersion::V2Bip39Sha512), None, Network::Mainnet).is_ok());
+            assert!(check_restore_request(suite, None, None, Network::Mainnet).is_ok());
+        }
+        assert!(check_restore_request(KeySuite::Hybrid, v1, Some(&main), Network::Mainnet).is_ok());
+        // The Bloch form of the same address is accepted (same 20-byte hash).
+        let bloch = format!("bloch1q{}", &main[crate::core::MAINNET_PREFIX.len()..]);
+        assert!(check_restore_request(KeySuite::Hybrid, None, Some(&bloch), Network::Mainnet).is_ok());
+        let testnet = Address::from_hash([0x5a; 20], Network::Testnet).to_string();
+        for bad in [testnet.as_str(), "not an address", ""] {
+            let e = check_restore_request(KeySuite::Hybrid, None, Some(bad), Network::Mainnet).unwrap_err();
+            assert!(e.contains("--address"), "{bad}: {e}");
+        }
     }
 
     /// CRY-8: the CLI verifier is chain-bound for v2 signatures, and a v1

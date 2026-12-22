@@ -108,7 +108,14 @@ export async function loadCore(url, sha256Hex) {
       return call({ op: "create", mnemonic: true, network: net });
     },
     setNetwork: (network) => call({ op: "setnetwork", network: walletNetwork(network) }),
-    restore: (words) => call({ op: "restore", words }),
+    // G3-RESTORE: one phrase is a different key under each seed rule (the
+    // Bloch wallet derives with the older one). `restoreCandidates` lists
+    // the key of each rule as public data ({ seed_version, address,
+    // public_key }, the BIP39 rule first) and unlocks nothing...
+    restoreCandidates: (words) => checkedCandidates(call({ op: "restore_candidates", words }).candidates),
+    // ...and `restore` unlocks the key of the rule it is given. The rule is
+    // mandatory: neither this file nor the core ever picks one.
+    restore: (words, seedVersion) => call({ op: "restore", words, seed_version: seedRule(seedVersion).name }),
     exportKeystore: (password) => call({ op: "export", password }).keystore,
     // WAL-1: `nextHeight` is the node's getdaginfo next_block_height. On
     // ObenBlock every payment is version 3 / sighash v3, whose signature
@@ -216,6 +223,113 @@ export function getutxosFetcher(api, address) {
   return async (limit) => {
     const r = await api("getutxos", [address, limit]);
     return { rows: Array.isArray(r.utxos) ? r.utxos : [], truncated: r.truncated === true };
+  };
+}
+
+// ── Restore from words: one phrase, two seed rules (G3-RESTORE) ─────────────
+// A recovery phrase becomes a key through a seed rule. ObenBlock and GnB
+// wallets use the BIP39 rule; the Bloch wallet uses an older one. The same
+// words therefore give two different keys, and the Bloch Genesis-3
+// carry-over pays the key of the OLDER rule for a holder who made the phrase
+// in the Bloch wallet. Nothing here picks a rule on its own: the page lists
+// both candidate addresses, asks the site's node about each, and opens one
+// without asking only when exactly one of them holds coins or has history.
+
+/** The seed rules the core knows, in the order it lists candidates
+ *  (gnb_crypto::wallet::SeedVersion::ALL; site/tests pins the two). */
+export const SEED_RULES = Object.freeze([
+  Object.freeze({
+    name: "v2-bip39-sha512", short: "v2",
+    title: "BIP39 rule",
+    madeBy: "phrases made by the ObenBlock or GnB wallet and tools",
+  }),
+  Object.freeze({
+    name: "v1-pbkdf2-sha256", short: "v1",
+    title: "Older rule (Bloch wallet)",
+    madeBy: "phrases made by the Bloch wallet: the keys of the Bloch Genesis-3 carry-over",
+  }),
+]);
+
+/** The rule named `value` (its name or the short form v1 / v2); anything
+ *  else, a missing rule included, is an error: no rule is ever assumed. */
+export function seedRule(value) {
+  const rule = SEED_RULES.find((r) => r.name === value || r.short === value);
+  if (!rule) throw new Error("name the seed rule of the phrase: v1 (older rule, Bloch wallet) or v2 (BIP39 rule)");
+  return rule;
+}
+
+// The core's answer, checked before the page shows or looks anything up:
+// one candidate per known rule, in order, with distinct obb1q addresses.
+function checkedCandidates(list) {
+  if (!Array.isArray(list) || list.length !== SEED_RULES.length) throw new Error("unexpected restore candidates from the wallet core");
+  const out = list.map((c, i) => {
+    if (!c || c.seed_version !== SEED_RULES[i].name || typeof c.address !== "string" || !/^obb1q[0-9a-f]{48}$/.test(c.address)
+      || typeof c.public_key !== "string" || !/^[0-9a-f]+$/.test(c.public_key)) {
+      throw new Error("unexpected restore candidates from the wallet core");
+    }
+    return { seed_version: c.seed_version, address: c.address, public_key: c.public_key };
+  });
+  if (new Set(out.map((c) => c.address)).size !== out.length) throw new Error("unexpected restore candidates from the wallet core");
+  return out;
+}
+
+const baseUnits = (v) => (typeof v === "string" && /^\d{1,30}$/.test(v) ? BigInt(v)
+  : typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? BigInt(v) : null);
+
+/** What the site's node says about one candidate address, through the
+ *  page's own `api(method, params)` (the calls the wallet already makes:
+ *  getbalance, getaddresshistory, carryover/<address>; no new endpoint).
+ *  `known` is true only when the balance and the history both answered in
+ *  the expected shape; the carry-over table is optional on an origin, so its
+ *  failure leaves `carryover` null and does not clear `known`. `active`
+ *  means coins now, any history, or a carry-over entry. An error for which
+ *  `isFatal(e)` is true (the page passes its chain-mismatch check) is not a
+ *  failed lookup: it is thrown, as everywhere else in the wallet. */
+export async function candidateActivity(api, address, isFatal = () => false) {
+  const out = { address, known: false, balance: null, history: null, carryover: null, active: false, error: null };
+  try {
+    const [bal, hist] = await Promise.all([api("getbalance", [address]), api("getaddresshistory", [address, 25, 0])]);
+    const balance = baseUnits(bal?.satoshis ?? bal?.balance);
+    if (balance === null || !Array.isArray(hist?.items)) throw new Error("unexpected answer");
+    out.balance = balance; out.history = hist.items.length; out.known = true;
+  } catch (e) {
+    if (isFatal(e)) throw e;
+    out.error = String(e?.message ?? e);
+    return out;
+  }
+  try {
+    const c = await api(`carryover/${address}`);
+    if (c?.in_carryover === true) out.carryover = baseUnits(c.amount) ?? 0n;
+    else if (c?.in_carryover === false) out.carryover = 0n;
+  } catch (e) {
+    if (isFatal(e)) throw e; // otherwise the optional table stays unknown (null)
+  }
+  out.active = out.balance > 0n || out.history > 0 || (out.carryover !== null && out.carryover > 0n);
+  return out;
+}
+
+/** Which candidate a restore may open without asking: `index` only when
+ *  EVERY candidate's lookup answered and exactly one is active; otherwise
+ *  `index` is null and `reason` says why the user must choose:
+ *  "both" (more than one active), "none" (no candidate active) or
+ *  "unknown" (a lookup failed: an empty-looking address proves nothing). */
+export function pickRestoreCandidate(activities) {
+  if (!Array.isArray(activities) || activities.length !== SEED_RULES.length) throw new Error("one activity per restore candidate is required");
+  if (activities.some((a) => !a || a.known !== true)) return { index: null, reason: "unknown" };
+  const active = activities.map((a, i) => (a.active === true ? i : -1)).filter((i) => i >= 0);
+  if (active.length === 1) return { index: active[0], reason: "one" };
+  return { index: null, reason: active.length === 0 ? "none" : "both" };
+}
+
+/** The candidates of `core.restoreCandidates(words)` with their rule, their
+ *  activity and the decision of pickRestoreCandidate:
+ *  { candidates: [{ seed_version, address, public_key, rule, activity }],
+ *    index, reason }. */
+export async function inspectRestoreCandidates(candidates, api, isFatal = () => false) {
+  const activities = await Promise.all(candidates.map((c) => candidateActivity(api, c.address, isFatal)));
+  return {
+    candidates: candidates.map((c, i) => ({ ...c, rule: seedRule(c.seed_version), activity: activities[i] })),
+    ...pickRestoreCandidate(activities),
   };
 }
 

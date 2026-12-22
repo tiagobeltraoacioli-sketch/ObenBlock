@@ -69,6 +69,47 @@ impl Default for SeedVersion {
     fn default() -> Self { SeedVersion::V2Bip39Sha512 }
 }
 
+impl SeedVersion {
+    /// Every seed rule, in the order a restore lists its candidates: the
+    /// BIP39 rule first, the legacy rule second (the order of
+    /// [`crate::wallet::Wallet::recover_ambiguous`]).
+    pub const ALL: [SeedVersion; 2] = [SeedVersion::V2Bip39Sha512, SeedVersion::V1LegacyPbkdf2Sha256];
+
+    /// The stable name of the rule: the string a wallet file records for it
+    /// (its serde name) and the one the wallet core and the command-line
+    /// tools show.
+    pub const fn name(self) -> &'static str {
+        match self {
+            SeedVersion::V1LegacyPbkdf2Sha256 => "v1-pbkdf2-sha256",
+            SeedVersion::V2Bip39Sha512 => "v2-bip39-sha512",
+        }
+    }
+
+    /// One line a user can act on: which wallets wrote phrases under this
+    /// rule (G3-RESTORE).
+    pub const fn summary(self) -> &'static str {
+        match self {
+            SeedVersion::V1LegacyPbkdf2Sha256 =>
+                "older rule (PBKDF2-HMAC-SHA256): phrases of the Bloch wallet, the Genesis-3 carry-over keys",
+            SeedVersion::V2Bip39Sha512 =>
+                "BIP39 rule (PBKDF2-HMAC-SHA512): phrases made by the ObenBlock and GnB wallets and tools",
+        }
+    }
+
+    /// A rule named by a user or a request: `v1` / `v2`, or the stable
+    /// [`Self::name`]. Anything else is an error that lists the accepted
+    /// names; no rule is ever assumed.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "v1" | "v1-pbkdf2-sha256" => Ok(SeedVersion::V1LegacyPbkdf2Sha256),
+            "v2" | "v2-bip39-sha512" => Ok(SeedVersion::V2Bip39Sha512),
+            other => Err(format!(
+                "unknown seed rule `{other}` (expected v1 = v1-pbkdf2-sha256, the older rule of the Bloch \
+                 wallet, or v2 = v2-bip39-sha512, the BIP39 rule)")),
+        }
+    }
+}
+
 /// Materialize the exact BIP39 salt without leaving its passphrase copy in an
 /// ordinary heap buffer after PBKDF2 returns.
 fn bip39_salt(passphrase: &str) -> Zeroizing<Vec<u8>> {
@@ -543,6 +584,24 @@ mod tests {
         // Zeroize; it does not attempt to inspect freed memory after Drop.
         salt.zeroize();
         assert!(salt.iter().all(|byte| *byte == 0));
+    }
+
+    /// G3-RESTORE: a rule's name is the string a wallet file records for it,
+    /// `parse` reads that name and the short form, and nothing else.
+    #[test]
+    fn seed_version_names_round_trip_and_match_the_stored_form() {
+        assert_eq!(SeedVersion::ALL, [SeedVersion::V2Bip39Sha512, SeedVersion::V1LegacyPbkdf2Sha256]);
+        for version in SeedVersion::ALL {
+            assert_eq!(serde_json::to_string(&version).unwrap(), format!("\"{}\"", version.name()));
+            assert_eq!(SeedVersion::parse(version.name()), Ok(version));
+            assert!(!version.summary().is_empty());
+        }
+        assert_eq!(SeedVersion::parse("v1"), Ok(SeedVersion::V1LegacyPbkdf2Sha256));
+        assert_eq!(SeedVersion::parse("v2"), Ok(SeedVersion::V2Bip39Sha512));
+        for bad in ["", "V1", "v3", "1", "bip39", " v1", "v1 "] {
+            let err = SeedVersion::parse(bad).unwrap_err();
+            assert!(err.contains("v1-pbkdf2-sha256") && err.contains("v2-bip39-sha512"), "{bad}: {err}");
+        }
     }
 
     #[test]

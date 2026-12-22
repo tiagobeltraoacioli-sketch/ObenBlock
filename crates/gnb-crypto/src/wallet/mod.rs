@@ -2215,6 +2215,175 @@ pub fn keypair_from_mnemonic_for_suite(phrase: &str, network: Network, suite: cr
     keypair_from_seed_phrase_for_suite(&SeedPhrase::parse(phrase)?, network, suite)
 }
 
+// ── G3-RESTORE: a recovery phrase and its seed rules ────────────────────────
+//
+// One phrase derives a different hybrid key under each seed rule
+// ([`SeedVersion`]): the BIP39 rule (V2, PBKDF2-HMAC-SHA512), which every
+// ObenBlock and GnB tool writes, and the older rule (V1, PBKDF2-HMAC-SHA256),
+// which the Bloch wallet uses. The Genesis-3 carry-over pays the keys Bloch
+// holders already have, so a holder who kept only the words needs the V1
+// key. A restore therefore never assumes a rule (the K-M3 founder decision
+// in `seed.rs`): the caller names the rule, or names the address it expects,
+// or is shown every candidate and chooses.
+
+/// G3-RESTORE: one hybrid key a recovery phrase derives, and the seed rule
+/// that derives it.
+pub struct RestoreCandidate {
+    pub seed_version: SeedVersion,
+    pub keypair: Keypair,
+}
+
+/// G3-RESTORE: every hybrid key `phrase` derives, one per seed rule, in the
+/// order of [`SeedVersion::ALL`] (the BIP39 rule first). The keys are the
+/// ones of [`Wallet::recover_ambiguous`] (no BIP39 passphrase). Each
+/// candidate holds a secret key: drop the ones that are not used (they wipe
+/// on drop).
+pub fn restore_candidates(phrase: &SeedPhrase, network: Network) -> Result<Vec<RestoreCandidate>, WalletError> {
+    Ok(Wallet::recover_ambiguous(phrase, "", network)?
+        .into_iter()
+        .map(|(seed_version, wallet)| RestoreCandidate { seed_version, keypair: wallet.into_keypair() })
+        .collect())
+}
+
+/// G3-RESTORE: why [`restore_keypair`] returned no key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoreError {
+    /// Neither a seed rule nor an expected address was given and the phrase
+    /// derives more than one key: the candidates (rule, address as the
+    /// process chain shows it), for the caller to show. Nothing is chosen.
+    ChoiceNeeded(Vec<(SeedVersion, String)>),
+    /// The expected address is not the address of any key the phrase
+    /// derives under the rules tried (rule, address shown).
+    NoCandidateMatches { expected: String, candidates: Vec<(SeedVersion, String)> },
+    /// The older rule was named for a suite that never used it: only hybrid
+    /// keys (suite 0x0001) exist under V1.
+    LegacyRuleNeedsHybridSuite(crypto::KeySuite),
+    /// The expected address is not an address of this network.
+    BadExpectedAddress(String),
+    /// The phrase or the key derivation failed.
+    Wallet(String),
+}
+
+impl std::fmt::Display for RestoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fn list(f: &mut std::fmt::Formatter<'_>, candidates: &[(SeedVersion, String)]) -> std::fmt::Result {
+            for (version, address) in candidates {
+                write!(f, "\n  {}  {}  ({})", address, version.name(), version.summary())?;
+            }
+            Ok(())
+        }
+        match self {
+            RestoreError::ChoiceNeeded(candidates) => {
+                write!(f, "this phrase derives a different key under each seed rule, and no rule was named:")?;
+                list(f, candidates)?;
+                write!(f, "\nname the rule (v1 or v2) or the address you expect; nothing was restored")
+            }
+            RestoreError::NoCandidateMatches { expected, candidates } => {
+                write!(f, "the phrase does not derive the expected address {expected}; it derives:")?;
+                list(f, candidates)?;
+                write!(f, "\nnothing was restored")
+            }
+            RestoreError::LegacyRuleNeedsHybridSuite(suite) => write!(f,
+                "the older seed rule (v1-pbkdf2-sha256) exists for hybrid keys only: no `{}` key was ever \
+                 derived under it; use --seed-version v2 (or none) with --suite {}, or --suite hybrid with \
+                 --seed-version v1", suite.name(), suite.name()),
+            RestoreError::BadExpectedAddress(reason) => write!(f, "the expected address is not usable: {reason}"),
+            RestoreError::Wallet(reason) => write!(f, "{reason}"),
+        }
+    }
+}
+
+impl std::error::Error for RestoreError {}
+
+impl From<WalletError> for RestoreError {
+    fn from(e: WalletError) -> Self { RestoreError::Wallet(e.to_string()) }
+}
+
+/// The single-key (20-byte hash) address `expected` names on `network`, in
+/// any form the process chain's address family accepts (on ObenBlock:
+/// `obb1q…`, `gnb1q…`, `bloch1q…` and the Bech32m form of the same hash).
+fn expected_restore_address(expected: &str, network: Network) -> Result<Address, RestoreError> {
+    Address::parse_for_network_in(expected.trim(), network, crate::address::process_family())
+        .map_err(|e| RestoreError::BadExpectedAddress(format!("{e:?}")))
+}
+
+/// Whether `keypair` is the key of `expected` (same 20-byte hash, same
+/// network). The key's own address string is the form it always stored.
+fn keypair_has_address(keypair: &Keypair, expected: &Address) -> bool {
+    Address::parse(&keypair.address).is_ok_and(|own| own.hash() == expected.hash() && own.network() == expected.network())
+}
+
+/// G3-RESTORE: the key of `suite` a recovery phrase restores, resolved
+/// without ever assuming a seed rule.
+///
+/// * `seed_version` names the rule: the key of that rule is returned.
+/// * otherwise `expected_address` (any accepted form of the 20-byte address)
+///   picks the candidate with that address.
+/// * with neither, a hybrid phrase has two candidates and the answer is
+///   [`RestoreError::ChoiceNeeded`] with both addresses: the caller shows
+///   them and asks again. No key leaves this function in that case.
+///
+/// When both are given the named rule must also derive the expected address.
+///
+/// The older rule (V1) exists for the hybrid suite only: the conservative
+/// and cold suites were introduced after the BIP39 fix and derive from the
+/// V2 seed alone, so for them the only candidate is V2 (naming V1 is
+/// [`RestoreError::LegacyRuleNeedsHybridSuite`]) and no choice is needed.
+/// Suite scheduling is the caller's check (`KeySuite::check_scheduled_on`),
+/// as for [`keypair_from_mnemonic_for_suite`].
+pub fn restore_keypair(
+    phrase: &SeedPhrase,
+    network: Network,
+    suite: crypto::KeySuite,
+    seed_version: Option<SeedVersion>,
+    expected_address: Option<&str>,
+) -> Result<(SeedVersion, Keypair), RestoreError> {
+    let expected = expected_address.map(|a| expected_restore_address(a, network)).transpose()?;
+    let shown = |keypair: &Keypair| crate::address::display_address(&keypair.address);
+    let mismatch = |expected: &Address, candidates: Vec<(SeedVersion, String)>| RestoreError::NoCandidateMatches {
+        expected: expected.to_string_in(crate::address::process_family()),
+        candidates,
+    };
+
+    if suite != crypto::KeySuite::Hybrid {
+        if seed_version == Some(SeedVersion::V1LegacyPbkdf2Sha256) {
+            return Err(RestoreError::LegacyRuleNeedsHybridSuite(suite));
+        }
+        let keypair = keypair_from_seed_phrase_for_suite(phrase, network, suite)?;
+        if let Some(expected) = &expected {
+            if !keypair_has_address(&keypair, expected) {
+                return Err(mismatch(expected, vec![(SeedVersion::V2Bip39Sha512, shown(&keypair))]));
+            }
+        }
+        return Ok((SeedVersion::V2Bip39Sha512, keypair));
+    }
+
+    if let Some(version) = seed_version {
+        let keypair = Wallet::from_seed_versioned(phrase, "", version, network)?.into_keypair();
+        if let Some(expected) = &expected {
+            if !keypair_has_address(&keypair, expected) {
+                return Err(mismatch(expected, vec![(version, shown(&keypair))]));
+            }
+        }
+        return Ok((version, keypair));
+    }
+
+    let mut candidates = restore_candidates(phrase, network)?;
+    let listed = |candidates: &[RestoreCandidate]| -> Vec<(SeedVersion, String)> {
+        candidates.iter().map(|c| (c.seed_version, shown(&c.keypair))).collect()
+    };
+    match &expected {
+        Some(expected) => match candidates.iter().position(|c| keypair_has_address(&c.keypair, expected)) {
+            Some(index) => {
+                let chosen = candidates.swap_remove(index);
+                Ok((chosen.seed_version, chosen.keypair))
+            }
+            None => Err(mismatch(expected, listed(&candidates))),
+        },
+        None => Err(RestoreError::ChoiceNeeded(listed(&candidates))),
+    }
+}
+
 pub fn validate_password(pw: &str) -> Result<(), String> {
     if pw.len() < 12 { return Err("at least 12 characters".into()); }
     let c = [
@@ -3594,6 +3763,466 @@ mod audit_2026_10_wallet_fixes {
         assert_eq!(restored.address, kp.address);
         assert_eq!(restored.public_key, kp.public_key);
         assert!(keypair_from_mnemonic("not a mnemonic", Network::Mainnet).is_err());
+    }
+
+    // ── G3-RESTORE ──────────────────────────────────────────────────────
+    //
+    // Cross-implementation known answers for PUBLIC BIP39 test phrases
+    // (never a real phrase): (phrase, key hash under V1, key hash under V2).
+    //
+    // V1 is what the Bloch web wallet core shows for the phrase
+    // (`wallet_from_mnemonic` of `bloch_wallet_wasm.wasm`, version string
+    // "bloch-wallet-wasm 0.1.0 · hybrid ML-DSA-65‖Falcon-1024", file SHA-256
+    // 2f6548cd822d4840e4584b0200467fcb352aaf84a70ea2b3be0e3f099bfa5f49, the
+    // production wallet's core, measured 2026-12-22 with
+    // scripts/wallet-cross-check.mjs). V2 is what ObenBlock's phrase restore
+    // gave before it knew two rules (commit 23bb550). The key hash is
+    // SHA3-256(hybrid public key)[..20]: an equal hash proves both halves of
+    // the key, ML-DSA-65 and Falcon-1024, on this target too (the Bloch
+    // values come from a wasm32 build).
+    fn g3_phrases() -> [(String, &'static str, &'static str); 3] {
+        [
+            (format!("{}art", "abandon ".repeat(23)),
+             "d175656701479121291bdd9981ef75fb891e7e27", "40179261384855bb4dea565b72085832165ba176"),
+            ("legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth \
+              useful legal winner thank year wave sausage worth title".to_string(),
+             "0387801fd9905b638b5e4be181e7fef4bcdc6a80", "bd2051f2144ae6d0940adce2b52066133537b937"),
+            (format!("{}about", "abandon ".repeat(11)),
+             "dbbbc4513159aefeaabb9571ffff26a1d0bf79c7", "98a2bb01e49382d5a50a93371279b5299476ff32"),
+        ]
+    }
+
+    fn key_hash_hex(keypair: &Keypair) -> String {
+        hex::encode(Address::parse(&keypair.address).unwrap().hash())
+    }
+
+    /// G3-RESTORE: under the older seed rule a phrase derives exactly the
+    /// key the Bloch wallet core derives from it (the key the Genesis-3
+    /// carry-over pays), and under the BIP39 rule the key ObenBlock always
+    /// restored. Both candidates are returned, the BIP39 rule first.
+    #[test]
+    fn restore_candidates_match_the_bloch_wallet_core_under_v1_and_bip39_under_v2() {
+        for (words, v1_hash, v2_hash) in g3_phrases() {
+            let phrase = SeedPhrase::parse(&words).unwrap();
+            let candidates = restore_candidates(&phrase, Network::Mainnet).unwrap();
+            let versions: Vec<SeedVersion> = candidates.iter().map(|c| c.seed_version).collect();
+            assert_eq!(versions, SeedVersion::ALL, "one candidate per rule, BIP39 first");
+            assert_eq!(key_hash_hex(&candidates[0].keypair), v2_hash, "V2 of `{words}`");
+            assert_eq!(key_hash_hex(&candidates[1].keypair), v1_hash, "V1 (the Bloch core) of `{words}`");
+            for c in &candidates {
+                assert_eq!(c.keypair.address, crypto::address_from_pubkey(&c.keypair.public_key, false));
+                // Each candidate is a working key: it signs and its own
+                // public key verifies.
+                let sig = c.keypair.sign(b"g3-restore-candidate").unwrap();
+                assert!(crypto::verify(&c.keypair.public_key, b"g3-restore-candidate", &sig));
+            }
+            // The V2 candidate is the key `keypair_from_mnemonic` restores.
+            assert_eq!(keypair_from_mnemonic(&words, Network::Mainnet).unwrap().public_key,
+                       candidates[0].keypair.public_key);
+        }
+    }
+
+    /// G3-RESTORE: `restore_keypair` resolves the rule from what the caller
+    /// states (a rule, an address) and otherwise returns both candidates
+    /// and no key. It never assumes a rule.
+    #[test]
+    fn restore_keypair_never_assumes_a_seed_rule() {
+        use crypto::KeySuite::Hybrid;
+        let (words, v1_hash, v2_hash) = g3_phrases()[2].clone();
+        let phrase = SeedPhrase::parse(&words).unwrap();
+        let hash = |hex_hash: &str| -> [u8; 20] { hex::decode(hex_hash).unwrap().try_into().unwrap() };
+        let v1_address = Address::from_hash(hash(v1_hash), Network::Mainnet).to_string();
+        let v2_address = Address::from_hash(hash(v2_hash), Network::Mainnet).to_string();
+
+        // Nothing stated: both candidates, no key.
+        match restore_keypair(&phrase, Network::Mainnet, Hybrid, None, None) {
+            Err(RestoreError::ChoiceNeeded(candidates)) => assert_eq!(candidates, vec![
+                (SeedVersion::V2Bip39Sha512, crate::address::display_address(&v2_address)),
+                (SeedVersion::V1LegacyPbkdf2Sha256, crate::address::display_address(&v1_address)),
+            ]),
+            other => panic!("expected ChoiceNeeded, got {:?}", other.map(|(v, k)| (v, k.address.clone()))),
+        }
+        let text = restore_keypair(&phrase, Network::Mainnet, Hybrid, None, None).map(|_| ()).unwrap_err().to_string();
+        for needle in ["v1-pbkdf2-sha256", "v2-bip39-sha512", "Bloch wallet", "nothing was restored"] {
+            assert!(text.contains(needle), "{needle}: {text}");
+        }
+
+        // A named rule.
+        for (version, want) in [(SeedVersion::V1LegacyPbkdf2Sha256, v1_hash), (SeedVersion::V2Bip39Sha512, v2_hash)] {
+            let (got, keypair) = restore_keypair(&phrase, Network::Mainnet, Hybrid, Some(version), None).unwrap();
+            assert_eq!((got, key_hash_hex(&keypair).as_str()), (version, want));
+        }
+
+        // An expected address, in the key's own form and in the Bloch form
+        // a Genesis-3 holder knows (`bloch1q…`, the same 20-byte hash).
+        let bloch_form = format!("bloch1q{}", &v1_address[crate::core::MAINNET_PREFIX.len()..]);
+        for (expected, version, want) in [
+            (bloch_form.as_str(), SeedVersion::V1LegacyPbkdf2Sha256, v1_hash),
+            (v1_address.as_str(), SeedVersion::V1LegacyPbkdf2Sha256, v1_hash),
+            (v2_address.as_str(), SeedVersion::V2Bip39Sha512, v2_hash),
+        ] {
+            let (got, keypair) = restore_keypair(&phrase, Network::Mainnet, Hybrid, None, Some(expected)).unwrap();
+            assert_eq!((got, key_hash_hex(&keypair).as_str()), (version, want), "{expected}");
+        }
+        // Surrounding white space of a pasted address is ignored.
+        assert!(restore_keypair(&phrase, Network::Mainnet, Hybrid, None, Some(&format!("  {bloch_form}\n"))).is_ok());
+
+        // A rule AND an address: both must agree.
+        assert!(restore_keypair(&phrase, Network::Mainnet, Hybrid,
+            Some(SeedVersion::V1LegacyPbkdf2Sha256), Some(&bloch_form)).is_ok());
+        match restore_keypair(&phrase, Network::Mainnet, Hybrid, Some(SeedVersion::V2Bip39Sha512), Some(&bloch_form)) {
+            Err(RestoreError::NoCandidateMatches { candidates, .. }) =>
+                assert_eq!(candidates, vec![(SeedVersion::V2Bip39Sha512, crate::address::display_address(&v2_address))]),
+            other => panic!("expected NoCandidateMatches, got {:?}", other.map(|(v, k)| (v, k.address.clone()))),
+        }
+
+        // An address of neither key: refused, both candidates listed.
+        let stranger = Address::from_hash([0x5a; 20], Network::Mainnet).to_string();
+        match restore_keypair(&phrase, Network::Mainnet, Hybrid, None, Some(&stranger)) {
+            Err(RestoreError::NoCandidateMatches { expected, candidates }) => {
+                assert_eq!(expected, crate::address::display_address(&stranger));
+                assert_eq!(candidates.len(), 2);
+            }
+            other => panic!("expected NoCandidateMatches, got {:?}", other.map(|(v, k)| (v, k.address.clone()))),
+        }
+
+        // An address of the other network, or no address at all, is refused
+        // before any key is derived.
+        let testnet_form = Address::from_hash(hash(v1_hash), Network::Testnet).to_string();
+        for bad in [testnet_form.as_str(), "not an address", ""] {
+            assert!(matches!(restore_keypair(&phrase, Network::Mainnet, Hybrid, None, Some(bad)),
+                Err(RestoreError::BadExpectedAddress(_))), "{bad}");
+        }
+    }
+
+    /// G3-RESTORE: the older rule exists for hybrid keys only. For the
+    /// conservative and cold suites it is refused (before any key is
+    /// derived), and a restore that names no rule has a single candidate,
+    /// the key `keypair_from_mnemonic_for_suite` always gave.
+    #[test]
+    fn the_legacy_seed_rule_is_refused_for_the_other_suites() {
+        use crypto::KeySuite::{Cold, Conservative};
+        let (words, _, _) = g3_phrases()[2].clone();
+        let phrase = SeedPhrase::parse(&words).unwrap();
+        for suite in [Conservative, Cold] {
+            let err = restore_keypair(&phrase, Network::Mainnet, suite, Some(SeedVersion::V1LegacyPbkdf2Sha256), None)
+                .map(|_| ()).unwrap_err();
+            assert_eq!(err, RestoreError::LegacyRuleNeedsHybridSuite(suite));
+            let text = err.to_string();
+            assert!(text.contains("hybrid keys only") && text.contains(suite.name()), "{text}");
+        }
+        let unchanged = keypair_from_mnemonic_for_suite(&words, Network::Mainnet, Conservative).unwrap();
+        for stated in [None, Some(SeedVersion::V2Bip39Sha512)] {
+            let (version, keypair) = restore_keypair(&phrase, Network::Mainnet, Conservative, stated, None).unwrap();
+            assert_eq!(version, SeedVersion::V2Bip39Sha512);
+            assert_eq!(keypair.public_key, unchanged.public_key);
+        }
+        // An expected address is still checked for these suites.
+        let stranger = Address::from_hash([0x5a; 20], Network::Mainnet).to_string();
+        assert!(matches!(restore_keypair(&phrase, Network::Mainnet, Conservative, None, Some(&stranger)),
+            Err(RestoreError::NoCandidateMatches { .. })));
+        assert!(restore_keypair(&phrase, Network::Mainnet, Conservative, None, Some(&unchanged.address)).is_ok());
+    }
+
+    /// G3-RESTORE, opt-in: a keystore WRITTEN BY A BLOCH TOOL opens through
+    /// every single-key path of this library as the same key, and the spend
+    /// path keeps the Bloch file byte for byte beside the rewritten one. The
+    /// file is a test fixture of the Bloch wallet's own repository (private,
+    /// so it is not copied here) with a published test password:
+    ///
+    /// ```text
+    /// OBB_G3_KEYSTORE=<file.json> OBB_G3_KEYSTORE_PASSWORD=<test password> \
+    /// OBB_G3_KEYSTORE_KEY_HASH=<the 40 hex digits after bloch1q> \
+    ///   cargo test -p gnb-crypto --lib -- --ignored a_bloch_made_keystore
+    /// ```
+    ///
+    /// Never run it with a real keystore. The test works on a copy in a
+    /// temporary directory; the fixture itself is only read.
+    #[test]
+    #[ignore = "needs a Bloch-made TEST FIXTURE keystore: set OBB_G3_KEYSTORE, OBB_G3_KEYSTORE_PASSWORD, OBB_G3_KEYSTORE_KEY_HASH"]
+    fn a_bloch_made_keystore_opens_as_the_same_key_on_every_single_key_path() {
+        let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+        let original = std::fs::read(var("OBB_G3_KEYSTORE")).expect("read the fixture keystore");
+        let password = var("OBB_G3_KEYSTORE_PASSWORD");
+        let expected = var("OBB_G3_KEYSTORE_KEY_HASH").to_lowercase();
+        assert!(expected.len() == 40 && expected.bytes().all(|b| b.is_ascii_hexdigit()), "OBB_G3_KEYSTORE_KEY_HASH: 40 hex digits");
+        let text = String::from_utf8(original.clone()).unwrap();
+        assert!(text.contains(&format!("bloch1q{expected}")), "the fixture must record the Bloch address of that key hash");
+        let header: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(header["version"], 2, "Bloch tools write keystore version 2");
+
+        // In memory (the web wallet core's `open`), mainnet stated.
+        let in_memory = Keypair::from_encrypted_bytes_on(&original, &password, Network::Mainnet).unwrap();
+        assert_eq!(key_hash_hex(&in_memory), expected);
+        assert_eq!(in_memory.address, crypto::address_from_pubkey(&in_memory.public_key, false));
+        let sig = in_memory.sign(b"g3-bloch-keystore").unwrap();
+        assert!(crypto::verify(&in_memory.public_key, b"g3-bloch-keystore", &sig), "the opened key signs");
+        // A v2 file authenticates no network: it opens only where one is
+        // stated, and not as a key of the other network; a wrong password
+        // is refused.
+        assert!(Keypair::from_encrypted_bytes(&original, &password).is_err());
+        assert!(Keypair::from_encrypted_bytes_on(&original, &password, Network::Testnet).is_err());
+        assert!(Keypair::from_encrypted_bytes_on(&original, &format!("{password}x"), Network::Mainnet).is_err());
+
+        // From a file (`gnb-cli pubkey` / `keyinfo`: `load_encrypted_on`).
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bloch-made.json");
+        std::fs::write(&path, &original).unwrap();
+        let from_file = Keypair::load_encrypted_on(&path, &password, Network::Mainnet).unwrap();
+        assert_eq!(from_file.public_key, in_memory.public_key);
+        assert_eq!(std::fs::read(&path).unwrap(), original, "reading the key does not rewrite the file");
+
+        // The spend path (`gnb-cli send`, `gnb-wallet send` / `sign`):
+        // unlocking alone changes nothing; the commit rewrites the file as
+        // keystore v3 and keeps the Bloch file byte for byte beside it.
+        let (spending, pending) = Keypair::unlock_for_spending(&path, &password, Some(Network::Mainnet)).unwrap();
+        assert_eq!(spending.public_key, in_memory.public_key);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let backup = pending.expect("a v2 file has a pending v3 rewrite").commit().unwrap();
+        assert_eq!(std::fs::read(&backup).unwrap(), original, "the Bloch file is kept byte for byte");
+        let rewritten = std::fs::read(&path).unwrap();
+        assert_ne!(rewritten, original);
+        let v3 = Keypair::from_encrypted_bytes(&rewritten, &password).unwrap();
+        assert_eq!(v3.public_key, in_memory.public_key);
+        assert_eq!(key_hash_hex(&v3), expected);
+    }
+
+    // ── G3-RESTORE: one fixture per single-key wallet file version ──────
+    //
+    // tests/vectors/keystore-fixtures (provenance, passwords and hashes:
+    // KEYSTORE-FIXTURES.md there). TEST KEYS ONLY: every password is
+    // published, so every key in these files is public.
+    fn keystore_fixture_dir() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/keystore-fixtures")
+    }
+
+    /// The password of the fixtures this library wrote.
+    const FIXTURE_PASSWORD: &str = "Correct-Horse-9-battery";
+
+    /// Generator of the four fixtures a Bloch tool did not write (the
+    /// fifth, `bloch-cli-keystore-v2.json`, is a file the Bloch command-line
+    /// wallet wrote and is never regenerated):
+    ///
+    /// ```text
+    /// OBB_WRITE_KEYSTORE_FIXTURES=1 cargo test -p gnb-crypto --lib -- --ignored write_the_keystore_fixtures
+    /// ```
+    ///
+    /// Salts and nonces are random: a rewrite changes the files' bytes (and
+    /// the SHA-256 values in KEYSTORE-FIXTURES.md), never their keys, which
+    /// come from the public BIP39 test phrases.
+    #[test]
+    #[ignore = "generator: rewrites tests/vectors/keystore-fixtures when OBB_WRITE_KEYSTORE_FIXTURES=1"]
+    fn write_the_keystore_fixtures() {
+        assert_eq!(std::env::var("OBB_WRITE_KEYSTORE_FIXTURES").as_deref(), Ok("1"),
+            "set OBB_WRITE_KEYSTORE_FIXTURES=1 to rewrite the fixtures");
+        let dir = keystore_fixture_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let about = SeedPhrase::parse(&format!("{}about", "abandon ".repeat(11))).unwrap();
+        let art = SeedPhrase::parse(&format!("{}art", "abandon ".repeat(23))).unwrap();
+
+        // keystore v3 (what every ObenBlock and GnB tool writes today): the
+        // older-rule key of `abandon x11 about`, the key the Bloch wallet
+        // derives from that phrase.
+        let (_, bloch_rule_key) = restore_keypair(&about, Network::Mainnet, crypto::KeySuite::Hybrid,
+            Some(SeedVersion::V1LegacyPbkdf2Sha256), None).unwrap();
+        std::fs::write(dir.join("keystore-v3.json"), bloch_rule_key.to_encrypted_json(FIXTURE_PASSWORD).unwrap()).unwrap();
+
+        // keyfile v1 (`Wallet::save_encrypted`): the BIP39-rule key of the
+        // same phrase.
+        Wallet::from_seed_versioned(&about, "", SeedVersion::V2Bip39Sha512, Network::Mainnet).unwrap()
+            .save_encrypted(&dir.join("keyfile-v1.json"), FIXTURE_PASSWORD).unwrap();
+
+        // keystore v2 with PRE-ENVELOPE keys, in the layout of a Bloch build
+        // before the suite envelope (2026-07-12): raw public and secret key,
+        // the address commits to the raw public key and is recorded in its
+        // `bloch1q…` form. The key is the older-rule key of `abandon x23
+        // art` without its 4-byte envelopes.
+        let (_, enveloped) = restore_keypair(&art, Network::Mainnet, crypto::KeySuite::Hybrid,
+            Some(SeedVersion::V1LegacyPbkdf2Sha256), None).unwrap();
+        let raw_pk = enveloped.public_key[4..].to_vec();
+        let raw_sk = enveloped.private_key.as_slice()[4..].to_vec();
+        let raw = Keypair {
+            private_key: raw_sk.into(),
+            address: crypto::address_from_pubkey(&raw_pk, false),
+            public_key: raw_pk,
+        };
+        let json = raw.to_encrypted_json_version(FIXTURE_PASSWORD, LEGACY_KEYSTORE_VERSION_V2).unwrap();
+        let mut doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let body = raw.address.strip_prefix(crate::core::MAINNET_PREFIX).unwrap();
+        doc["address"] = serde_json::json!(format!("bloch1q{body}"));
+        doc["description"] = serde_json::json!("Bloch-SIS Protocol ML-DSA-65 Keystore v2");
+        std::fs::write(dir.join("keystore-v2-pre-envelope.json"), serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+
+        // NEGATIVE fixture: a well-formed keystore v3 whose secret key is
+        // NOT the key of its address (public key and address of the
+        // older-rule key, secret key of the BIP39-rule key of the same
+        // phrase). Every reader opens it (a reader checks the address
+        // against the public key, never the secret key against the public
+        // key); `gnb-cli keycheck` must answer NO for it.
+        let (_, bip39_rule_key) = restore_keypair(&about, Network::Mainnet, crypto::KeySuite::Hybrid,
+            Some(SeedVersion::V2Bip39Sha512), None).unwrap();
+        let mismatched = Keypair {
+            private_key: bip39_rule_key.private_key.as_slice().to_vec().into(),
+            public_key: bloch_rule_key.public_key.clone(),
+            address: bloch_rule_key.address.clone(),
+        };
+        std::fs::write(dir.join("keystore-v3-wrong-secret-key.json"),
+            mismatched.to_encrypted_json(FIXTURE_PASSWORD).unwrap()).unwrap();
+
+        for name in ["keystore-v3.json", "keyfile-v1.json", "keystore-v2-pre-envelope.json", "keystore-v3-wrong-secret-key.json"] {
+            use sha2::Digest;
+            let bytes = std::fs::read(dir.join(name)).unwrap();
+            println!("{}  {name}", hex::encode(sha2::Sha256::digest(&bytes)));
+        }
+        println!("pre-envelope key hash {}", key_hash_hex(&raw));
+    }
+
+    /// G3-RESTORE: every single-key wallet file version opens as its key
+    /// through the library calls behind every ObenBlock tool, and the file
+    /// a Bloch tool wrote is among them. The fixtures' provenance is in
+    /// tests/vectors/keystore-fixtures/KEYSTORE-FIXTURES.md; their SHA-256
+    /// is pinned here, so a changed fixture fails before it is trusted.
+    ///
+    /// | version | `Keypair::from_encrypted_bytes_on` / `load_encrypted_on` (web `open`, `gnb-cli pubkey`, `keyinfo`, `keycheck`) | `Keypair::unlock_for_spending` (`send`, `sign`) | `Wallet::from_encrypted_bytes` (the tools' fallback) |
+    /// | --- | --- | --- | --- |
+    /// | keystore v2 (Bloch tools) | opens for the stated network | opens; rewritten as v3 at commit, original kept | refused |
+    /// | keystore v3 | opens; states its own network | opens, file untouched | refused |
+    /// | keyfile v1 | refused | refused | opens |
+    #[test]
+    fn every_keystore_fixture_opens_as_its_key() {
+        use sha2::Digest;
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        enum Kind { KeystoreV2, KeystoreV3, KeyfileV1 }
+        // (file, password, key hash, public key bytes, SHA-256 of the file, kind)
+        let fixtures: [(&str, &str, &str, usize, &str, Kind); 4] = [
+            ("bloch-cli-keystore-v2.json", "Testpassword1!", "4c2c19d8ea9945bc1c9799a9ea958df76a3e45a6", 3_749,
+             "f5684cc1a13491a9f6b1931f8b3d053dcee828b3250469bc706166a4f6f2af52", Kind::KeystoreV2),
+            ("keystore-v2-pre-envelope.json", FIXTURE_PASSWORD, "a6697d0a50b32bc5a69236d060952af33acbba72", 3_745,
+             "4a6801d210850b049747fb2370d891e3907e620b04a737e78c155132421bbd5c", Kind::KeystoreV2),
+            ("keystore-v3.json", FIXTURE_PASSWORD, "dbbbc4513159aefeaabb9571ffff26a1d0bf79c7", 3_749,
+             "824b684907ab867ceaec5688094cecfc2c908144fb3314f6618cbcb37e71f2b7", Kind::KeystoreV3),
+            ("keyfile-v1.json", FIXTURE_PASSWORD, "98a2bb01e49382d5a50a93371279b5299476ff32", 3_749,
+             "e8db3b349e5a75bec59b4d2b05f2b2ff51af64fed2423df82aacad3ca4d17cfd", Kind::KeyfileV1),
+        ];
+        let message = b"g3-keystore-fixture";
+        // The opened key is the fixture's key, and it signs.
+        let check_key = |name: &str, kp: &Keypair, want_hash: &str, want_pk_len: usize| {
+            assert_eq!(key_hash_hex(kp), want_hash, "{name}");
+            assert_eq!(kp.public_key.len(), want_pk_len, "{name}");
+            assert_eq!(kp.address, crypto::address_from_pubkey(&kp.public_key, false), "{name}");
+            assert!(kp.address.starts_with(crate::core::MAINNET_PREFIX), "{name}: the key's own form");
+            let sig = kp.sign(message).unwrap();
+            assert!(crypto::verify(&kp.public_key, message, &sig), "{name}: the opened key signs");
+        };
+
+        for (name, password, key_hash, pk_len, sha256, kind) in fixtures {
+            let original = std::fs::read(keystore_fixture_dir().join(name)).unwrap();
+            assert_eq!(hex::encode(sha2::Sha256::digest(&original)), sha256, "{name}: fixture changed");
+            let wrong = format!("{password}x");
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(name);
+            std::fs::write(&path, &original).unwrap();
+            let listing = |dir: &std::path::Path| -> Vec<String> {
+                let mut names: Vec<String> = std::fs::read_dir(dir).unwrap()
+                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+                names.sort();
+                names
+            };
+
+            match kind {
+                Kind::KeystoreV2 => {
+                    // Authenticates no network: opens only where one is
+                    // stated, and only as a key of that network.
+                    assert!(Keypair::from_encrypted_bytes(&original, password).is_err(), "{name}");
+                    assert!(Keypair::from_encrypted_bytes_on(&original, password, Network::Testnet).is_err(), "{name}");
+                    assert!(Keypair::from_encrypted_bytes_on(&original, &wrong, Network::Mainnet).is_err(), "{name}");
+                    let kp = Keypair::from_encrypted_bytes_on(&original, password, Network::Mainnet).unwrap();
+                    check_key(name, &kp, key_hash, pk_len);
+                    assert_eq!(Keypair::load_encrypted_on(&path, password, Network::Mainnet).unwrap().public_key, kp.public_key);
+                    assert!(Keypair::load_encrypted(&path, password).is_err(), "{name}: no network stated");
+                    assert!(Wallet::from_encrypted_bytes(&original, password).is_err(), "{name}: not a keyfile");
+                    // Reading never rewrites; the spend path rewrites as v3
+                    // at commit and keeps the original byte for byte.
+                    assert_eq!(std::fs::read(&path).unwrap(), original, "{name}");
+                    assert!(Keypair::unlock_for_spending(&path, password, None).is_err(), "{name}");
+                    let (spending, pending) = Keypair::unlock_for_spending(&path, password, Some(Network::Mainnet)).unwrap();
+                    assert_eq!(spending.public_key, kp.public_key);
+                    assert_eq!(listing(dir.path()), vec![name.to_string()], "{name}: unlocking writes nothing");
+                    assert_eq!(std::fs::read(&path).unwrap(), original, "{name}");
+                    let backup = pending.expect("a v2 file has a pending v3 rewrite").commit().unwrap();
+                    assert_eq!(std::fs::read(&backup).unwrap(), original, "{name}: original kept");
+                    let rewritten = std::fs::read(&path).unwrap();
+                    let v3 = Keypair::from_encrypted_bytes(&rewritten, password).unwrap();
+                    check_key(name, &v3, key_hash, pk_len);
+                    assert_eq!(v3.private_key.as_slice(), kp.private_key.as_slice(), "{name}: same secret key after the rewrite");
+                }
+                Kind::KeystoreV3 => {
+                    // Authenticates its network: no flag needed, the other
+                    // network is refused.
+                    let kp = Keypair::from_encrypted_bytes(&original, password).unwrap();
+                    check_key(name, &kp, key_hash, pk_len);
+                    assert_eq!(Keypair::from_encrypted_bytes_on(&original, password, Network::Mainnet).unwrap().public_key, kp.public_key);
+                    assert!(Keypair::from_encrypted_bytes_on(&original, password, Network::Testnet).is_err(), "{name}");
+                    assert!(Keypair::from_encrypted_bytes(&original, &wrong).is_err(), "{name}");
+                    assert!(Wallet::from_encrypted_bytes(&original, password).is_err(), "{name}: not a keyfile");
+                    let (spending, pending) = Keypair::unlock_for_spending(&path, password, None).unwrap();
+                    assert_eq!(spending.public_key, kp.public_key);
+                    assert!(pending.is_none(), "{name}: nothing to rewrite");
+                    assert_eq!(std::fs::read(&path).unwrap(), original, "{name}");
+                    assert_eq!(listing(dir.path()), vec![name.to_string()], "{name}");
+                }
+                Kind::KeyfileV1 => {
+                    // Not a keystore: the keystore readers refuse it, the
+                    // keyfile reader (the tools' fallback) opens it.
+                    assert!(Keypair::from_encrypted_bytes(&original, password).is_err(), "{name}");
+                    assert!(Keypair::from_encrypted_bytes_on(&original, password, Network::Mainnet).is_err(), "{name}");
+                    assert!(Keypair::unlock_for_spending(&path, password, Some(Network::Mainnet)).is_err(), "{name}");
+                    assert!(Wallet::from_encrypted_bytes(&original, &wrong).is_err(), "{name}");
+                    let wallet = Wallet::from_encrypted_bytes(&original, password).unwrap();
+                    assert_eq!(wallet.network(), Network::Mainnet, "{name}: the keyfile authenticates its network");
+                    assert_eq!(Wallet::load_encrypted(&path, password).unwrap().address().to_string(), wallet.address().to_string());
+                    let kp = wallet.into_keypair();
+                    check_key(name, &kp, key_hash, pk_len);
+                    assert_eq!(std::fs::read(&path).unwrap(), original, "{name}");
+                    assert_eq!(listing(dir.path()), vec![name.to_string()], "{name}");
+                }
+            }
+        }
+    }
+
+    /// G3-RESTORE: why `gnb-cli keycheck` signs. A keystore whose secret
+    /// key is not the key of its address opens through every reader (a
+    /// reader binds the address to the PUBLIC key, never the secret key to
+    /// the public key). What tells is a signature: `Keypair::sign` checks
+    /// what it produced against the stored public key (CRY-5) and refuses.
+    /// The negative fixture is such a file.
+    #[test]
+    fn a_keystore_with_another_secret_key_opens_and_cannot_sign_for_its_address() {
+        use sha2::Digest;
+        let bytes = std::fs::read(keystore_fixture_dir().join("keystore-v3-wrong-secret-key.json")).unwrap();
+        assert_eq!(hex::encode(sha2::Sha256::digest(&bytes)),
+            "115d8b7041f57ef3fb30a924a8f7da438d0067424a78c4cd0fa92635f0faa234", "fixture changed");
+        // It opens, as the address of its public key...
+        let opened = Keypair::from_encrypted_bytes(&bytes, FIXTURE_PASSWORD).unwrap();
+        assert_eq!(key_hash_hex(&opened), "dbbbc4513159aefeaabb9571ffff26a1d0bf79c7");
+        assert_eq!(opened.address, crypto::address_from_pubkey(&opened.public_key, false),
+            "the address is of the stored public key");
+        let good = Keypair::from_encrypted_bytes(
+            &std::fs::read(keystore_fixture_dir().join("keystore-v3.json")).unwrap(), FIXTURE_PASSWORD).unwrap();
+        assert_eq!(opened.public_key, good.public_key, "the public key of keystore-v3.json");
+        // ...with the secret key of another key (the one of keyfile-v1.json)...
+        let other = Wallet::from_encrypted_bytes(
+            &std::fs::read(keystore_fixture_dir().join("keyfile-v1.json")).unwrap(), FIXTURE_PASSWORD).unwrap().into_keypair();
+        assert_eq!(opened.private_key.as_slice(), other.private_key.as_slice());
+        assert_ne!(opened.private_key.as_slice(), good.private_key.as_slice());
+        // ...and it cannot sign for its address.
+        let message = b"g3-keystore-fixture";
+        let refused = opened.sign(message).unwrap_err();
+        assert!(refused.contains("does not verify under the wallet public key"), "{refused}");
+        // The two honest keys sign.
+        for kp in [&good, &other] {
+            assert!(crypto::verify(&kp.public_key, message, &kp.sign(message).unwrap()));
+        }
     }
 
     /// CRY-4: the bip39 mnemonic type now wipes itself on drop.

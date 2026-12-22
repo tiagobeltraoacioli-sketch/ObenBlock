@@ -1465,6 +1465,118 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
     }
 
+    /// G3-RESTORE: which ObenBlock tools open an HD wallet file
+    /// (`hd-wallet-v1`), in the three shapes a holder may have.
+    ///
+    /// * The HD readers: `HdWallet::load_bounded` (phrase and password; the
+    ///   call behind `gnb-cli newaddress` and `importfounder`) and
+    ///   `HdWalletFile::read_public_bounded` (no secret; `gnb-cli addresses`).
+    ///   - a file in this library's own form (`gnb1q…`): both open it;
+    ///   - a file before version 3 that records `bloch1q…` addresses, as a
+    ///     Bloch tool wrote them (random keys, no `derived` flag): both open
+    ///     it, the loader with the same keys;
+    ///   - a version-3 file that records `bloch1q…` for seed-derived
+    ///     addresses (`derived: true`): BOTH REFUSE it today ("derived
+    ///     address and wallet network differ": the structure check compares
+    ///     the recorded prefix before the Bloch form is mapped). Pinned here
+    ///     as the measured behaviour, reported in OB-WALLET-G3; not a rule
+    ///     to keep.
+    /// * Every single-key opener refuses every shape, with any password:
+    ///   `Keypair::from_encrypted_bytes_on` and `Wallet::from_encrypted_bytes`
+    ///   (the web wallet core's `open`, `gnb-cli pubkey` / `keyinfo`,
+    ///   `gnb-wallet`), and `Keypair::unlock_for_spending` (`gnb-cli send`,
+    ///   `gnb-wallet send` / `sign`). So nothing spends from an HD file.
+    ///
+    /// The files here are written by this library and their addresses
+    /// rewritten to the Bloch form: that shows how the readers treat the
+    /// form, not that a file a Bloch tool wrote is read byte for byte (no
+    /// such fixture exists).
+    #[test]
+    fn hd_wallet_file_opens_through_the_hd_readers_only() {
+        use crate::address::Network;
+        let dir = tempfile::tempdir().unwrap();
+        let password = "test-password-12345!";
+        let (mut wallet, phrase) = HdWallet::create(password, None, false).unwrap();
+        wallet.new_address("second").unwrap();
+        let mnemonic = phrase.to_string();
+        drop(phrase);
+        let own: Vec<(String, Vec<u8>)> = wallet.addresses.iter()
+            .map(|(_, kp, _)| (kp.address.clone(), kp.public_key.clone())).collect();
+        assert_eq!(own.len(), 2);
+        assert!(own.iter().all(|(a, _)| a.starts_with("gnb1q")));
+
+        // 1. This library's own form (version 3, derived keys).
+        let own_path = dir.path().join("own-form.json");
+        wallet.save(&own_path).unwrap();
+        let original = std::fs::read_to_string(&own_path).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&original).unwrap();
+        assert_eq!((&parsed["format"], &parsed["version"]), (&serde_json::json!("hd-wallet-v1"), &serde_json::json!(3)));
+        // 2. Version 3 with the addresses a Bloch tool records.
+        let bloch_v3 = original.replace("\"gnb1q", "\"bloch1q");
+        assert_eq!(bloch_v3.matches("\"bloch1q").count(), 2, "both recorded addresses rewritten");
+        let bloch_v3_path = dir.path().join("bloch-form-v3.json");
+        std::fs::write(&bloch_v3_path, &bloch_v3).unwrap();
+        // 3. Before version 3 (stored keys, no `derived` flag), Bloch form.
+        let mut older: serde_json::Value = serde_json::from_str(&bloch_v3).unwrap();
+        older["version"] = serde_json::json!(2);
+        for a in older["addresses"].as_array_mut().unwrap() {
+            a.as_object_mut().unwrap().remove("derived");
+        }
+        let bloch_v2_path = dir.path().join("bloch-form-v2.json");
+        std::fs::write(&bloch_v2_path, serde_json::to_string_pretty(&older).unwrap()).unwrap();
+
+        let keys_of = |w: &HdWallet| -> Vec<(String, Vec<u8>)> {
+            w.addresses.iter().map(|(_, kp, _)| (kp.address.clone(), kp.public_key.clone())).collect()
+        };
+        // (another phrase: the public BIP39 test vector)
+        let other_phrase = format!("{}art", "abandon ".repeat(23));
+
+        // 1: opens, same keys, derived.
+        let loaded = HdWallet::load_bounded(&own_path, &mnemonic, None, password).unwrap();
+        assert_eq!(keys_of(&loaded), own);
+        assert!(loaded.is_derived(0) && loaded.is_derived(1));
+        assert_eq!(HdWalletFile::read_public_bounded(&own_path).unwrap().addresses.len(), 2);
+        // 3: opens, same keys (the stored ones), addresses in the key's own form.
+        let loaded = HdWallet::load_bounded(&bloch_v2_path, &mnemonic, None, password).unwrap();
+        assert_eq!(keys_of(&loaded), own);
+        assert!(!loaded.is_derived(0) && !loaded.is_derived(1));
+        let public = HdWalletFile::read_public_bounded(&bloch_v2_path).unwrap();
+        assert!(public.addresses.iter().all(|a| a.address.starts_with("bloch1q")), "listed as recorded");
+        assert_eq!(public.addresses.iter().map(|a| crate::address::normalize_legacy_address(&a.address)).collect::<Vec<_>>(),
+                   own.iter().map(|(a, _)| a.clone()).collect::<Vec<_>>());
+        // 2: refused by both readers, before any secret is used.
+        for refused in [
+            HdWallet::load_bounded(&bloch_v3_path, &mnemonic, None, password).map(|_| ()),
+            HdWalletFile::read_public_bounded(&bloch_v3_path).map(|_| ()),
+        ] {
+            assert_eq!(refused.unwrap_err(), "derived address and wallet network differ");
+        }
+
+        for file in [&own_path, &bloch_v2_path] {
+            // The loader needs the phrase AND the password.
+            assert!(HdWallet::load_bounded(file, &mnemonic, None, "wrong-password-12345!").is_err());
+            assert!(HdWallet::load_bounded(file, &other_phrase, None, password).is_err());
+        }
+        for file in [&own_path, &bloch_v3_path, &bloch_v2_path] {
+            // The single-key openers: refused, on either network, with the
+            // file's own password too.
+            let raw = std::fs::read(file).unwrap();
+            for network in [Network::Mainnet, Network::Testnet] {
+                assert!(Keypair::from_encrypted_bytes_on(&raw, password, network).is_err());
+                assert!(Keypair::unlock_for_spending(file, password, Some(network)).is_err());
+            }
+            assert!(Keypair::unlock_for_spending(file, password, None).is_err());
+            assert!(Keypair::from_encrypted_bytes(&raw, password).is_err());
+            assert!(crate::wallet::Wallet::from_encrypted_bytes(&raw, password).is_err());
+            // A refused open leaves the file as it was (no rewrite, no
+            // backup copy beside it).
+            assert_eq!(std::fs::read(file).unwrap(), raw);
+        }
+        let names: BTreeSet<String> = std::fs::read_dir(dir.path()).unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, BTreeSet::from(["own-form.json", "bloch-form-v3.json", "bloch-form-v2.json"].map(String::from)));
+    }
+
     #[test]
     fn new_address_increments_index() {
         let (mut w, _) = HdWallet::create("test-password-12345!", None, true).unwrap();

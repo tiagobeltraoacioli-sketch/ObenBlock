@@ -685,6 +685,14 @@ fn main() {
             return;
         }
 
+        // G3-RESTORE: offline check of one single-key wallet file (the
+        // check an owner runs before funds are assigned to a key).
+        "keycheck" => {
+            require_params(params, 1, "keycheck <wallet.json> [--mainnet|--testnet]");
+            do_keycheck(params[0], stated_network);
+            return;
+        }
+
         // ── Wallet: generate ───────────────────────────────────────
         "newwallet" | "createwallet" => {
             require_params(params, 1, "newwallet <output_path.json> [--random-key] [--suite hybrid|conservative|cold] [--testnet]");
@@ -694,12 +702,26 @@ fn main() {
         }
 
         "restorewallet" => {
-            require_params(params, 1, "restorewallet <output_path.json> [--suite hybrid|conservative|cold] [--testnet]");
+            require_params(params, 1, "restorewallet <output_path.json> [--seed-version v1|v2] [--address <expected>] \
+                                       [--suite hybrid|conservative|cold] [--testnet]");
             // A phrase derives a different key per suite: where the default
             // for new keys is not the hybrid suite, the suite must be named.
             let suite = gnb::wallet::restore_key_suite(suite_flag(params),
                 gnb::core::ChainId::for_network(network_of(testnet))).unwrap_or_else(|e| die(&e));
-            do_restore_wallet(params[0], testnet, suite);
+            // G3-RESTORE: ...and a different key per seed rule. Everything
+            // that can be refused without the phrase is refused before the
+            // prompt: an unknown rule, the older rule for a suite that never
+            // used it, an expected address that is not one of this network.
+            let seed_version = seed_version_flag(params);
+            let expected = expected_address_flag(params);
+            if suite != gnb::crypto::KeySuite::Hybrid && seed_version == Some(gnb::wallet::SeedVersion::V1LegacyPbkdf2Sha256) {
+                die(&gnb::wallet::RestoreError::LegacyRuleNeedsHybridSuite(suite).to_string());
+            }
+            if let Some(address) = expected {
+                gnb::address::Address::parse_for_network_in(address.trim(), network_of(testnet), gnb::address::process_family())
+                    .unwrap_or_else(|e| die(&format!("--address {address}: not a single-key address of this network ({e:?})")));
+            }
+            do_restore_wallet(params[0], testnet, suite, seed_version, expected);
             return;
         }
 
@@ -1250,7 +1272,10 @@ fn do_new_wallet(output_path: &str, testnet: bool, random_key: bool, stated: Opt
                 } else {
                     format!(" --suite {}", suite.name())
                 };
-                println!("The recovery phrase restores this key: gnb-cli restorewallet <path>{flag}.");
+                // G3-RESTORE: a hybrid phrase is also a different key under
+                // each seed rule; this one was made under the BIP39 rule.
+                let rule = if suite == gnb::crypto::KeySuite::Hybrid { " --seed-version v2" } else { "" };
+                println!("The recovery phrase restores this key: gnb-cli restorewallet <path>{flag}{rule}.");
             }
         }
         Err(e) => {
@@ -1260,12 +1285,68 @@ fn do_new_wallet(output_path: &str, testnet: bool, random_key: bool, stated: Opt
     }
 }
 
-fn do_restore_wallet(output_path: &str, testnet: bool, suite: gnb::crypto::KeySuite) {
+/// G3-RESTORE: `keycheck <wallet.json>`: open one single-key wallet file
+/// (keystore v3 or v2, keyfile v1) with its password and print two lines,
+/// the address as this chain shows it and whether the stored key matches it:
+///
+/// ```text
+/// address: obb1q…
+/// stored key matches the address: yes
+/// ```
+///
+/// "Matches" means both: the address recomputed from the stored public key
+/// is the address of the file, and the stored secret key signs a message
+/// that the stored public key verifies (the signature is made in memory and
+/// discarded). Nothing is written (a version-2 file is NOT rewritten as
+/// version 3: that happens only when a key is unlocked to spend or sign),
+/// no node is contacted, no key material is printed. The password comes
+/// from the prompt (or, for unattended use, GNB_WALLET_PASSWORD_FILE /
+/// GNB_WALLET_PASSWORD). A file that does not open (wrong password, edited
+/// file, other network, not a single-key wallet) prints the reason on
+/// standard error and no address; the exit code is 0 only for "yes".
+fn do_keycheck(path: &str, stated: Option<gnb::address::Network>) {
+    let keypair = open_keypair(path, stated, unattended_wallet_password());
+    let testnet = keypair.address.starts_with(gnb::core::TESTNET_PREFIX);
+    let address_is_of_the_key = gnb::crypto::address_from_pubkey(&keypair.public_key, testnet) == keypair.address;
+    const CHALLENGE: &[u8] = b"gnb-cli keycheck: an in-memory signature that is never shown or sent";
+    let secret_key_is_of_the_key = keypair.sign(CHALLENGE)
+        .map(|signature| gnb::crypto::verify(&keypair.public_key, CHALLENGE, &signature))
+        .unwrap_or(false);
+    let matches = address_is_of_the_key && secret_key_is_of_the_key;
+    println!("address: {}", gnb::address::display_address(&keypair.address));
+    println!("stored key matches the address: {}", if matches { "yes" } else { "NO" });
+    if !matches {
+        process::exit(1);
+    }
+}
+
+/// G3-RESTORE: one phrase is a different hybrid key under each seed rule
+/// (`v2`, BIP39, the rule of every ObenBlock and GnB tool; `v1`, the older
+/// rule of the Bloch wallet, whose keys the Genesis-3 carry-over pays). The
+/// command never assumes one: `--seed-version` names the rule, or
+/// `--address` names the address the key must have, and with neither it
+/// prints both candidate addresses and writes no wallet
+/// (`gnb::wallet::restore_keypair`).
+fn do_restore_wallet(
+    output_path: &str,
+    testnet: bool,
+    suite: gnb::crypto::KeySuite,
+    seed_version: Option<gnb::wallet::SeedVersion>,
+    expected_address: Option<&str>,
+) {
     check_suite_for_new_key(suite, network_of(testnet));
-    let phrase = read_password("Recovery phrase (24 words): ");
-    let keypair = gnb::wallet::keypair_from_mnemonic_for_suite(&phrase, network_of(testnet), suite)
-        .unwrap_or_else(|e| die(&format!("restore failed: {e}")));
+    let words = read_password("Recovery phrase (24 words): ");
+    let phrase = gnb::wallet::SeedPhrase::parse(&words).unwrap_or_else(|e| die(&format!("restore failed: {e}")));
+    drop(words);
+    let restored = gnb::wallet::restore_keypair(&phrase, network_of(testnet), suite, seed_version, expected_address);
     drop(phrase);
+    let (version, keypair) = restored.unwrap_or_else(|e| match e {
+        gnb::wallet::RestoreError::ChoiceNeeded(_) => die(&format!(
+            "{e}\nrun the command again with --seed-version v1 or v2, or with --address <the address you expect>; \
+             no wallet file was written")),
+        other => die(&format!("restore failed: {other}; no wallet file was written")),
+    });
+    println!("Seed rule: {} ({})", version.name(), version.summary());
     println!("Address: {}", gnb::address::display_address(&keypair.address));
     let password = read_new_password();
     match keypair.save_encrypted(std::path::Path::new(output_path), &password) {
@@ -1404,6 +1485,26 @@ fn hex_arg(arg: &str) -> Vec<u8> {
 
 fn flag_value<'a>(params: &[&'a str], flag: &str) -> Option<&'a str> {
     params.windows(2).find(|w| w[0] == flag).map(|w| w[1])
+}
+
+/// G3-RESTORE: the seed rule of `--seed-version v1|v2` (the stable names
+/// `v1-pbkdf2-sha256` / `v2-bip39-sha512` are accepted too); `None` when the
+/// flag is absent. No rule is ever assumed for a missing or unknown value.
+fn seed_version_flag(params: &[&str]) -> Option<gnb::wallet::SeedVersion> {
+    match flag_value(params, "--seed-version") {
+        Some(v) => Some(gnb::wallet::SeedVersion::parse(v).unwrap_or_else(|e| die(&format!("--seed-version: {e}")))),
+        None if params.last() == Some(&"--seed-version") => die("--seed-version needs a value: v1 or v2"),
+        None => None,
+    }
+}
+
+/// G3-RESTORE: the address `--address <expected>` names, as typed.
+fn expected_address_flag<'a>(params: &[&'a str]) -> Option<&'a str> {
+    match flag_value(params, "--address") {
+        Some(v) => Some(v),
+        None if params.last() == Some(&"--address") => die("--address needs a value: the address the restored key must have"),
+        None => None,
+    }
 }
 
 /// P5-S: the key suite of `--suite hybrid|conservative|cold`; `None` when
@@ -2307,10 +2408,28 @@ fn print_usage() {
                                           Without --suite: hybrid; on ObenBlock,
                                           conservative once the suite-0x0004
                                           rules are scheduled
-    gnb-cli restorewallet <path.json> [--suite hybrid|conservative|cold]
+    gnb-cli restorewallet <path.json> [--seed-version v1|v2] [--address <expected>]
+                 [--suite hybrid|conservative|cold]
                                           Restore a 1-key wallet from its phrase
                                           (one phrase, one key per suite: name
-                                          the suite the key was made with)
+                                          the suite the key was made with).
+                                          A hybrid phrase is also a different key
+                                          per seed rule: v2 = BIP39, phrases of
+                                          the ObenBlock and GnB tools; v1 = the
+                                          older rule of the Bloch wallet (the
+                                          Genesis-3 carry-over keys). Name the
+                                          rule, or the address the key must have
+                                          (--address, obb1q/gnb1q/bloch1q form);
+                                          with neither, both candidate addresses
+                                          are printed and no wallet is written
+    gnb-cli keycheck <wallet.json> [--mainnet|--testnet]
+                                          Offline check of a single-key wallet
+                                          file (keystore v3 or v2, keyfile v1):
+                                          asks for the password, prints the
+                                          address and whether the stored key
+                                          matches it. Writes nothing, needs no
+                                          node. A version-2 file (Bloch tools,
+                                          older GnB) needs --mainnet or --testnet
     gnb-cli send <wallet.json> <to> <amount> [--fee auto|GNB] [--max-fee GNB]
                  [--yes] [--allow-unverified-inputs]
                                           Shows the actual fee and asks before

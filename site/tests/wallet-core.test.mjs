@@ -34,7 +34,11 @@ test("phrase-backed ObenBlock wallet, plan, pay and the actual fee", async () =>
   assert.match(created.address, /^obb1q[0-9a-f]{48}$/);
   assert.equal(created.words.split(" ").length, 24);
   core.wipe();
-  assert.equal(core.restore(created.words).address, created.address);
+  // G3-RESTORE: a restore names its seed rule; a phrase made here is a
+  // BIP39-rule (v2) phrase. Without the rule nothing is unlocked.
+  assert.throws(() => core.restore(created.words), /seed rule/);
+  assert.throws(() => core.address());
+  assert.equal(core.restore(created.words, "v2").address, created.address);
   const ks = core.exportKeystore("Correct-Horse-9-battery");
   assert.match(ks, /"version": 3/);
   // The keystore binds the key's gnb1q form (the GnB tools open it too).

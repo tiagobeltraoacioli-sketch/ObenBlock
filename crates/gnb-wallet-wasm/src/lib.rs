@@ -28,6 +28,12 @@
 //!                             must authenticate that network, a v2 file (which
 //!                             authenticates none) must record an address of it
 //!                             (CRY-7)
+//!                             A keystore written by a Bloch tool opens here as
+//!                             the same key (its `bloch1q…` address is this
+//!                             key's `obb1q…` one). An HD wallet file
+//!                             (`hd-wallet-v1`: several keys, locked by phrase
+//!                             and password) is refused with a message that
+//!                             says so; this core has no path for it.
 //! create {mnemonic?, network?}
 //!                             new key from the WASI CSPRNG (browser crypto).
 //!                             Mainnet, by default (`mnemonic` absent or true), is
@@ -36,7 +42,24 @@
 //!                             `mnemonic: false` or regtest (`network:
 //!                             "regtest"`, or the older `testnet: true`) makes a
 //!                             random key with no phrase.
-//! restore {words}             unlock the mainnet key of a 24-word phrase
+//! restore_candidates {words}  the mainnet key a recovery phrase (24 or 12
+//!                             words) derives under EACH seed rule, as public
+//!                             data: `candidates`, a list of `{seed_version,
+//!                             address, public_key}`, the BIP39 rule
+//!                             (`v2-bip39-sha512`, phrases of the ObenBlock and
+//!                             GnB wallets) first, the older rule
+//!                             (`v1-pbkdf2-sha256`, phrases of the Bloch wallet:
+//!                             the Genesis-3 carry-over keys) second. Unlocks
+//!                             nothing: the page looks both addresses up and
+//!                             the user (or the address that holds coins)
+//!                             decides.
+//! restore {words, seed_version}
+//!                             unlock the mainnet key the phrase derives under
+//!                             the NAMED seed rule (`v1` / `v2`, or the names
+//!                             above); answers `{address, public_key,
+//!                             seed_version}`. Without `seed_version` the
+//!                             request is refused: one phrase is a different
+//!                             key under each rule, and the core never picks.
 //! setnetwork {network} | {testnet}
 //!                             use the unlocked key on mainnet or regtest
 //! export {password}           encrypted keystore v3 JSON of the unlocked key
@@ -77,8 +100,8 @@ use gnb_crypto::core::{tokenomics, ChainId, TxOutput};
 use gnb_crypto::wallet::payment::amounts_committed_at;
 use gnb_crypto::wallet::send::{all_immature_message, utxo_row_spendable_at};
 use gnb_crypto::wallet::{
-    generate_keypair, generate_mnemonic_keypair, keypair_from_mnemonic, FeeChoice, FeePolicy,
-    Keypair, PaymentOptions, PrevTxs, TxBuilder, Utxo, Wallet,
+    generate_keypair, generate_mnemonic_keypair, restore_candidates, restore_keypair, FeeChoice, FeePolicy,
+    Keypair, PaymentOptions, PrevTxs, SeedPhrase, SeedVersion, TxBuilder, Utxo, Wallet,
 };
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -343,10 +366,39 @@ pub fn handle(req: &Value) -> Result<Value, String> {
                 Ok(out)
             }
         }
-        "restore" => {
+        // G3-RESTORE: a phrase is a different key under each seed rule (the
+        // Bloch wallet derives with the older one). `restore_candidates`
+        // shows the key of each rule as public data and unlocks nothing;
+        // every candidate key is wiped when `candidates` drops.
+        "restore_candidates" => {
             let words = secret(req, "words")?;
-            let kp = keypair_from_mnemonic(&words, Network::Mainnet).map_err(|e| e.to_string())?;
-            let out = identity(&kp);
+            let phrase = SeedPhrase::parse(&words).map_err(|e| e.to_string())?;
+            let candidates = restore_candidates(&phrase, Network::Mainnet).map_err(|e| e.to_string())?;
+            let listed: Vec<Value> = candidates.iter().map(|c| {
+                let mut entry = identity(&c.keypair);
+                entry["seed_version"] = json!(c.seed_version.name());
+                entry
+            }).collect();
+            Ok(json!({ "candidates": listed }))
+        }
+        // ...and `restore` unlocks the key of the rule the request NAMES.
+        // It never picks a rule: an unnamed one would open an empty address
+        // for the holder of the other key, with no error at all.
+        "restore" => {
+            let version = match req.get("seed_version") {
+                Some(Value::String(name)) => SeedVersion::parse(name)?,
+                None => return Err(format!(
+                    "missing `seed_version`: one phrase derives a different key under each seed rule \
+                     ({} or {}); list both with restore_candidates and name the rule to unlock",
+                    SeedVersion::V2Bip39Sha512.name(), SeedVersion::V1LegacyPbkdf2Sha256.name())),
+                Some(_) => return Err("`seed_version` must be a string naming the seed rule (v1 or v2)".into()),
+            };
+            let words = secret(req, "words")?;
+            let phrase = SeedPhrase::parse(&words).map_err(|e| e.to_string())?;
+            let (version, kp) = restore_keypair(&phrase, Network::Mainnet, gnb_crypto::crypto::KeySuite::Hybrid,
+                Some(version), None).map_err(|e| e.to_string())?;
+            let mut out = identity(&kp);
+            out["seed_version"] = json!(version.name());
             set_session(kp);
             Ok(out)
         }
@@ -463,11 +515,28 @@ pub fn handle(req: &Value) -> Result<Value, String> {
 /// v2 file authenticates nothing and opens only as a key of this network
 /// (`Keypair::from_encrypted_bytes_on`). `pay` then trusts the session key's
 /// network.
+///
+/// The `format` string of an HD wallet file (`gnb_crypto::hd_wallet`).
+const HD_WALLET_FORMAT: &str = "hd-wallet-v1";
+
 fn open_keypair(req: &Value) -> Result<Keypair, String> {
     ensure_obenblock()?;
     let raw = s(req, "json")?.as_bytes();
     let pw = secret(req, "password")?;
     let network = parse_network(req)?;
+    // G3-RESTORE: an HD wallet file (several keys, locked by its recovery
+    // phrase AND its password) is not a keystore, and this core has no path
+    // for it. Say so, instead of the decryption error of a keystore reader.
+    // The check only ever refuses: the keystore readers below stay the judge
+    // of every file it lets through.
+    if serde_json::from_slice::<Value>(raw).ok()
+        .is_some_and(|v| v.get("format").and_then(Value::as_str) == Some(HD_WALLET_FORMAT))
+    {
+        return Err(format!(
+            "could not open the wallet: this file is an HD wallet ({HD_WALLET_FORMAT}: several keys, locked by its \
+             recovery phrase and its password). The web wallet opens single-key keystores only, and no \
+             ObenBlock tool spends from an HD wallet file. Nothing was opened."));
+    }
     match Keypair::from_encrypted_bytes_on(raw, &pw, network) {
         Ok(kp) => Ok(kp),
         Err(e2) => match Wallet::from_encrypted_bytes(raw, &pw) {
@@ -734,8 +803,14 @@ mod tests {
         assert!(ks.contains(&format!("gnb1q{}", &addr[5..])), "{ks}");
         handle(&json!({"op": "wipe"})).unwrap();
         assert!(handle(&json!({"op": "address"})).is_err());
-        let restored = handle(&json!({"op": "restore", "words": words})).unwrap();
+        // G3-RESTORE: `restore` names its seed rule. A phrase `create` made
+        // is a BIP39-rule (V2) phrase.
+        let restored = handle(&json!({"op": "restore", "words": words, "seed_version": "v2"})).unwrap();
         assert_eq!(restored["address"], addr);
+        assert_eq!(restored["seed_version"], "v2-bip39-sha512");
+        let listed = handle(&json!({"op": "restore_candidates", "words": words})).unwrap();
+        assert_eq!(listed["candidates"][0]["address"], addr, "the BIP39 candidate is the created key");
+        assert_ne!(listed["candidates"][1]["address"], addr);
         handle(&json!({"op": "wipe"})).unwrap();
         let opened = handle(&json!({"op": "open", "json": ks, "password": "Correct-Horse-9-battery"})).unwrap();
         assert_eq!(opened["address"], addr);
@@ -1061,6 +1136,286 @@ mod tests {
         assert_eq!(req["password"], "");
         assert_eq!(req["words"], "");
         assert!(handle_owned(json!({"op": "minfee", "size": 10, "password": "x"})).is_ok());
+    }
+
+    // ── G3-RESTORE: a phrase and its two seed rules ─────────────────────────
+    //
+    // Cross-implementation known answers. The V1 column is what the Bloch
+    // web wallet core shows for these PUBLIC BIP39 test phrases (never a real
+    // phrase): `wallet_from_mnemonic` of `bloch_wallet_wasm.wasm`, version
+    // string "bloch-wallet-wasm 0.1.0 · hybrid ML-DSA-65‖Falcon-1024", file
+    // SHA-256 2f6548cd822d4840e4584b0200467fcb352aaf84a70ea2b3be0e3f099bfa5f49
+    // (the production wallet's core, private repository `postern-wallet`),
+    // measured on 2026-12-22 with scripts/wallet-cross-check.mjs. The V2
+    // column is what this core's `restore` gave for the same phrases before
+    // it knew two rules (ObenBlock `23bb550`, gnb_wallet.wasm SHA-256
+    // 0ed88e02ff93c3ee9990ab5f50f6cdd2c3f253c70bcdb73518fe175871c1490a).
+    // A 20-byte key hash is SHA3-256(hybrid public key)[..20], so an equal
+    // hash proves both halves of the key, ML-DSA-65 and Falcon-1024.
+    //
+    // (phrase, key hash under V1 = the Bloch core, key hash under V2)
+    fn g3_phrases() -> [(String, &'static str, &'static str); 3] {
+        [
+            (format!("{}art", "abandon ".repeat(23)),
+             "d175656701479121291bdd9981ef75fb891e7e27", "40179261384855bb4dea565b72085832165ba176"),
+            ("legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth \
+              useful legal winner thank year wave sausage worth title".to_string(),
+             "0387801fd9905b638b5e4be181e7fef4bcdc6a80", "bd2051f2144ae6d0940adce2b52066133537b937"),
+            (format!("{}about", "abandon ".repeat(11)),
+             "dbbbc4513159aefeaabb9571ffff26a1d0bf79c7", "98a2bb01e49382d5a50a93371279b5299476ff32"),
+        ]
+    }
+
+    /// The key hash (hex) an `obb1q…` address carries.
+    fn key_hash_of(address: &str) -> String {
+        hex::encode(Address::parse_in(address, FAMILY).unwrap().hash())
+    }
+
+    /// G3-RESTORE: the second test phrase is the 24-word Trezor vector
+    /// "legal winner thank year wave sausage worth useful" three times with
+    /// the last word replaced by "title".
+    #[test]
+    fn g3_test_phrases_are_the_public_bip39_vectors() {
+        let p = g3_phrases();
+        assert_eq!(p[0].0.split(' ').count(), 24);
+        assert_eq!(p[1].0, "legal winner thank year wave sausage worth useful legal winner thank year wave \
+                            sausage worth useful legal winner thank year wave sausage worth title");
+        assert_eq!(p[2].0.split(' ').count(), 12);
+    }
+
+    /// G3-RESTORE: `restore_candidates` derives the key of a phrase under
+    /// BOTH seed rules, shows each address with the name of its rule, and
+    /// unlocks nothing. Under the legacy rule (V1) the key is the one the
+    /// Bloch wallet core derives from the same words (the Genesis-3
+    /// carry-over key); under the BIP39 rule (V2) it is the key this core
+    /// always restored.
+    #[test]
+    #[cfg_attr(miri, ignore = "runs the PQClean ML-DSA-65 and Falcon-1024 key generation")]
+    fn restore_candidates_lists_both_seed_rules_and_unlocks_nothing() {
+        let _session = SESSION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        handle(&json!({"op": "wipe"})).unwrap();
+        for (words, v1_hash, v2_hash) in g3_phrases() {
+            let r = handle(&json!({"op": "restore_candidates", "words": words})).unwrap();
+            let c = r["candidates"].as_array().unwrap();
+            assert_eq!(c.len(), 2, "{r}");
+            // The BIP39 rule first, the legacy rule second.
+            assert_eq!(c[0]["seed_version"], "v2-bip39-sha512");
+            assert_eq!(c[1]["seed_version"], "v1-pbkdf2-sha256");
+            assert_eq!(key_hash_of(c[0]["address"].as_str().unwrap()), v2_hash, "V2 of `{words}`");
+            assert_eq!(key_hash_of(c[1]["address"].as_str().unwrap()), v1_hash, "V1 (the Bloch core) of `{words}`");
+            for cand in c {
+                assert!(cand["address"].as_str().unwrap().starts_with("obb1q"), "{cand}");
+                // enveloped hybrid public key: 4 + 1952 + 1793 bytes
+                assert_eq!(cand["public_key"].as_str().unwrap().len(), 2 * (4 + 1952 + 1793));
+                assert_eq!(cand.as_object().unwrap().len(), 3, "public data only: {cand}");
+            }
+            assert_ne!(c[0]["public_key"], c[1]["public_key"]);
+            // Nothing was unlocked.
+            assert!(handle(&json!({"op": "address"})).unwrap_err().contains("locked"));
+        }
+        // A phrase that is not a BIP39 phrase is refused, not derived.
+        assert!(handle(&json!({"op": "restore_candidates", "words": "abandon ability"})).is_err());
+        assert!(handle(&json!({"op": "restore_candidates"})).unwrap_err().contains("words"));
+    }
+
+    /// G3-RESTORE: `restore` unlocks the key of the seed rule the caller
+    /// NAMES and never picks one itself: without `seed_version` it refuses
+    /// and the wallet stays locked.
+    #[test]
+    #[cfg_attr(miri, ignore = "runs the PQClean ML-DSA-65 and Falcon-1024 key generation")]
+    fn restore_unlocks_only_the_named_seed_rule() {
+        let _session = SESSION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        handle(&json!({"op": "wipe"})).unwrap();
+        let (words, v1_hash, v2_hash) = g3_phrases()[0].clone();
+
+        let err = handle(&json!({"op": "restore", "words": words})).unwrap_err();
+        assert!(err.contains("seed_version") && err.contains("restore_candidates"), "{err}");
+        assert!(handle(&json!({"op": "address"})).unwrap_err().contains("locked"), "a refusal unlocks nothing");
+        for bad in [json!("v3"), json!(""), json!(1), json!(null), json!(["v1"])] {
+            let err = handle(&json!({"op": "restore", "words": words, "seed_version": bad})).unwrap_err();
+            assert!(err.contains("seed"), "{bad}: {err}");
+            assert!(handle(&json!({"op": "address"})).unwrap_err().contains("locked"), "{bad}");
+        }
+
+        for (named, canonical, hash) in [
+            ("v1", "v1-pbkdf2-sha256", v1_hash), ("v1-pbkdf2-sha256", "v1-pbkdf2-sha256", v1_hash),
+            ("v2", "v2-bip39-sha512", v2_hash), ("v2-bip39-sha512", "v2-bip39-sha512", v2_hash),
+        ] {
+            let r = handle(&json!({"op": "restore", "words": words, "seed_version": named})).unwrap();
+            assert_eq!(r["seed_version"], canonical, "{named}");
+            assert_eq!(key_hash_of(r["address"].as_str().unwrap()), hash, "{named}");
+            let shown = handle(&json!({"op": "address"})).unwrap();
+            assert_eq!(shown, json!({"address": r["address"], "network": "mainnet"}));
+            handle(&json!({"op": "wipe"})).unwrap();
+        }
+
+        // The key a legacy-rule restore unlocks signs and exports like any
+        // other: its keystore opens again under the same address.
+        let r = handle(&json!({"op": "restore", "words": words, "seed_version": "v1"})).unwrap();
+        let ks = handle(&json!({"op": "export", "password": "Correct-Horse-9-battery"})).unwrap();
+        handle(&json!({"op": "wipe"})).unwrap();
+        let opened = handle(&json!({"op": "open", "json": ks["keystore"], "password": "Correct-Horse-9-battery"})).unwrap();
+        assert_eq!(opened["address"], r["address"]);
+        assert_eq!(key_hash_of(opened["address"].as_str().unwrap()), v1_hash);
+        handle(&json!({"op": "wipe"})).unwrap();
+    }
+
+    /// G3-RESTORE: the phrase of a `restore_candidates` request is wiped
+    /// like every other secret field, and its answer carries no secret.
+    #[test]
+    #[cfg_attr(miri, ignore = "runs the PQClean ML-DSA-65 and Falcon-1024 key generation")]
+    fn restore_candidates_wipes_the_phrase_and_returns_public_data() {
+        let _session = SESSION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        type Seen = std::rc::Rc<std::cell::RefCell<Vec<(Option<Value>, Value)>>>;
+        let seen: Seen = Default::default();
+        let sink = seen.clone();
+        WIPE_OBSERVER.with(|o| *o.borrow_mut() = Some(Box::new(move |req, out| {
+            sink.borrow_mut().push((req.cloned(), out.clone()));
+        })));
+        let words = g3_phrases()[2].0.clone();
+        let out = call_bytes(serde_json::to_vec(&json!({"op": "restore_candidates", "words": words})).unwrap().as_slice());
+        WIPE_OBSERVER.with(|o| *o.borrow_mut() = None);
+        let answer: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(answer["ok"]["candidates"].as_array().unwrap().len(), 2, "{answer}");
+        assert!(!String::from_utf8_lossy(&out).contains("abandon"), "the answer never echoes the phrase");
+        let seen = seen.borrow();
+        assert_eq!(seen[0].0.as_ref().unwrap()["words"], "", "the request's phrase is wiped");
+    }
+
+    /// G3-RESTORE: an HD wallet file is not a keystore. `open` refuses it
+    /// with a message that names the format, for mainnet and regtest, with
+    /// the right or a wrong password, and unlocks nothing. (The ObenBlock
+    /// tools that do read the file are `gnb-cli addresses`, `newaddress` and
+    /// `importfounder`: `gnb_crypto::hd_wallet::HdWallet::load_bounded`.)
+    #[test]
+    fn open_refuses_an_hd_wallet_file_and_says_what_it_is() {
+        let _guard = SESSION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        handle(&json!({"op": "wipe"})).unwrap();
+        let password = "Correct-Horse-9-battery";
+        let (wallet, _phrase) = gnb_crypto::hd_wallet::HdWallet::create(password, None, false).unwrap();
+        let dir = std::env::temp_dir().join(format!("obb-wasm-hd-refusal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wallet-hd.json");
+        wallet.save(&path).unwrap();
+        let file = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&file).unwrap()["format"], "hd-wallet-v1");
+        // The same file with the addresses a Bloch tool records.
+        let bloch_form = file.replace("\"gnb1q", "\"bloch1q");
+        assert_ne!(bloch_form, file);
+
+        for json in [&file, &bloch_form] {
+            for network in ["mainnet", "regtest"] {
+                for pw in [password, "Another-Horse-9-battery"] {
+                    let err = handle(&json!({"op": "open", "json": json, "password": pw, "network": network})).unwrap_err();
+                    assert!(err.contains("HD wallet") && err.contains("hd-wallet-v1") && err.contains("Nothing was opened"), "{err}");
+                    assert!(handle(&json!({"op": "address"})).is_err(), "no session after a refused open");
+                }
+            }
+        }
+    }
+
+    /// G3-RESTORE, opt-in: a keystore WRITTEN BY A BLOCH TOOL opens in this
+    /// core as the same key. The file is a test fixture of the Bloch wallet's
+    /// own repository (private, so it is not copied here) with a published
+    /// test password; name it through the environment:
+    ///
+    /// ```text
+    /// OBB_G3_KEYSTORE=<file.json> OBB_G3_KEYSTORE_PASSWORD=<test password> \
+    /// OBB_G3_KEYSTORE_KEY_HASH=<the 40 hex digits after bloch1q> \
+    ///   cargo test -p gnb-wallet-wasm -- --ignored a_bloch_made_keystore
+    /// ```
+    ///
+    /// Never run it with a real keystore. The in-tree tests that rewrite an
+    /// address prefix prove the alias rule, not this: only a file a Bloch
+    /// tool wrote proves its KDF parameters, cipher and layout are read.
+    #[test]
+    #[ignore = "needs a Bloch-made TEST FIXTURE keystore: set OBB_G3_KEYSTORE, OBB_G3_KEYSTORE_PASSWORD, OBB_G3_KEYSTORE_KEY_HASH"]
+    fn a_bloch_made_keystore_opens_as_the_same_key() {
+        let _guard = SESSION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+        let json = std::fs::read_to_string(var("OBB_G3_KEYSTORE")).expect("read the fixture keystore");
+        let password = var("OBB_G3_KEYSTORE_PASSWORD");
+        let expected = var("OBB_G3_KEYSTORE_KEY_HASH").to_lowercase();
+        assert!(expected.len() == 40 && expected.bytes().all(|b| b.is_ascii_hexdigit()), "OBB_G3_KEYSTORE_KEY_HASH: 40 hex digits");
+        assert!(json.contains(&format!("bloch1q{expected}")), "the fixture must record the Bloch address of that key hash");
+
+        handle(&json!({"op": "wipe"})).unwrap();
+        let opened = handle(&json!({"op": "open", "json": json, "password": password, "network": "mainnet"})).unwrap();
+        let address = opened["address"].as_str().unwrap();
+        assert!(address.starts_with("obb1q"), "{address}");
+        assert_eq!(key_hash_of(address), expected, "the Bloch key hash");
+        // The address is the hash of the opened public key.
+        let pk = hex::decode(opened["public_key"].as_str().unwrap()).unwrap();
+        let own = gnb_crypto::crypto::address_from_pubkey(&pk, false);
+        assert_eq!(hex::encode(Address::parse(&own).unwrap().hash()), expected);
+        assert_eq!(handle(&json!({"op": "address"})).unwrap()["address"], address);
+        // The key re-exports as an ObenBlock keystore v3 that opens again.
+        let exported = handle(&json!({"op": "export", "password": "Correct-Horse-9-battery"})).unwrap();
+        handle(&json!({"op": "wipe"})).unwrap();
+        let again = handle(&json!({"op": "open", "json": exported["keystore"], "password": "Correct-Horse-9-battery"})).unwrap();
+        assert_eq!(again["address"], address);
+        // A wrong password and the other network are refused.
+        handle(&json!({"op": "wipe"})).unwrap();
+        assert!(handle(&json!({"op": "open", "json": json, "password": format!("{password}x"), "network": "mainnet"})).is_err());
+        assert!(handle(&json!({"op": "open", "json": json, "password": password, "network": "regtest"})).is_err());
+        assert!(handle(&json!({"op": "address"})).is_err());
+    }
+
+    /// G3-RESTORE: the web wallet core opens every single-key wallet file
+    /// version the command-line tools open, as the same key: keystore v2 as
+    /// the Bloch command-line wallet wrote it (the first fixture is such a
+    /// file, byte for byte), keystore v2 with pre-envelope keys, keystore
+    /// v3 and keyfile v1. Fixtures, passwords and provenance:
+    /// crates/gnb-crypto/tests/vectors/keystore-fixtures/KEYSTORE-FIXTURES.md
+    /// (test keys with published passwords; the library test
+    /// `every_keystore_fixture_opens_as_its_key` pins the files' SHA-256).
+    #[test]
+    fn the_web_core_opens_every_keystore_fixture() {
+        let _guard = SESSION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../gnb-crypto/tests/vectors/keystore-fixtures");
+        // (file, password, key hash, public key bytes)
+        let fixtures = [
+            ("bloch-cli-keystore-v2.json", "Testpassword1!", "4c2c19d8ea9945bc1c9799a9ea958df76a3e45a6", 3_749),
+            ("keystore-v2-pre-envelope.json", "Correct-Horse-9-battery", "a6697d0a50b32bc5a69236d060952af33acbba72", 3_745),
+            ("keystore-v3.json", "Correct-Horse-9-battery", "dbbbc4513159aefeaabb9571ffff26a1d0bf79c7", 3_749),
+            ("keyfile-v1.json", "Correct-Horse-9-battery", "98a2bb01e49382d5a50a93371279b5299476ff32", 3_749),
+        ];
+        for (name, password, key_hash, pk_len) in fixtures {
+            let json = std::fs::read_to_string(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            handle(&json!({"op": "wipe"})).unwrap();
+            // Refused: a wrong password, and the other network. Nothing is
+            // unlocked by a refused open.
+            let bad = handle(&json!({"op": "open", "json": json, "password": format!("{password}x"), "network": "mainnet"})).unwrap_err();
+            assert!(bad.starts_with("could not open the wallet"), "{name}: {bad}");
+            assert!(handle(&json!({"op": "open", "json": json, "password": password, "network": "regtest"})).is_err(), "{name}");
+            assert!(handle(&json!({"op": "address"})).is_err(), "{name}: still locked");
+
+            // Opens (mainnet is the page's default network too).
+            let opened = handle(&json!({"op": "open", "json": json, "password": password, "network": "mainnet"})).unwrap();
+            let address = opened["address"].as_str().unwrap().to_string();
+            assert!(address.starts_with("obb1q"), "{name}: {address}");
+            assert_eq!(key_hash_of(&address), key_hash, "{name}");
+            let pk = hex::decode(opened["public_key"].as_str().unwrap()).unwrap();
+            assert_eq!(pk.len(), pk_len, "{name}");
+            let own = gnb_crypto::crypto::address_from_pubkey(&pk, false);
+            assert_eq!(hex::encode(Address::parse(&own).unwrap().hash()), key_hash, "{name}: the address is of the opened public key");
+            assert_eq!(handle(&json!({"op": "address"})).unwrap()["address"], address.as_str(), "{name}");
+            handle(&json!({"op": "wipe"})).unwrap();
+            let by_default = handle(&json!({"op": "open", "json": json, "password": password})).unwrap();
+            assert_eq!(by_default["address"], address.as_str(), "{name}");
+
+            // The opened key leaves as an ObenBlock keystore v3 that opens
+            // again as the same key (what the page offers as a backup).
+            let exported = handle(&json!({"op": "export", "password": "Another-Horse-7-staple"})).unwrap();
+            let keystore = exported["keystore"].as_str().unwrap();
+            assert!(keystore.contains("\"version\": 3"), "{name}");
+            handle(&json!({"op": "wipe"})).unwrap();
+            let again = handle(&json!({"op": "open", "json": keystore, "password": "Another-Horse-7-staple"})).unwrap();
+            assert_eq!(again["address"], address.as_str(), "{name}");
+            assert_eq!(again["public_key"], opened["public_key"], "{name}");
+            handle(&json!({"op": "wipe"})).unwrap();
+        }
     }
 
     #[test]
