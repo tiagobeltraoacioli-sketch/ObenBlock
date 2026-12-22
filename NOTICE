@@ -1,0 +1,88 @@
+ObenBlock
+Copyright (c) 2026 The ObenBlock developers
+
+This file says where the parts of this repository come from and under which
+license each was received. It replaces no notice: the names of earlier
+holders and authors in upstream files stay as they are.
+
+
+1. Derived from the Bloch node: AGPL-3.0-or-later
+
+This repository began on 2026-10-08 as a fork of the Bloch node (the
+"Bloch-SIS" implementation of the Bloch protocol, whose Genesis-3 ledger the
+genesis of this chain carries over). That implementation was licensed to the
+public under the GNU Affero General Public License, version 3 or any later
+version (text: LICENSE). What derives from it stays under that license:
+
+  node/                        the full node and its command-line programs
+  crates/gnb-crypto/           cryptography, wallet and transaction library;
+                               its manifest still names "Bloch-SIS Protocol"
+                               and the Bloch repository, as received
+  crates/coherence-core/       shielded-pool primitives
+
+Written in this repository on top of that code, under the same license:
+
+  crates/gnb-secret/, crates/gnb-wallet-wasm/, node/fuzz/
+
+The copyright in the Bloch code belongs to its authors, as named in the Bloch
+repository's own AUTHORS and LICENSE files. Those names are not repeated here
+and are not replaced by the line at the top of this file, which covers the
+work done in this repository.
+
+  tools/obenblock-stratum/     a port of the Bloch pool proxy, which was
+                               AGPL-3.0-or-later when it was ported. The
+                               manifest here says "MIT OR Apache-2.0". Until
+                               the holder of the Bloch pool proxy confirms
+                               that grant in writing, treat this tool as
+                               AGPL-3.0-or-later.
+  genesis/bloch-g3-carryover.tsv.gz
+                               the Bloch Genesis-3 terminal snapshot: data
+                               read from the Bloch chain.
+  brand/                       the marks are derived from the Bloch Inc
+                               wordmark (brand/README.md).
+
+
+2. Written for this project: MIT OR Apache-2.0
+
+  crates/gnb-smh/, rust/, reference/, analysis/     (README.md, "License")
+  tools/relsig/, audit/consistency/                 (their manifests)
+
+Copyright (c) 2026 The ObenBlock developers. Texts: LICENSE-MIT and
+LICENSE-APACHE. Until 2026-12-22 LICENSE-MIT named the same authors under the
+project's earlier name.
+
+audit/consistency/ contains line-for-line ports of consensus routines of
+Bitcoin Core and of Bitcoin Cash Node, and uses Bitcoin Core's test vectors
+(its manifest and src/lib.rs cite each one). Both projects are under the MIT
+license; the copyright in the ported routines is theirs.
+
+
+3. Third-party code and data, under their own terms
+
+  crates/pqcrypto-internals/   a fork of rustpq/pqcrypto, version 0.2.11,
+                               MIT OR Apache-2.0. Its LICENSE-MIT,
+                               LICENSE-APACHE and NOTICE, and the notices in
+                               its C sources, are unchanged.
+  crates/*/tests/vectors/, tools/relsig/tests/vectors/
+                               test vectors of the NIST ACVP-Server, the
+                               NIST KEM submissions, the Falcon round-3
+                               submission and Project Wycheproof. Each set
+                               has a *-PROVENANCE.md file next to it.
+  site/assets/fonts.css        Poppins, Figtree and JetBrains Mono, embedded;
+                               SIL Open Font License 1.1.
+  Dependencies                 fetched by Cargo under their own licenses
+                               (Cargo.lock; policy in deny.toml).
+
+
+4. Everything else
+
+A path that names no license (docs/, site/, deploy/, worker/, brand/,
+scripts/, test/, genesis/, tools/ponte/, tools/release/ and the files at the
+root) is under the root LICENSE, AGPL-3.0-or-later. The OBIPs in docs/obip/
+are under the BSD 2-clause license (docs/obip/LICENSE).
+
+
+5. New files
+
+A new source file carries an SPDX-License-Identifier line that matches the
+part of the tree it is in. It needs no holder line.
