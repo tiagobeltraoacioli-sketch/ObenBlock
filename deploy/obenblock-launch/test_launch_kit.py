@@ -1313,6 +1313,33 @@ class TimingModel(unittest.TestCase):
         self.assertEqual(first_blocks.subsidy_sat(5760), 8_561_643)
         self.assertEqual(first_blocks.subsidy_sat(1), 8_561_643 // 5760)
 
+    def test_the_test_network_launch_bits_are_its_stated_hashrate(self):
+        # core::pow_scheme: the public test network has its own launch bits,
+        # the consensus rule at 1.1 GH/s (the lower estimate of the hosts'
+        # CPU miners; changeable until that network's genesis is mined).
+        # Mainnet's are untouched: still the rule at 1 EH/s.
+        src = rd(os.path.join(REPO, "crates/gnb-crypto/src/core/pow_scheme.rs"))
+        const = lambda name, ty: re.search(  # noqa: E731
+            r"pub const %s: %s = ([0-9A-Fa-fx_]+);" % (name, ty), src)
+        rate = int(const("TESTNET_LAUNCH_HASHRATE_HPS", "u128").group(1).replace("_", ""), 0)
+        bits = int(const("OBB_TESTNET_LAUNCH_BITS", "u32").group(1).replace("_", ""), 0)
+        self.assertEqual((rate, bits), (1_100_000_000, 0x1C21518B))
+        self.assertEqual(first_blocks.bits_for_rate(rate), bits)
+        self.assertEqual(int(const("OBB_LAUNCH_BITS", "u32").group(1).replace("_", ""), 0), 0x19009D69)
+        self.assertEqual(first_blocks.bits_for_rate(1e18), 0x19009D69)
+        # Harder than difficulty 1, far easier than mainnet's launch bits.
+        work = first_blocks.work_of_bits(bits)
+        self.assertTrue(first_blocks.LIMIT_WORK < work < first_blocks.LAUNCH_WORK)
+        self.assertTrue(rate * 30 <= work < rate * 30 * (1 + 2 ** -14), work)
+        # With the stated hashrate present, block 1 comes within a minute
+        # and the first 60-block slot in about half an hour; with the
+        # mainnet bits the same hashrate waits for hours.
+        first_blocks.random.seed(5)
+        m = first_blocks.simulate(rate, 0, 40, (1, 60), work)
+        self.assertLess(m[1], 60)
+        self.assertTrue(22 * 60 < m[60] < 40 * 60, m)
+        self.assertGreater(first_blocks.simulate(rate, 0, 40, (1,))[1], 5 * 3600)
+
     def test_bits_sized_for_the_hashrate_present_start_on_schedule(self):
         # The 10-26 launch: 1 EH/s bits against CPU hashrate, block 1 after
         # hours. With bits sized for the hashrate that is there: seconds,

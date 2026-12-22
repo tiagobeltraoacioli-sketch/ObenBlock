@@ -32,7 +32,9 @@
 //!   and its id is a SHA-256d over a tagged, longer-than-80-byte preimage, so
 //!   it can never equal the id of a valid header;
 //! * launch bits are `target_to_bits(floor(2^256 / (LAUNCH_HASHRATE_HPS * 30)) - 1)`,
-//!   pinned as [`OBB_LAUNCH_BITS`].
+//!   pinned as [`OBB_LAUNCH_BITS`]; they are a constant per network, and the
+//!   public test network has its own by the same rule
+//!   ([`OBB_TESTNET_LAUNCH_BITS`], from [`TESTNET_LAUNCH_HASHRATE_HPS`]).
 
 use std::sync::OnceLock;
 
@@ -53,6 +55,18 @@ pub const LAUNCH_HASHRATE_HPS: u128 = 1_000_000_000_000_000_000;
 /// [`LAUNCH_HASHRATE_HPS`] at 30 s blocks, rounded down by the compact
 /// encoding (work 30,000,392,575,492,696,099, about 1 EH/s).
 pub const OBB_LAUNCH_BITS: u32 = 0x1900_9D69;
+/// SHA-256d hashrate the launch difficulty of the ObenBlock public test
+/// network assumes: 1.1 GH/s, the lower estimate of the CPU miners of its
+/// hosts. An estimate until a bench on a host; the value and
+/// [`OBB_TESTNET_LAUNCH_BITS`] may change until that network's genesis is
+/// mined, and not after.
+pub const TESTNET_LAUNCH_HASHRATE_HPS: u128 = 1_100_000_000;
+/// ASERT anchor bits of the ObenBlock public test network: the target of
+/// [`TESTNET_LAUNCH_HASHRATE_HPS`] at 30 s blocks by the same rule as
+/// [`OBB_LAUNCH_BITS`] (work 33,000,006,886, about 1.1 GH/s). Launch bits
+/// are a constant per network: mainnet has [`OBB_LAUNCH_BITS`], regtest its
+/// pow limit, the test network this.
+pub const OBB_TESTNET_LAUNCH_BITS: u32 = 0x1C21_518B;
 /// Block version; BIP 320 lets miners roll bits 13 to 28 on top of it.
 pub const OBB_BLOCK_VERSION: u32 = 0x2000_0000;
 /// Slow start (§4.2): the subsidy ramps from 0 to full over these blocks.
@@ -78,6 +92,18 @@ impl Sha256dParams {
         Sha256dParams {
             pow_limit_bits: OBB_POW_LIMIT_BITS,
             genesis_bits: OBB_LAUNCH_BITS,
+            genesis_timestamp,
+            block_version: OBB_BLOCK_VERSION,
+        }
+    }
+
+    /// The ObenBlock public test network with the timestamp of its genesis
+    /// block: mainnet's pow limit and block version, its own launch bits
+    /// ([`OBB_TESTNET_LAUNCH_BITS`]).
+    pub const fn obenblock_testnet(genesis_timestamp: u64) -> Self {
+        Sha256dParams {
+            pow_limit_bits: OBB_POW_LIMIT_BITS,
+            genesis_bits: OBB_TESTNET_LAUNCH_BITS,
             genesis_timestamp,
             block_version: OBB_BLOCK_VERSION,
         }
@@ -434,6 +460,50 @@ mod tests {
         assert!(difficulty::is_canonical_bits(OBB_LAUNCH_BITS));
         assert_eq!(sha256d_block_work(OBB_LAUNCH_BITS), 30_000_392_575_492_696_099);
         assert!(difficulty::bits_to_target(OBB_LAUNCH_BITS) < difficulty::bits_to_target(OBB_POW_LIMIT_BITS));
+    }
+
+    /// Launch bits are a constant per network. The test network's are the
+    /// rule at its stated hashrate; mainnet's are not touched by them.
+    #[test]
+    fn testnet_launch_bits_are_their_stated_hashrate() {
+        let t = sha256d::target_for_hashes(TESTNET_LAUNCH_HASHRATE_HPS, TARGET_BLOCK_TIME);
+        assert_eq!(difficulty::target_to_bits(&t), OBB_TESTNET_LAUNCH_BITS);
+        assert_eq!(OBB_TESTNET_LAUNCH_BITS, 0x1C21_518B);
+        assert_eq!(TESTNET_LAUNCH_HASHRATE_HPS, 1_100_000_000);
+        assert!(difficulty::is_canonical_bits(OBB_TESTNET_LAUNCH_BITS));
+        // The work of one block is the stated hashrate for 30 s, rounded up
+        // by the compact encoding by less than 2^-14.
+        let work = sha256d_block_work(OBB_TESTNET_LAUNCH_BITS);
+        let want = TESTNET_LAUNCH_HASHRATE_HPS * TARGET_BLOCK_TIME as u128;
+        assert_eq!(work, 33_000_006_886);
+        assert!(work >= want && work < want + (want >> 14), "{work}");
+        // Harder than difficulty 1 (the pow limit), far easier than mainnet.
+        let target = |bits| difficulty::bits_to_target(bits);
+        assert!(target(OBB_TESTNET_LAUNCH_BITS) < target(OBB_POW_LIMIT_BITS));
+        assert!(target(OBB_LAUNCH_BITS) < target(OBB_TESTNET_LAUNCH_BITS));
+        // Mainnet's value does not move with it.
+        assert_eq!(OBB_LAUNCH_BITS, 0x1900_9D69);
+        assert_eq!(LAUNCH_HASHRATE_HPS, 1_000_000_000_000_000_000);
+
+        // The parameters: mainnet's limit and version, its own anchor.
+        let p = Sha256dParams::obenblock_testnet(1_800_000_000);
+        let m = Sha256dParams::obenblock_mainnet(1_800_000_000);
+        assert_eq!((p.pow_limit_bits, p.block_version, p.genesis_timestamp), (m.pow_limit_bits, m.block_version, m.genesis_timestamp));
+        assert_eq!((p.genesis_bits, m.genesis_bits), (OBB_TESTNET_LAUNCH_BITS, OBB_LAUNCH_BITS));
+        // ASERT starts at the anchor and holds it on schedule; one half-life
+        // behind doubles the target; far behind stops at the pow limit.
+        assert_eq!(p.expected_bits(p.genesis_timestamp, 1).unwrap(), OBB_TESTNET_LAUNCH_BITS);
+        assert_eq!(p.expected_bits(p.genesis_timestamp + 30 * 99, 100).unwrap(), OBB_TESTNET_LAUNCH_BITS);
+        let late = p.expected_bits(p.genesis_timestamp + 7_200, 1).unwrap();
+        let want = difficulty::target_to_bits(&Target(
+            (primitive_types::U256::from_big_endian(&difficulty::bits_to_target(OBB_TESTNET_LAUNCH_BITS).0) << 1).to_big_endian(),
+        ));
+        assert_eq!(late, want);
+        assert_eq!(p.expected_bits(p.genesis_timestamp + 10_000_000, 1).unwrap(), OBB_POW_LIMIT_BITS);
+        // A header at the anchor bits needs the anchor's work: one mined at
+        // the regtest limit is refused under these parameters.
+        let easy = mined(header(vec![], OBB_REGTEST_POW_LIMIT_BITS, 0), &Sha256dParams::obenblock_regtest(1_800_000_000));
+        assert!(check_sha256d_pow(&easy, &p).is_err());
     }
 
     #[test]
