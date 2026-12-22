@@ -161,6 +161,44 @@ Regtest locks the same allocation on a test key that anyone can derive
 (`vesting::OBB_REGTEST_FOUNDER_TEST_SEED`), so tests and local networks can
 spend the tranches after their heights.
 
+## Open blockers
+
+With the founder key written, the latch on that key no longer refuses the
+search of the mainnet genesis. Its successor is a list in the source,
+`OBB_MAINNET_GENESIS_BLOCKERS` in `crates/gnb-crypto/src/core/genesis.rs`:
+each entry is a short name and one line that says what is missing. While
+the list is not empty:
+
+- `gnb-mine-genesis --chain obenblock` exits with status 2 and prints every
+  entry (`genesis::mining_refusal`);
+- the kit's genesis step stops on the operator's machine, before any host
+  is contacted, and `host/genesis-build.sh` stops before the search
+  (`deploy/obenblock-launch/lib/genesis_blockers.py` reads the list; a list
+  it cannot read is refused, never taken as empty).
+
+A rehearsal of the search (`--rehearsal`), regtest and any test network are
+not concerned. A node is refused as before by the launch placeholder alone.
+
+The entries on 2026-12-22:
+
+| Name | What is missing |
+|---|---|
+| `base-fee-rule-r0` | the base fee rule R0 (the value sent to others is the net gain per script) is not in the rules |
+| `bridge-vault-set` | the bridge vault set and its exit fee rule are not in the rules, and the genesis does not commit to the set |
+| `growth-cap-floor` | the growth-cap floor of the confirmations design is not in the rules |
+| `handoff-rule` | the handoff rule of the confirmations design is not in the rules |
+| `activation-mechanism` | the activation mechanism for later rule changes (OBIP-1) is not in the node |
+| `mainnet-launch-bits` | the mainnet launch bits are still sized for 1 EH/s, not for the hashrate present at block zero |
+| `owner-keycheck` | the owner's offline `keycheck` of the founder keystore on the final binary is not recorded |
+| `second-design-review` | the second review pass of the designs is not done |
+
+An entry is removed in the commit that closes it, together with its line in
+the tests that pin the list (`the_open_blockers_of_the_mainnet_genesis_are_these`
+in `core/genesis.rs`, `OPEN_MAINNET_GENESIS_BLOCKERS` in
+`node/tests/obb_founder_vesting.rs`, `GenesisBlockers.NAMES` in the kit
+test) and its row here. Emptying the list is therefore a change in three
+tests, which a reviewer sees; the list is not a switch a release can flip.
+
 ## Rules from height 0
 
 A process running ObenBlock reaches none of GnB's legacy regimes:
@@ -186,7 +224,8 @@ A process running ObenBlock reaches none of GnB's legacy regimes:
 Until the launch constants are pasted, a node refuses to start ObenBlock
 mainnet and prints the command below.
 
-0. The founder public key must be set first ("Founder key" above).
+0. The founder public key must be set first ("Founder key" above). The list of
+   open blockers must be empty ("Open blockers" above).
 1. Fix the launch time `T` in Unix seconds. It must fit in a `u32` and
    should be the real launch moment. It is also the ASERT anchor time: the
    schedule height at time `t` is `(t - T) / 30`.

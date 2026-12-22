@@ -133,6 +133,15 @@ rotation of step 8.
    this software opens the keystore and signs with that key. With the key
    written, step 5 of `rehearse-regtest.sh` (a node booting on the
    rehearsal mainnet genesis) is no longer skipped; it has not run yet.
+
+   **Since the key is written, the genesis step has a second latch.** The
+   source lists the open blockers of the mainnet genesis
+   (`OBB_MAINNET_GENESIS_BLOCKERS`; docs/OBENBLOCK-GENESIS.md, "Open
+   blockers"). While one is open, `./obb-launch.sh genesis` stops here,
+   before any host is contacted, with the names; `host/genesis-build.sh`
+   and `gnb-mine-genesis` refuse the same on the build host. An entry is
+   closed in the source, with its tests; the kit has no option that skips
+   the check. The rehearsal below runs either way.
 5. Rehearse the genesis step. It runs on a scratch copy at the documented
    rehearsal time and never touches `SRC_DIR`:
 

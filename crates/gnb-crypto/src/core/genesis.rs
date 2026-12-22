@@ -396,22 +396,105 @@ fn cap_in_millions() -> String {
     }
 }
 
-/// Why `gnb-mine-genesis` must not mine the genesis of `id` now: the founder
-/// public key of its ledger is pending (`vesting::founder_key_pending`), so
-/// no node could build the ledger the mined genesis commits to. `None` when
-/// the key is set, and for a `rehearsal` (the search of the template, whose
-/// result launches nothing while the key is pending).
+/// One open blocker of a mainnet genesis: a short name and, in one line,
+/// what is missing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GenesisBlocker {
+    pub name: &'static str,
+    pub reason: &'static str,
+}
+
+/// What is still open before the ObenBlock mainnet genesis may be mined
+/// (decided on 2026-12-22, the day the founder public key was written and
+/// the latch on that key stopped refusing). While this list is not empty
+/// [`mining_refusal`] refuses the search of the mainnet genesis and names
+/// every entry.
+///
+/// An entry leaves the list in the commit that closes it, together with its
+/// line in the two tests that pin the list
+/// (`the_open_blockers_of_the_mainnet_genesis_are_these` here and
+/// `OPEN_MAINNET_GENESIS_BLOCKERS` in `node/tests/obb_founder_vesting.rs`):
+/// emptying the list is a change a reviewer sees in a test. Regtest, a test
+/// network and a `--rehearsal` of the search are not concerned.
+pub const OBB_MAINNET_GENESIS_BLOCKERS: &[GenesisBlocker] = &[
+    GenesisBlocker {
+        name: "base-fee-rule-r0",
+        reason: "the base fee rule R0 (the value sent to others is the net gain per script) is not in the rules",
+    },
+    GenesisBlocker {
+        name: "bridge-vault-set",
+        reason: "the bridge vault set and its exit fee rule are not in the rules, and the genesis does not commit to the set",
+    },
+    GenesisBlocker {
+        name: "growth-cap-floor",
+        reason: "the growth-cap floor of the confirmations design is not in the rules",
+    },
+    GenesisBlocker {
+        name: "handoff-rule",
+        reason: "the handoff rule of the confirmations design is not in the rules",
+    },
+    GenesisBlocker {
+        name: "activation-mechanism",
+        reason: "the activation mechanism for later rule changes (OBIP-1) is not in the node",
+    },
+    GenesisBlocker {
+        name: "mainnet-launch-bits",
+        reason: "the mainnet launch bits are still sized for 1 EH/s, not for the hashrate present at block zero",
+    },
+    GenesisBlocker {
+        name: "owner-keycheck",
+        reason: "the owner's offline keycheck of the founder keystore on the final binary is not recorded",
+    },
+    GenesisBlocker {
+        name: "second-design-review",
+        reason: "the second review pass of the designs is not done",
+    },
+];
+
+/// The open blockers of the genesis of `id`: [`OBB_MAINNET_GENESIS_BLOCKERS`]
+/// for ObenBlock mainnet, none for any other network.
+pub const fn genesis_blockers(id: ChainId) -> &'static [GenesisBlocker] {
+    match id {
+        ChainId::ObenBlockMainnet => OBB_MAINNET_GENESIS_BLOCKERS,
+        ChainId::Mainnet | ChainId::Testnet | ChainId::ObenBlockRegtest => &[],
+    }
+}
+
+/// Why `gnb-mine-genesis` must not mine the genesis of `id` now. Two
+/// latches, either one enough:
+///
+/// * the founder public key of its ledger is pending
+///   (`vesting::founder_key_pending`), so no node could build the ledger the
+///   mined genesis commits to;
+/// * the network has open blockers ([`genesis_blockers`]): the successor of
+///   the first latch, which stopped refusing when the key was written.
+///
+/// `None` when neither holds, and for a `rehearsal` (the search of the
+/// template, whose result launches nothing).
 pub fn mining_refusal(id: ChainId, rehearsal: bool) -> Option<String> {
-    if rehearsal || !super::vesting::founder_key_pending(id) {
+    if rehearsal {
         return None;
     }
-    Some(format!(
+    let key = super::vesting::founder_key_pending(id).then(|| format!(
         "the founder public key of the {} genesis ledger is not set (the key file holds {}): the genesis is not \
          mined before it. Print the key with `gnb-cli --chain obenblock --mainnet pubkey <keystore.json>` and write it with \
          deploy/obenblock-launch/lib/apply_founder_key.py (docs/OBENBLOCK-GENESIS.md, \"Founder key\"). \
          A rehearsal of the search takes --rehearsal",
         id.params().network_name, super::vesting::FOUNDER_KEY_PENDING,
-    ))
+    ));
+    let blockers = genesis_blockers(id);
+    let open = (!blockers.is_empty()).then(|| format!(
+        "the {} genesis is not mined while {} blocker(s) are open (OBB_MAINNET_GENESIS_BLOCKERS in \
+         crates/gnb-crypto/src/core/genesis.rs; docs/OBENBLOCK-GENESIS.md, \"Open blockers\"): {}. \
+         A rehearsal of the search takes --rehearsal",
+        id.params().network_name, blockers.len(),
+        blockers.iter().map(|b| format!("[{}] {}", b.name, b.reason)).collect::<Vec<_>>().join("; "),
+    ));
+    match (key, open) {
+        (None, None) => None,
+        (Some(why), None) | (None, Some(why)) => Some(why),
+        (Some(key), Some(open)) => Some(format!("{key}. Also: {open}")),
+    }
 }
 
 /// Audit round 6, M-1. The genesis text of `id` names the ledger this binary
@@ -540,6 +623,69 @@ mod tests {
         assert_eq!((r.genesis_bits, r.pow_limit_bits), (OBB_REGTEST_POW_LIMIT_BITS, OBB_REGTEST_POW_LIMIT_BITS));
     }
 
+    /// The successor latch (2026-12-22): the search of the ObenBlock mainnet
+    /// genesis is refused while a blocker is open, the refusal names every
+    /// entry, and nothing else is touched: a rehearsal, regtest and GnB.
+    #[test]
+    fn the_mainnet_genesis_search_is_refused_while_blockers_are_open() {
+        let open = genesis_blockers(ChainId::ObenBlockMainnet);
+        assert_eq!(open, OBB_MAINNET_GENESIS_BLOCKERS);
+        assert!(!open.is_empty(), "the list is emptied by the launch decision, with this test and the two pins");
+        let why = mining_refusal(ChainId::ObenBlockMainnet, false).expect("the mainnet genesis search is refused");
+        for b in open {
+            assert!(why.contains(&format!("[{}] {}", b.name, b.reason)), "{} is named with its reason: {why}", b.name);
+        }
+        assert!(why.contains(&format!("{} blocker(s) are open", open.len())), "{why}");
+        assert!(why.contains("OBB_MAINNET_GENESIS_BLOCKERS") && why.contains("--rehearsal") && why.contains("mainnet"), "{why}");
+        // The key is set, so the refusal is about the blockers alone.
+        assert_eq!(why.contains(vesting::FOUNDER_KEY_PENDING), vesting::founder_key_pending(ChainId::ObenBlockMainnet));
+        // Not touched: a rehearsal of the search, and every other network.
+        assert_eq!(mining_refusal(ChainId::ObenBlockMainnet, true), None);
+        for id in ChainId::ALL {
+            if id == ChainId::ObenBlockMainnet {
+                continue;
+            }
+            assert!(genesis_blockers(id).is_empty(), "{id:?} has no blocker list");
+            for rehearsal in [false, true] {
+                assert_eq!(mining_refusal(id, rehearsal), None, "{id:?}");
+            }
+        }
+        // The latch is on the search only: what a node is told is unchanged.
+        let node = launch_refusal(ChainId::ObenBlockMainnet);
+        assert!(node.is_none_or(|w| !w.contains("OBB_MAINNET_GENESIS_BLOCKERS")));
+    }
+
+    /// The list, entry by entry. An entry is removed here in the commit
+    /// that closes it (and in `OPEN_MAINNET_GENESIS_BLOCKERS` of
+    /// `node/tests/obb_founder_vesting.rs`), and nowhere else: emptying the
+    /// list without touching this test fails it.
+    #[test]
+    fn the_open_blockers_of_the_mainnet_genesis_are_these() {
+        let names: Vec<&str> = OBB_MAINNET_GENESIS_BLOCKERS.iter().map(|b| b.name).collect();
+        assert_eq!(names, [
+            "base-fee-rule-r0",
+            "bridge-vault-set",
+            "growth-cap-floor",
+            "handoff-rule",
+            "activation-mechanism",
+            "mainnet-launch-bits",
+            "owner-keycheck",
+            "second-design-review",
+        ]);
+        for (i, b) in OBB_MAINNET_GENESIS_BLOCKERS.iter().enumerate() {
+            // A name is a short lower-case slug, used once.
+            assert!(!b.name.is_empty() && b.name.len() <= 32
+                && b.name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'), "{}", b.name);
+            assert!(OBB_MAINNET_GENESIS_BLOCKERS[..i].iter().all(|o| o.name != b.name), "{} twice", b.name);
+            // A reason is one line that says what is missing.
+            assert!(b.reason.len() >= 20 && b.reason.len() <= 160 && !b.reason.contains('\n') && !b.reason.ends_with('.'),
+                "{}: {:?}", b.name, b.reason);
+        }
+        // The mainnet launch bits are a listed blocker: they are still the
+        // 1 EH/s value, and this round does not change them.
+        assert_eq!(OBB_LAUNCH_BITS, 0x1900_9D69);
+    }
+
     /// Until the launch the mainnet genesis is a placeholder and the node is
     /// told how to mine it; regtest is mined.
     #[test]
@@ -553,13 +699,17 @@ mod tests {
             assert_ne!(m.expected_hash, [0u8; 32], "a launched genesis pins its hash");
             assert!(u32::try_from(m.timestamp).is_ok() && u32::try_from(m.nonce).is_ok());
         }
-        // The miner refuses the mainnet genesis exactly while the key is
-        // pending, a rehearsal is never refused, and regtest never is.
+        // The miner refuses the mainnet genesis while the key is pending or
+        // a blocker is open (the successor latch), a rehearsal is never
+        // refused, and regtest never is.
         let pending = vesting::founder_key_pending(ChainId::ObenBlockMainnet);
-        assert_eq!(mining_refusal(ChainId::ObenBlockMainnet, false).is_some(), pending);
+        let open = genesis_blockers(ChainId::ObenBlockMainnet);
+        assert_eq!(mining_refusal(ChainId::ObenBlockMainnet, false).is_some(), pending || !open.is_empty());
         if let Some(why) = mining_refusal(ChainId::ObenBlockMainnet, false) {
-            assert!(why.contains(vesting::FOUNDER_KEY_PENDING) && why.contains("--rehearsal")
-                    && why.contains("gnb-cli --chain obenblock --mainnet pubkey <keystore.json>"), "{why}");
+            assert!(why.contains("--rehearsal"), "{why}");
+            assert_eq!(why.contains(vesting::FOUNDER_KEY_PENDING), pending, "{why}");
+            assert_eq!(why.contains("gnb-cli --chain obenblock --mainnet pubkey <keystore.json>"), pending, "{why}");
+            assert_eq!(why.contains("OBB_MAINNET_GENESIS_BLOCKERS"), !open.is_empty(), "{why}");
         }
         assert_eq!(mining_refusal(ChainId::ObenBlockMainnet, true), None);
         for rehearsal in [false, true] {

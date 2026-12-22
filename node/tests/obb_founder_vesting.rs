@@ -402,12 +402,28 @@ fn a_tranche_locked_to_a_raw_key_is_spent_by_its_pre_envelope_keystore() {
     }
 }
 
+/// The open blockers of the ObenBlock mainnet genesis, as this test expects
+/// them. The list in the source is `genesis::OBB_MAINNET_GENESIS_BLOCKERS`;
+/// an entry is removed there and here in the commit that closes it, so that
+/// emptying the list is a change in a test as well as in the list.
+const OPEN_MAINNET_GENESIS_BLOCKERS: [&str; 8] = [
+    "base-fee-rule-r0",
+    "bridge-vault-set",
+    "growth-cap-floor",
+    "handoff-rule",
+    "activation-mechanism",
+    "mainnet-launch-bits",
+    "owner-keycheck",
+    "second-design-review",
+];
+
 /// `gnb-mine-genesis`: the regtest genesis in the tree is what the tool
 /// finds with one thread (the smallest nonce), and the tool refuses the
 /// ObenBlock mainnet genesis while the founder public key is pending.
-/// The key was written on 2026-12-22: since then nothing refuses the search
-/// of the mainnet genesis (`mining_refusal` is `None`), and what keeps a
-/// mainnet node from starting is the launch placeholder genesis alone.
+/// The key was written on 2026-12-22. For a few hours nothing refused the
+/// search of the mainnet genesis; since the successor latch the tool
+/// refuses it while a blocker is open, and names each one. What keeps a
+/// mainnet node from starting is still the launch placeholder genesis.
 #[test]
 fn the_genesis_miner_follows_the_founder_key() {
     use gnb::core::genesis::{self, OBB_REGTEST_GENESIS_NONCE};
@@ -429,9 +445,42 @@ fn the_genesis_miner_follows_the_founder_key() {
         assert!(!text.contains("genesis search") && !text.contains("Found in"), "nothing was searched: {text}");
         assert!(genesis::launch_refusal(ChainId::ObenBlockMainnet).is_some());
     } else {
-        // The key is set: nothing refuses the search (not run here: it is
-        // 2^32 SHA-256d).
-        assert_eq!(genesis::mining_refusal(ChainId::ObenBlockMainnet, false), None);
+        // The key is set (2026-12-22). The successor of that latch: the
+        // search of the mainnet genesis is refused while the list of open
+        // blockers in the source is not empty
+        // (`genesis::OBB_MAINNET_GENESIS_BLOCKERS`), and the refusal names
+        // every entry. The wait is bounded: a miner that nothing refuses
+        // starts 2^32 SHA-256d, and is stopped here.
+        let mut child = std::process::Command::new(exe)
+            .args(["--chain", "obenblock", "--timestamp", "1792281600", "--threads", "1"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("gnb-mine-genesis runs");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                let _ = child.wait();
+                panic!("the search of the mainnet genesis started: nothing refused it");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let out = child.wait_with_output().unwrap();
+        let (text, err) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(2), "{text}{err}");
+        for name in OPEN_MAINNET_GENESIS_BLOCKERS {
+            assert!(err.contains(&format!("[{name}]")), "the refusal names {name}: {err}");
+        }
+        assert!(err.contains("OBB_MAINNET_GENESIS_BLOCKERS") && err.contains("--rehearsal"), "{err}");
+        // The names expected here are the list in the source, no more and no less.
+        let listed: Vec<&str> = genesis::genesis_blockers(ChainId::ObenBlockMainnet).iter().map(|b| b.name).collect();
+        assert_eq!(listed, OPEN_MAINNET_GENESIS_BLOCKERS);
+        assert!(genesis::genesis_blockers(ChainId::ObenBlockRegtest).is_empty());
+        assert!(!err.contains(vesting::FOUNDER_KEY_PENDING), "the key is not what is missing: {err}");
+        assert!(!text.contains("genesis search") && !text.contains("Found in"), "nothing was searched: {text}");
+        // A node is still refused by the launch placeholder, as before.
+        assert!(genesis::launch_refusal(ChainId::ObenBlockMainnet).is_some());
     }
     // GnB has no rehearsal.
     let out = run(&["--rehearsal"]);

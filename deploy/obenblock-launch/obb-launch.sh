@@ -165,6 +165,15 @@ step_genesis() {
       set\ *) ;;
       *) kit_die "the founder public key of the genesis ledger is not set in SRC_DIR: run 'obb-launch.sh founder-key <file>' and commit it first (docs/OBENBLOCK-GENESIS.md, Founder key)" ;;
     esac
+    # The successor of the founder-key latch: the mainnet genesis is not
+    # mined while the source lists an open blocker (mining_refusal in
+    # core/genesis.rs refuses the same on the build host). A list this kit
+    # cannot read is refused too. Only the rehearsal passes.
+    local blockers
+    blockers=$(python3 -I "$KIT_DIR/lib/genesis_blockers.py" status "$src") \
+      || kit_die "the open blockers of the mainnet genesis cannot be read from SRC_DIR (OBB_MAINNET_GENESIS_BLOCKERS in core/genesis.rs)"
+    [ "$blockers" = none ] \
+      || kit_die "the mainnet genesis has open blockers in SRC_DIR ($blockers): it is not mined before each is closed in the source (docs/OBENBLOCK-GENESIS.md, Open blockers). 'genesis --rehearsal' runs"
     local now; now=$(date -u +%s)
     if [ "$ts" -gt $((now + 600)) ]; then
       kit_log "WARNING: LAUNCH_TS is $(( (ts - now) / 60 )) min in the future: no block can be mined before LAUNCH_TS - 600 s"

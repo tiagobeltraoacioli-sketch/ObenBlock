@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.join(REPO, "reference"))
 
 import apply_genesis  # noqa: E402
 import apply_founder_key  # noqa: E402
+import genesis_blockers  # noqa: E402
 import site_launch  # noqa: E402,F401
 import first_blocks  # noqa: E402
 import obb_address  # noqa: E402
@@ -300,6 +301,156 @@ class ApplyFounderKey(unittest.TestCase):
         tool = rd(os.path.join(KIT, "lib/apply_founder_key.py"))
         for word in ("getpass", "GNB_WALLET_PASSWORD", "secret_key", "decrypt"):
             self.assertNotIn(word, tool)
+
+
+class GenesisBlockers(unittest.TestCase):
+    """The successor of the founder-key latch: while the source lists an open
+    blocker of the mainnet genesis, the genesis step stops on this machine,
+    before any host is contacted, and the host script stops before the
+    search. ssh, scp and rsync are stand-ins that record their arguments."""
+    NAMES = ["base-fee-rule-r0", "bridge-vault-set", "growth-cap-floor", "handoff-rule", "activation-mechanism",
+             "mainnet-launch-bits", "owner-keycheck", "second-design-review"]
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.bin = os.path.join(self.tmp, "bin")
+        os.mkdir(self.bin)
+        for tool in ("ssh", "scp", "rsync"):
+            wr(os.path.join(self.bin, tool), FAKE_REMOTE)
+            os.chmod(os.path.join(self.bin, tool), 0o755)
+        self.remote_log = os.path.join(self.tmp, "remote.log")
+        # A scratch tree with what the genesis step reads on this machine:
+        # the placeholder genesis and the founder key, set, as the
+        # repository has them.
+        self.src = os.path.join(self.tmp, "src")
+        copy_genesis_files(self.src)
+        for rel in (apply_founder_key.VESTING_RS, apply_founder_key.VESTING_JSON):
+            os.makedirs(os.path.dirname(os.path.join(self.src, rel)), exist_ok=True)
+            shutil.copy(os.path.join(REPO, rel), os.path.join(self.src, rel))
+        self.assertEqual(apply_genesis.status(apply_genesis.Path(self.src)), "placeholder")
+        self.assertTrue(apply_founder_key.status(apply_founder_key.Path(self.src)).startswith("set "))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def rs(self):
+        return os.path.join(self.src, genesis_blockers.GENESIS_RS)
+
+    def empty_the_list(self):
+        text, n = genesis_blockers.LIST.subn(
+            "pub const OBB_MAINNET_GENESIS_BLOCKERS: &[GenesisBlocker] = &[\n];", rd(self.rs()))
+        self.assertEqual(n, 1)
+        wr(self.rs(), text)
+
+    def genesis_step(self, *args, answer=""):
+        conf = os.path.join(self.tmp, "kit.conf")
+        wr(conf, "\n".join([
+            f'OWNER_ADDRESS="{OWNER}"', 'HOSTS="10.0.0.1"', 'KEY_HOSTS="10.0.0.1"', 'PW_HOSTS=""', 'BUILD_HOST="10.0.0.1"',
+            'SSH_USER="ubuntu"', f'SSH_KEY="{self.tmp}/id_test"', f'SRC_DIR="{self.src}"',
+            f'STATE_DIR="{self.tmp}/state"', 'LAUNCH_TS="1792281600"', ""]))
+        env = {"PATH": self.bin + os.pathsep + os.environ["PATH"], "HOME": self.tmp, "KIT_CONF": conf,
+               "KIT_TEST_REMOTE_LOG": self.remote_log}
+        return subprocess.run(["bash", os.path.join(KIT, "obb-launch.sh"), "genesis", *args], env=env,
+                              input=answer, capture_output=True, text=True, timeout=120)
+
+    def test_the_tree_lists_its_open_blockers(self):
+        entries = genesis_blockers.blockers(REPO)
+        self.assertEqual([n for n, _ in entries], self.NAMES)
+        self.assertEqual(genesis_blockers.status(REPO), "open 8: " + ", ".join(self.NAMES))
+        for name, reason in entries:
+            self.assertTrue(20 <= len(reason) <= 160 and "\n" not in reason, name)
+        # The same names, in the same order, as the two Rust tests pin.
+        pin = re.search(r"const OPEN_MAINNET_GENESIS_BLOCKERS: \[&str; (\d+)\] = \[(.*?)\];",
+                        rd(os.path.join(REPO, "node/tests/obb_founder_vesting.rs")), re.S)
+        self.assertEqual((int(pin.group(1)), re.findall(r'"([a-z0-9-]+)"', pin.group(2))), (8, self.NAMES))
+        unit = re.search(r"fn the_open_blockers_of_the_mainnet_genesis_are_these\(\) \{.*?assert_eq!\(names, \[(.*?)\]\);",
+                         rd(os.path.join(REPO, genesis_blockers.GENESIS_RS)), re.S)
+        self.assertEqual(re.findall(r'"([a-z0-9-]+)"', unit.group(1)), self.NAMES)
+        # The document's table has one row per entry, in order.
+        doc = rd(os.path.join(REPO, apply_genesis.DOC_MD))
+        table = doc[doc.index("## Open blockers"):doc.index("## Rules from height 0")]
+        self.assertEqual(re.findall(r"^\| `([a-z0-9-]+)` \| ", table, re.M), self.NAMES)
+        for name, reason in entries:
+            self.assertIn(f"| `{name}` | {reason.replace('keycheck', '`keycheck`')} |", table)
+
+    def test_a_list_that_cannot_be_read_is_refused_not_taken_as_empty(self):
+        self.empty_the_list()
+        self.assertEqual(genesis_blockers.status(self.src), "none")
+        good = rd(os.path.join(REPO, genesis_blockers.GENESIS_RS))
+        entry = 'GenesisBlocker { name: "x-one", reason: "a reason of one line that says what is missing" },'
+        head = "pub const OBB_MAINNET_GENESIS_BLOCKERS: &[GenesisBlocker] = &["
+        cases = {
+            "the list is gone": good.replace("OBB_MAINNET_GENESIS_BLOCKERS: &[GenesisBlocker]", "OTHER: &[GenesisBlocker]"),
+            "the list is there twice": good + "\n" + head + "\n];\n",
+            "an entry in another form": good.replace(head, head + '\n    blocker("x-one", "why"),', 1),
+            "an entry listed twice": good.replace(head, head + "\n    " + entry + "\n    " + entry, 1),
+        }
+        for name, text in cases.items():
+            self.assertNotEqual(text, good, name)
+            wr(self.rs(), text)
+            with self.assertRaises(genesis_blockers.Refused, msg=name):
+                genesis_blockers.status(self.src)
+        os.remove(self.rs())
+        with self.assertRaises(genesis_blockers.Refused):
+            genesis_blockers.status(self.src)
+        # One entry in the tree's own form is read.
+        wr(self.rs(), good.replace(head, head + "\n    " + entry, 1))
+        self.assertEqual(genesis_blockers.status(self.src), "open 9: x-one, " + ", ".join(self.NAMES))
+        tool = os.path.join(KIT, "lib/genesis_blockers.py")
+        run = lambda *a: subprocess.run([sys.executable, "-I", tool, *a], capture_output=True, text=True)  # noqa: E731
+        self.assertEqual(run("status", self.src).stdout.strip(), "open 9: x-one, " + ", ".join(self.NAMES))
+        missing = run("status", os.path.join(self.tmp, "nowhere"))
+        self.assertEqual((missing.returncode, missing.stdout), (2, ""))
+        self.assertIn("refused", missing.stderr)
+        self.assertEqual(run().returncode, 64)
+
+    def test_the_genesis_step_stops_while_a_blocker_is_open(self):
+        # The key is set and the genesis is the placeholder: before the
+        # successor latch this went on to the "Type MINE" prompt.
+        for args in ((), ("--yes",)):
+            out = self.genesis_step(*args)
+            self.assertEqual(out.returncode, 2, out.stderr)
+            self.assertIn("the mainnet genesis has open blockers in SRC_DIR (open 8: ", out.stderr)
+            for name in self.NAMES:
+                self.assertIn(name, out.stderr)
+            self.assertIn("'genesis --rehearsal' runs", out.stderr)
+            self.assertNotIn("Type MINE", out.stdout)
+            self.assertNotIn("MAINNET genesis at", out.stderr)
+            self.assertFalse(os.path.exists(self.remote_log), "no host is contacted")
+        # A list the kit cannot read stops the step as well.
+        good = rd(self.rs())
+        wr(self.rs(), good.replace("OBB_MAINNET_GENESIS_BLOCKERS: &[GenesisBlocker]", "OTHER: &[GenesisBlocker]"))
+        out = self.genesis_step("--yes")
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertIn("the open blockers of the mainnet genesis cannot be read from SRC_DIR", out.stderr)
+        self.assertFalse(os.path.exists(self.remote_log))
+        # With the list empty in the source the step is where it was before:
+        # at the owner's confirmation, which is not given here.
+        wr(self.rs(), good)
+        self.empty_the_list()
+        out = self.genesis_step(answer="no\n")
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertNotIn("open blockers", out.stderr)
+        self.assertIn("MAINNET genesis at 1792281600", out.stderr)
+        self.assertIn("Type MINE to mine the real mainnet genesis", out.stdout)
+        self.assertIn("not confirmed", out.stderr)
+        self.assertFalse(os.path.exists(self.remote_log))
+
+    def test_the_host_script_stops_before_the_search(self):
+        genesis = rd(os.path.join(KIT, "host/genesis-build.sh"))
+        check = genesis.index('blockers=$(python3 -I "$KIT/lib/genesis_blockers.py" status "$SRC")')
+        self.assertLess(genesis.index('founder=$(python3 -I "$KIT/lib/apply_founder_key.py" status "$SRC")'), check)
+        self.assertLess(check, genesis.index("cargo build -q --release -p gnb --bin gnb-mine-genesis"))
+        self.assertRegex(genesis, r'open\\ \*\)\n    \[ -n "\$REHEARSAL" \] \|\| die "the mainnet genesis has open blockers')
+        self.assertIn('*) die "unexpected blocker state: $blockers" ;;', genesis)
+        # The reader is shipped with the kit (push_kit copies lib/) and
+        # reads only: no network, no write.
+        tool = rd(os.path.join(KIT, "lib/genesis_blockers.py"))
+        for word in ("open(", "write", "socket", "urllib", "subprocess"):
+            self.assertNotIn(word, tool)
+        launch = rd(os.path.join(KIT, "obb-launch.sh"))
+        self.assertEqual(launch.count('genesis_blockers.py" status'), 1)
+        self.assertLess(launch.index('genesis_blockers.py" status'), launch.index("Type MINE to mine the real mainnet genesis"))
 
 
 class Address(unittest.TestCase):

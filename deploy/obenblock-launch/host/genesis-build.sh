@@ -45,6 +45,16 @@ case $founder in
   *) die "unexpected founder key state: $founder" ;;
 esac
 
+blockers=$(python3 -I "$KIT/lib/genesis_blockers.py" status "$SRC") || die "the open blockers of the mainnet genesis cannot be read from the source"
+echo "== open blockers of the mainnet genesis: $blockers"
+case $blockers in
+  none) ;;
+  open\ *)
+    [ -n "$REHEARSAL" ] || die "the mainnet genesis has open blockers ($blockers): it is not mined before each is closed in the source (OBB_MAINNET_GENESIS_BLOCKERS, docs/OBENBLOCK-GENESIS.md)"
+    echo "REHEARSAL with open blockers: its result launches nothing" ;;
+  *) die "unexpected blocker state: $blockers" ;;
+esac
+
 echo "== build gnb-mine-genesis"
 cargo build -q --release -p gnb --bin gnb-mine-genesis
 echo "== mine: --chain obenblock --timestamp $TS ($(date -u -d "@$TS" '+%Y-%m-%d %H:%M:%S UTC'))"
