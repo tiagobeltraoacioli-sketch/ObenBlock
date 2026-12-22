@@ -8,7 +8,8 @@ After the genesis a consensus rule changes only through an OBIP that the
 network activates, never by a release, a key or a person alone: OBIP-1
 ("Principle", "Activation of consensus OBIPs"),
 `docs/DESIGN-obenblock-activation.md` and, in plain words,
-`docs/GOVERNANCE.md`.
+`docs/GOVERNANCE.md`. Every OBIP is under the BSD 2-clause license
+(`LICENSE` in this directory).
 
 What ObenBlock is today is the **base specification**, not a set of OBIPs.
 It is implemented on branches and written in:
