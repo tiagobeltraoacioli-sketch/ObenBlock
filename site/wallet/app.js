@@ -30,7 +30,7 @@ import { html, raw, isAddress, watchAddress, isHex64, num, sats } from "/assets/
 
 // SHA-256 of /wallet/gnb_wallet.wasm. Written by scripts/build-wallet-wasm.sh
 // and checked by `node --test site/tests/`; loadCore refuses any other binary.
-const WASM_SHA256 = "eb567a42129375392102ce8f0fd7727a5c31830c8c2225d33925b600e718e5ea";
+const WASM_SHA256 = "c5d69b60b6fff96b76d3d3df9fdd0f413958646b06fde77fb65d59f0120c56ec";
 
 const SAT = 100000000n;
 // UTXO_WINDOW / UTXO_WIDE_WINDOW (core.js): rows asked of getutxos, the same

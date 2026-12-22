@@ -1240,7 +1240,9 @@ network of the spend or vault file), `gnb-wallet send`, `sign`, `address`
 and `pubkey` (same flags), the web
 wallet's `open` (the page states the network it is switched to; the
 committed `site/wallet/gnb_wallet.wasm`, pinned in `site/wallet/app.js`, was
-rebuilt from this source in the G3-RESTORE round, SHA-256 `eb567a42…e5ea`,
+rebuilt from this source on 2026-12-22, after the G3-RESTORE round and the
+genesis ledger of that day were merged, SHA-256 `c5d69b60…56ec` (the build
+of the G3-RESTORE round alone was `eb567a42…e5ea`),
 so it carries this fix and the wallet fixes B2-T2, CRY-4 and CRY-8; the
 file a site serves must be that binary), and the library
 (`Keypair::from_encrypted_bytes_on` / `load_encrypted_on`;
