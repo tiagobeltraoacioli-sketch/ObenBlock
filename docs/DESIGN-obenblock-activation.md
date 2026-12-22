@@ -235,13 +235,16 @@ veto here (section 14).
 
 **Checked after `spec_hash` entered the deployment id (section 5.1): nothing
 in this list moved.** The ids that `rules_id` is taken over have other
-values; they are still 32 bytes, the message of `rules_id`, of
-`vote_config_id` and of `conf_commitment` is the one written above, a tag is
-still the first 16 bytes of an id, `activation_signal` is still 32 bytes at
-offset 192 and the commitment 224 bytes (test
-`SpecHash.test_the_id_is_the_stated_message`). The confirmations design
-reads `rules_id` as 32 opaque bytes and has nothing to change on this
-account.
+values. They are still 32 bytes; the message of `rules_id` and of
+`vote_config_id` is the one written above; a tag is still the first 16
+bytes of an id and the signal field still two tags, 32 bytes (test
+`SpecHash.test_the_id_is_the_stated_message`; and the old and the new
+vector files, compared leaf by leaf, differ only in the values of ids and
+tags, of the same widths, and in what was added). `conf_commitment`, the
+offset 192 and the 224 bytes of the coinbase commitment are not modelled
+in the reference: they follow from the widths above, which did not change,
+and their text here is as it was. The confirmations design reads
+`rules_id` as 32 opaque bytes and has nothing to change on this account.
 
 ## 3. Windows and heights
 
