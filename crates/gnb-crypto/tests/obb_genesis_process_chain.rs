@@ -6,7 +6,7 @@
 use gnb_crypto::core::chain::{self, Chain};
 use gnb_crypto::core::genesis::{self, chain_genesis, OBB_MAINNET_GENESIS_TIMESTAMP};
 use gnb_crypto::core::pow_scheme::{self, PowScheme, Sha256dParams};
-use gnb_crypto::core::{self, ChainId};
+use gnb_crypto::core::{self, liveness, ChainId};
 
 #[test]
 fn an_obenblock_process_never_falls_back_to_gnb_rules() {
@@ -20,6 +20,13 @@ fn an_obenblock_process_never_falls_back_to_gnb_rules() {
     assert_eq!(g.header.version, c.version);
     assert_eq!(core::powit_height(), 0);
     assert_eq!(genesis::witness_commitment_height(), 0);
+    // Audit round 6, V-3: the liveness rules (stall relief, witness exits)
+    // are ObenBlock's from the genesis here too. No node chain id is set
+    // yet; reading the raw cell gave GnB's answer, "never".
+    assert_eq!(liveness::liveness_activation_height(), liveness::OBENBLOCK_LIVENESS_ACTIVATION_HEIGHT);
+    assert_eq!(liveness::liveness_activation_height(),
+               liveness::liveness_activation_height_for_chain(ChainId::ObenBlockMainnet));
+    assert!(liveness::liveness_active_at(0) && liveness::liveness_active_at(1));
     if c.is_placeholder() {
         let why = genesis::launch_refusal(ChainId::ObenBlockMainnet).unwrap();
         assert!(why.contains("gnb-mine-genesis -- --chain obenblock --timestamp"), "{why}");

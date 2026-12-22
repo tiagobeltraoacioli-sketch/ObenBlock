@@ -60,16 +60,18 @@ thread_local! {
 }
 
 /// The process-wide liveness activation height: a [`scoped_override`] on the
-/// calling thread (tests), then the node's chain id, then the GnB mainnet
-/// value (never), as `activation::hardening_activation_height` does.
+/// calling thread (tests), then the chain of this process
+/// (`super::node_chain_id`: the node's chain id, or the process chain when
+/// no network was chosen).
 pub fn liveness_activation_height() -> u64 {
     if let Some(h) = THREAD_OVERRIDE.with(|c| c.get()) {
         return h;
     }
-    match super::NODE_CHAIN_ID.get() {
-        Some(id) => liveness_activation_height_for_chain(*id),
-        None => GNB_LIVENESS_ACTIVATION_HEIGHT,
-    }
+    // `node_chain_id()` (audit round 6, V-3): an ObenBlock process that has
+    // not chosen its network yet (a tool, a test) must get ObenBlock's
+    // value. Reading the unset cell and falling back to GnB's "never" made
+    // such a process validate without the liveness rules.
+    liveness_activation_height_for_chain(super::node_chain_id())
 }
 
 /// `true` iff the liveness rules apply to a block at `height` under the
