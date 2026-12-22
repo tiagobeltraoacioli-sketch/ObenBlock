@@ -5,6 +5,7 @@
                       [--miner-threads auto|N] [--node-mine off|on]
                       [--witness on|off] [--no-units]
                       [--miner-hosts <label,...>] [--paced-miner]
+                     [--stratum-public-hosts <label,...>]
                       [--min-finalized <height>]
                       <label>=<file with status.py output> ...
 
@@ -96,6 +97,9 @@ def main(argv):
     ap.add_argument("--no-units", action="store_true")
     ap.add_argument("--miner-hosts", default="",
                     help="comma-separated labels of the hosts that run the CPU miner (default: every host)")
+    ap.add_argument("--stratum-public-hosts", default="",
+                    help="comma-separated labels of the hosts whose Stratum is open to outside miners "
+                         "(default: not checked); on the others it must listen on 127.0.0.1 only")
     ap.add_argument("--paced-miner", action="store_true",
                     help="the CPU miners pause after each block (regtest rehearsal): no busy-cores check")
     ap.add_argument("--min-finalized", type=int, default=None,
@@ -118,9 +122,19 @@ def main(argv):
         if len(procs) != 1:
             fails.append(f"{label}: {len(procs)} node processes running, expected exactly 1")
         units = st.get("units", {})
+        miner_here = not a.miner_hosts or label in a.miner_hosts.split(",")
+        stratum_open = not a.stratum_public_hosts or label in a.stratum_public_hosts.split(",")
         if not a.no_units:
             for unit, must in (("obenblock-node", True), ("obenblock-cpu-miner", True), ("obenblock-explorer-api", False)):
                 u = units.get(unit, {})
+                if unit == "obenblock-cpu-miner" and not miner_here:
+                    # The miner is off on this host by the layout: the unit
+                    # must neither run nor start at the next boot.
+                    if u.get("active") == "active":
+                        fails.append(f"{label}: {unit} is active, expected off on this host")
+                    if u.get("enabled") == "enabled":
+                        fails.append(f"{label}: {unit} is enabled at boot, expected off on this host")
+                    continue
                 if u.get("active") != "active":
                     (fails if must else warns).append(f"{label}: {unit} is {u.get('active')}")
                 elif u.get("enabled") != "enabled":
@@ -162,12 +176,20 @@ def main(argv):
         listening = st.get("listening", [])
         v1_port, v2_port = st.get("stratum_ports") or [3333, 3334]
         for name, port in (("V1", v1_port), ("V2", v2_port)):
-            if not any(x.endswith(f":{port}") for x in listening):
+            here = [x for x in listening if x.endswith(f":{port}")]
+            if not here:
                 fails.append(f"{label}: nothing listens on :{port} (stratum {name})")
+            elif a.stratum_public_hosts:
+                # The layout names the hosts whose Stratum is open: on the
+                # others it listens on the loopback only, on these it does not.
+                outside = [x for x in here if not x.startswith("127.0.0.1:")]
+                if not stratum_open and outside:
+                    fails.append(f"{label}: stratum {name} listens on {outside[0]}, expected 127.0.0.1 only (Stratum is closed on this host)")
+                if stratum_open and not outside:
+                    fails.append(f"{label}: stratum {name} listens on 127.0.0.1 only, expected an outside address (Stratum is open on this host)")
 
         ms = st.get("miner_processes", [])
         want = max(1, (st.get("nproc") or 3) - 2) if a.threads == "auto" else int(a.threads)
-        miner_here = not a.miner_hosts or label in a.miner_hosts.split(",")
         if not miner_here:
             if ms:
                 fails.append(f"{label}: {len(ms)} obenblock-cpu-miner processes, expected none on this host")

@@ -465,10 +465,13 @@ step_verify() {
   done
   # With a host whose CPU miner is off, the summary is told which hosts
   # run one (the others must run none).
-  local miner_hosts=""
+  local miner_hosts="" stratum_hosts=""
   [ -z "$MINER_OFF_HOSTS" ] || miner_hosts=$(kit_miner_hosts)
+  # With a host whose Stratum is closed, it is told which hosts are open
+  # (the others must listen on 127.0.0.1 only).
+  [ "$STRATUM_PUBLIC_HOSTS" = "$HOSTS" ] || stratum_hosts=$(printf '%s' "$STRATUM_PUBLIC_HOSTS" | tr ' ' ',')
   python3 -I "$KIT_DIR/lib/verify_summary.py" --network "$NETWORK" ${genesis_raw:+--genesis "$genesis_raw"} \
-    ${miner_hosts:+--miner-hosts "$miner_hosts"} \
+    ${miner_hosts:+--miner-hosts "$miner_hosts"} ${stratum_hosts:+--stratum-public-hosts "$stratum_hosts"} \
     --miner-threads "$MINER_THREADS" --node-mine "$NODE_MINE" --witness "$WITNESS" "${files[@]}" \
     > "$STATE_DIR/logs/verify-last.txt" || rc=$?
   cat "$STATE_DIR/logs/verify-last.txt"

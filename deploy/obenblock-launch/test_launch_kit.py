@@ -1036,8 +1036,41 @@ class Verify(unittest.TestCase):
         idle = [("h", self.status(miner_processes=[{"pid": 2, "threads": "30", "cpu_cores_busy": 0.1}]))]
         p = self.run_verify(idle, "--no-peer-check", "--paced-miner")
         self.assertEqual(p.returncode, 0, p.stdout)
+        # A host whose CPU miner is off by the layout (MINER_OFF_HOSTS): its
+        # unit is installed, disabled and stopped, and that is not a failure;
+        # a unit that runs there, or would start at the next boot, is.
+        off = {u: {"active": "active", "enabled": "enabled"} for u in ("obenblock-node", "obenblock-explorer-api")}
+        off["obenblock-cpu-miner"] = {"active": "inactive", "enabled": "disabled"}
+        front = self.status(miner_processes=[], units=off)
+        p = self.run_verify([("n2", front)], "--no-peer-check", "--miner-hosts", "n1,")
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assert_fails([("n2", front)], "obenblock-cpu-miner is inactive", "--no-peer-check")
+        boots = dict(off, **{"obenblock-cpu-miner": {"active": "inactive", "enabled": "enabled"}})
+        self.assert_fails([("n2", self.status(miner_processes=[], units=boots))],
+                          "obenblock-cpu-miner is enabled at boot, expected off on this host", "--no-peer-check", "--miner-hosts", "n1,")
+        runs = dict(off, **{"obenblock-cpu-miner": {"active": "active", "enabled": "disabled"}})
+        self.assert_fails([("n2", self.status(miner_processes=[], units=runs))],
+                          "obenblock-cpu-miner is active, expected off on this host", "--no-peer-check", "--miner-hosts", "n1,")
+        # A host whose Stratum is closed by the layout (not in
+        # --stratum-public-hosts): the servers listen on the loopback only.
+        closed = self.status(listening=["127.0.0.1:3333", "127.0.0.1:3334", "0.0.0.0:18110"])
+        p = self.run_verify([("n2", closed)], "--no-peer-check", "--stratum-public-hosts", "n1,")
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assert_fails([("n2", self.status())], "stratum V1 listens on 0.0.0.0:3333, expected 127.0.0.1 only",
+                          "--no-peer-check", "--stratum-public-hosts", "n1,")
+        self.assert_fails([("n2", self.status(listening=["127.0.0.1:3333", "[::]:3334", "0.0.0.0:18110"]))],
+                          "stratum V2 listens on [::]:3334, expected 127.0.0.1 only",
+                          "--no-peer-check", "--stratum-public-hosts", "n1,")
+        # An open host that listens on the loopback only serves no outside miner.
+        self.assert_fails([("n1", closed)], "stratum V1 listens on 127.0.0.1 only, expected an outside address",
+                          "--no-peer-check", "--stratum-public-hosts", "n1,")
         # --miner-hosts: the other hosts must run no miner, the named ones one.
-        p = self.run_verify([("n2", self.status(miner_processes=[]))], "--no-peer-check", "--miner-hosts", "n1,")
+        # (Since the unit check follows the layout, the status of a host
+        # without a miner says so for its unit too: `front` above. With the
+        # units not read, as in the regtest rehearsal, the default status.)
+        p = self.run_verify([("n2", self.status(miner_processes=[]))], "--no-peer-check", "--no-units", "--miner-hosts", "n1,")
+        self.assertEqual(p.returncode, 0, p.stdout)
+        p = self.run_verify([("n2", front)], "--no-peer-check", "--miner-hosts", "n1,")
         self.assertEqual(p.returncode, 0, p.stdout)
         self.assert_fails([("n2", self.status())], "expected none on this host", "--no-peer-check", "--miner-hosts", "n1,")
         self.assert_fails([("n1", self.status(miner_processes=[]))], "0 obenblock-cpu-miner processes",
@@ -1498,6 +1531,31 @@ class HostRoles(unittest.TestCase):
         self.assertIn("http://127.0.0.1:18212/", text)
         self.assertNotIn("18210", text)
         self.assertNotIn("18110", text)
+
+    def test_verify_is_told_the_roles(self):
+        # What the verify step hands to verify_summary.py for a layout, read
+        # through the kit's own helpers (lib/common.sh) and its verify step.
+        def helpers(*lines):
+            conf = self.conf(*lines)
+            script = ('KIT_DIR="%s"; . "$KIT_DIR/lib/common.sh"; kit_load_conf; '
+                      'for h in $HOSTS; do printf "%%s %%s %%s %%s\\n" "$h" "$(kit_stratum_public "$h")" "$(kit_miner "$h")" "$(kit_explorer_for "$h")"; done; '
+                      'printf "miners=%%s\\n" "$(kit_miner_hosts)"') % KIT
+            p = subprocess.run(["bash", "-c", script], env={"PATH": os.environ["PATH"], "KIT_CONF": conf, "HOME": self.tmp},
+                               capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return p.stdout.splitlines()
+        out = helpers()
+        self.assertEqual(out[:6], [f"{h} on on letsencrypt" for h in self.HOSTS])
+        self.assertEqual(out[6], "miners=" + ",".join(self.HOSTS))
+        out = helpers(*self.ROLES)
+        self.assertEqual(out[:5], [f"{h} off on none" for h in self.HOSTS[:5]])
+        self.assertEqual(out[5], "10.0.0.6 on off letsencrypt")
+        self.assertEqual(out[6], "miners=" + ",".join(self.HOSTS[:5]))
+        sh = rd(os.path.join(KIT, "obb-launch.sh"))
+        self.assertIn('[ -z "$MINER_OFF_HOSTS" ] || miner_hosts=$(kit_miner_hosts)', sh)
+        self.assertIn('${miner_hosts:+--miner-hosts "$miner_hosts"} ${stratum_hosts:+--stratum-public-hosts "$stratum_hosts"}', sh)
+        self.assertIn('--rpc-port $KIT_RPC_PORT --metrics-port $KIT_METRICS_PORT', sh)
+        self.assertIn('verify_summary.py" --network "$NETWORK"', sh)
 
     def test_the_network_and_the_roles_are_checked(self):
         for lines, owner, says in (
