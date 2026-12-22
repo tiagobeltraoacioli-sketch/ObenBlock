@@ -63,8 +63,8 @@ update, and no address that receives a protocol fee. Checked at commit
 
 1. Time is cut into windows of 56 epochs (14 days). No window counts before
    epoch 224 (day 56).
-2. Miners signal in the coinbase of their blocks; witnesses signal in their
-   votes.
+2. Miners signal in the coinbase of their blocks; witnesses signal in the
+   statement each of them signs every epoch.
 3. A window passes when more than half of its blocks **and** witnesses with
    more than two thirds of the witness weight signalled, and the count lies
    below a finalized checkpoint.

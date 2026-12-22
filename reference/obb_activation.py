@@ -19,7 +19,7 @@ over that same window:
     miners     2 * (blue blocks of the window whose coinbase signal has the bit)
                  > (blue blocks of the window)
     witnesses  3 * (sum over the window's epochs of the weight of the witnesses of that
-                    epoch's configuration that signalled the bit in their votes)
+                    epoch's configuration that signalled the bit in what they signed)
                  > 2 * (sum over the window's epochs of that configuration's total weight)
 
 and the whole tally is below a finalized checkpoint when it is read
@@ -223,10 +223,13 @@ def bits_of(signal: int) -> List[int]:
 
 @dataclass(frozen=True)
 class Vote:
-    """One included witness vote, as far as the tally reads it. `key` is the
-    witness key id, `signal` the signed signal field, `included_height` the
-    height of the selected-chain block (or of the block it merged) that
-    carries it. Its target epoch is the epoch entry it is listed under."""
+    """One included signed signal message of a witness, as far as the tally
+    reads it: the epoch statement of the confirmations design (one per
+    witness and epoch, `activation_signal`), or a PoCI vote where there is
+    no statement. `key` is the witness key id, `signal` the signed signal
+    field, `included_height` the height of the block that carries it. Its
+    epoch (the statement's epoch, the vote's target epoch) is the epoch
+    entry it is listed under."""
     key: str
     signal: int
     included_height: int

@@ -23,7 +23,7 @@ witness set or finality alone.
 | --- | --- |
 | Who activates | miners **and** witnesses, over the same windows; neither side alone |
 | Miner signal | a fixed 4-byte field in the coinbase commitment; the 80-byte header is not touched |
-| Witness signal | a 4-byte field in the epoch-layer vote, covered by the witness key's signature |
+| Witness signal | a 4-byte field in the statement each witness signs once per epoch with the key that holds its weight |
 | Miner threshold | strictly more than 1/2 of the window's blue blocks |
 | Witness threshold | strictly more than 2/3 of the witness weight, summed over the window's epochs (the PoCI quorum) |
 | Finality | a window counts only when its whole tally lies below a finalized checkpoint |
@@ -61,11 +61,14 @@ invalid.
   coinbase commitment** (the block of fixed-width fields at the start of the
   coinbase `script_sig`, `docs/CONSENSUS.md`, "Coinbase commitment"). The
   coinbase txid covers it, so the block id and the proof of work cover it.
-- **Witness signal: `signal`, 4 bytes little-endian, in the message of the
-  epoch-layer vote** (the PoCI attestation), signed by the witness key that
-  owns the weight. Not in the fast confirmation votes under design: those are
-  signed by a short-lived delegated key, and consent to a rule change comes
-  from the key that holds the weight.
+- **Witness signal: `signal`, 4 bytes little-endian, in a message the
+  witness signs with the key that owns the weight**: the epoch statement of
+  the confirmations design (one per witness and epoch, signed by the hybrid
+  KES key, included in a block of that epoch). Not in the fast confirmation
+  votes: those are signed by a short-lived delegated key, and consent to a
+  rule change comes from the key that holds the weight. If the genesis had
+  no epoch statement, the carrier would be the PoCI vote; the tally rule of
+  section 4 is written for either ("signed signal message").
 - **The header rule stays exactly as it is.** Version bits 0 to 12 stay
   pinned. Nothing in this mechanism reads the header version.
 - **Every value of both fields is valid, from the genesis.** A node counts
@@ -79,22 +82,32 @@ operator did not decline it.
 
 ### 2.4 Interface with the genesis format
 
-The new genesis revises the coinbase commitment and the vote message anyway
-(state root, history accumulator, finalized configuration id: the
-confirmations design, branch `obenblock/confirmations-design-20261222`, which
-had no commit when this was written). What this document requires of that
-revision:
+The confirmations design (branch `obenblock/confirmations-design-20261222`,
+read at its commit `0520fd8`, `reference/obb_confirm_reference.py`) revises
+the coinbase commitment and adds the epoch statement. It already has both
+fields this mechanism needs:
 
-1. the coinbase commitment carries `signal: u32le` as a fixed field;
-2. the epoch-layer vote message carries `signal: u32le`, inside what the
-   witness key signs, and the block's wire form of the vote carries the same
-   4 bytes;
-3. the configuration id commits to `rules_id` (section 7):
-   `config_id = H(... ‖ params_digest ‖ rules_id)`;
-4. each block's state exposes the finalized checkpoint (it does at the base:
-   `PowitState`), and the vote's target epoch is known from the vote.
+| Field there | Where | Use here |
+| --- | --- | --- |
+| `activation_signal`, `u32le` | offset 192 of the 196-byte coinbase commitment (ledger extension `OBB-LG01`) | the miner signal |
+| `activation_signal`, `u32le` | the epoch statement, inside `stmt_msg` (signed by the KES leaf of the epoch) and in its wire form | the witness signal. A statement is valid only in a block of its own epoch, and two different statements of one key for one epoch are evidence of a fault |
 
-The exact offsets belong to that revision. The tally reads nothing else.
+What this document asks of that design, and it is **not** yet agreed:
+
+1. **Drop "reserved: must be 0 until an OBIP defines it".** At `0520fd8` a
+   non-zero `activation_signal` in the coinbase is a decode error. A field
+   that refuses non-zero values can only be put to use by a consensus change,
+   and the only way to activate a consensus change would be that field. From
+   the genesis every value must be valid in both places and be read by the
+   tally of section 4.
+2. The configuration id commits to `rules_id` (section 7):
+   `config_id = H(... ‖ params_digest ‖ rules_id)`. That design uses the PoCI
+   configuration unchanged, so this is one added input to the PoCI
+   configuration preimage at the genesis.
+3. Each block's state exposes the finalized checkpoint of the firm tier (it
+   does: `conf_commitment` carries it).
+
+The tally reads nothing else.
 
 ## 3. Windows and heights
 
@@ -136,9 +149,13 @@ win the selection gets more than its share of the selected chain; its share
 of the blue blocks stays its share of the work.
 
 **Witnesses.** For each epoch `e` of the window, `C_e` is the configuration
-in force (frozen weights, `docs/DESIGN-obenblock-poci.md` §2). A vote is
-counted for `e` when its target is in `e`, its signer is in `C_e`, and it is
-included at or above `opening(e)` and below the window's vote cutoff.
+in force (frozen weights, `docs/DESIGN-obenblock-poci.md` §2). A signed
+signal message ("vote" below and in the reference: the epoch statement, or a
+PoCI vote where no statement exists) is counted for `e` when it is for epoch
+`e` (the statement's epoch, or the vote's target), its signer is in `C_e`,
+and it is included at or above `opening(e)` and below the window's vote
+cutoff. With the epoch statement there is one per witness and epoch, included
+inside the epoch itself.
 
 ```text
 witness w signals b in e  <=>  w has at least one counted vote for e,
@@ -148,8 +165,9 @@ witness_total     = sum over e of total(C_e)
 witnesses pass b <=>  3 * witness_yes[b] > 2 * witness_total      (poci::quorum)
 ```
 
-A witness that signals a bit in one vote of an epoch and not in another does
-not count for that bit in that epoch. A witness that did not vote counts
+A witness that signals a bit in one counted message of an epoch and not in
+another (two PoCI votes, or two conflicting statements, which are a fault)
+does not count for that bit in that epoch. A witness that did not vote counts
 against. With no configuration in force (`witness_total = 0`, the epochs
 before the witness layer starts) nothing passes.
 
@@ -395,7 +413,7 @@ party's hands after that, 9.2 applies to that party, founder or not.
 | Package | Files | Tests |
 | --- | --- | --- |
 | ACT-1 core | new `crates/gnb-crypto/src/core/activation_obip.rs`: parameters, `Deployment`, table checks, tally, state machine, `rules_id`; pure functions | `crates/gnb-crypto/tests/obb_activation_vectors.rs` reproduces `reference/obb_activation_vectors.json` byte for byte; the exhaustive pattern test and the random-timeline invariants of the reference, ported |
-| ACT-2 formats | coinbase commitment field (`core/pow_scheme.rs`, `core/block_rules.rs`, `node/src/template.rs`, built-in Stratum V1/V2 job builders, `tools/obenblock-stratum`); vote message and wire form (`core/powit.rs`, `core/powit/poci.rs`); `rules_id` in the configuration id; `reference/poci_reference.py` and its vectors | every value of `signal` is valid; a vote with an altered `signal` fails its signature; a block whose commitment omits the field is invalid; the Stratum end-to-end tests still pass with a non-zero signal; configuration ids differ exactly when `rules_id` differs |
+| ACT-2 formats | the two `activation_signal` fields of the confirmations format, with every value valid: coinbase commitment (`core/pow_scheme.rs`, `core/block_rules.rs`, `node/src/template.rs`, built-in Stratum V1/V2 job builders, `tools/obenblock-stratum`) and epoch statement (the confirmations implementation); `rules_id` in the configuration id (`core/powit/poci.rs`); `reference/obb_confirm_reference.py`, `reference/poci_reference.py` and their vectors | every value of the signal is valid in both places; a statement with an altered signal fails its signature; a block whose commitment omits the field is invalid; the Stratum end-to-end tests still pass with a non-zero signal; configuration ids differ exactly when `rules_id` differs |
 | ACT-3 node | per-window tallies and per-deployment state stored with the chain and rebuilt on a reorganisation; RPC `getdeployments`; `--signal-decline <name>`; witness duty and templates set `default_signal`; warning and metric for unknown bits | reorganisation across a decision height; restart inside every state; a node without the deployment stops at the activation with the stated reason; a tally read from blocks equals the stored one |
 | ACT-4 gates | `core/activation_suite4.rs`, `core/address256_activation.rs`, `core/activation_kes_hash.rs`: the ObenBlock height becomes "genesis" or "the activation height of deployment X"; the combined rule in `validate_tx_inputs` reads the same source | one test lists every gate of the tree and fails when an ObenBlock gate is neither 0 nor driven by a deployment (the gate table owed since the December integration); the cross-package test of the December merge |
 | ACT-5 rehearsal | regtest scenario on the 4-epoch window; partition simulator (`reference/sim/`) with signals | miners only: no lock-in; witnesses only: no lock-in; both: locked in, then active at the computed height; finality stalled at the decision: the window does not count; a split of witnesses across two rule sets finalizes on neither side below 2/3 |
@@ -417,7 +435,10 @@ party's hands after that, 9.2 applies to that party, founder or not.
    for nodes without the deployment (no "soft fork" that old nodes follow
    without checking).
 9. The quiet time of 224 epochs and the 14-day minimum delay.
-10. The epoch-layer vote, not the fast confirmation vote, as the carrier.
+10. The epoch statement, signed by the key that holds the weight, as the
+    carrier; never the fast confirmation vote. With the statement included
+    inside its own epoch, the vote cutoff has one epoch of slack: the settling
+    time could be one epoch instead of two. Kept at two here.
 
 ## 14. Not done / not proven
 
@@ -426,12 +447,14 @@ party's hands after that, 9.2 applies to that party, founder or not.
 - **Not reviewed.** No one but the author has read this document or the
   reference. The base's review rule (two independent reviewers before
   implementation) applies.
-- **Not coordinated in bytes with the confirmations design.** Its branch had
-  no commit when this was written; section 2.4 is the interface this
-  document asks for, not an agreed layout. If that design changes how often
-  the epoch-layer vote is cast, how long a vote may wait for inclusion, or
-  the growth cap, sections 3, 4 and 9 must be re-derived (the settling time
-  from the inclusion bound, the capture figures from the cap).
+- **Coordinated with the confirmations design by reading its reference
+  (`0520fd8`), not by agreement.** The two fields exist there. The request
+  of section 2.4 (every value valid from the genesis, `rules_id` in the
+  configuration id) is open and contradicts that reference as committed. Its
+  design document was not committed when this was written. If that design
+  changes the statement's inclusion rule or the growth cap, sections 3, 4
+  and 9 must be re-derived (the settling time from the inclusion bound, the
+  capture figures from the cap).
 - **The capture figures are a model.** `flood_scenario` assumes honest miners
   at a steady state who keep mining, and a renter on new keys. It does not
   model honest miners leaving, a renter who buys existing witness keys, or
