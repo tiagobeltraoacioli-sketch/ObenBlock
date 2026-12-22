@@ -251,7 +251,7 @@ class HostSummary(unittest.TestCase):
         s = obbmon.summarize("209", d, now=NOW)
         self.assertEqual([(a["level"], a["code"]) for a in s["alerts"] if a["code"] == "SUPPLY_AUDIT_FAILED"],
                          [("CRIT", "SUPPLY_AUDIT_FAILED")])
-        self.assertIn("height 1000", [a for a in s["alerts"] if a["code"] == "SUPPLY_AUDIT_FAILED"][0]["message"])
+        self.assertIn("height 1000", [a for a in s["alerts"] if a["code"] == "SUPPLY_AUDIT_FAILED"][0]["msg"])
         # Not run yet (the first run is ten minutes after start), or a node
         # that does not export the series: no alert.
         d["metrics"]["node"]["gnb_supply_audit_ok"] = -1.0
