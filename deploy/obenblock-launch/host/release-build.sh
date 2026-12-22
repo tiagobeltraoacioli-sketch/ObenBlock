@@ -16,8 +16,11 @@
 # one without it (marked genesis=none; install.sh refuses it on mainnet).
 set -euo pipefail
 die() { echo "release-build.sh: $*" >&2; exit 2; }
-[ $# -ge 3 ] || die "usage: release-build.sh <src-dir> <out-dir> <source-label> [--allow-placeholder]"
-SRC=$(cd "$1" && pwd); OUT=$2; LABEL=$3; ALLOW=${4:-}
+[ $# -ge 3 ] || die "usage: release-build.sh <src-dir> <out-dir> <source-label> [--allow-placeholder] [--allow-pending-founder-key]"
+SRC=$(cd "$1" && pwd); OUT=$2; LABEL=$3; ALLOW=""; ALLOW_PENDING=""
+for a in "${@:4}"; do
+  case $a in --allow-placeholder) ALLOW=$a ;; --allow-pending-founder-key) ALLOW_PENDING=$a ;; '') ;; *) die "unknown option $a" ;; esac
+done
 KIT=$(cd "$(dirname "$0")/.." && pwd)
 case $LABEL in ''|*[!A-Za-z0-9._-]*) die "source label must be [A-Za-z0-9._-]" ;; esac
 export PATH=$HOME/.cargo/bin:$PATH CARGO_TERM_COLOR=never
@@ -31,6 +34,16 @@ case $state in
     [ "$ALLOW" = --allow-placeholder ] || die "the source still has the mainnet LAUNCH PLACEHOLDER: run the genesis step first"
     GENESIS_RAW=none; GENESIS_DISPLAY=none; GENESIS_TS=0 ;;
   *) die "unexpected genesis state: $state" ;;
+esac
+# The founder public key of the genesis ledger: a release whose mainnet node
+# cannot build its ledger is a test build, never a launch release.
+founder=$(python3 -I "$KIT/lib/apply_founder_key.py" status "$SRC")
+case $founder in
+  set\ *) ;;
+  pending\ *)
+    [ -n "$ALLOW" ] || [ -n "$ALLOW_PENDING" ] || die "the founder public key of the genesis ledger is pending (obb-launch.sh founder-key): a mainnet node of this build refuses to start"
+    echo "WARNING: founder public key pending: the mainnet node of this build refuses to start (test build)" ;;
+  *) die "unexpected founder key state: $founder" ;;
 esac
 
 echo "== build node, cli, mine-genesis"
@@ -72,6 +85,7 @@ install -m 755 "$KIT/host/obenblock-launch" "$KIT/host/obenblock-miner-launch" "
 install -m 644 "$KIT"/host/*.service "$REL/units/"
 install -m 755 "$KIT/host/install.sh" "$KIT/host/rollback.sh" "$KIT/host/explorer-tls.sh" "$KIT/host/status.py" "$REL/host/"
 install -m 644 "$KIT/lib/apply_genesis.py" "$REL/lib/"
+install -m 644 "$KIT/lib/apply_founder_key.py" "$REL/lib/"
 install -m 644 deploy/explorer-api/gnb_explorer_api.py "$REL/explorer-api/"
 install -m 644 deploy/explorer-api/cloudflare-ips-v4.txt "$REL/share/"
 # The explorer API's Cloudflare-only nftables table (obenblock/site-deploy):

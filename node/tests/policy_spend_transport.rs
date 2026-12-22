@@ -2,8 +2,8 @@
 //!
 //! The wire decoder used to cap `script_sig` at 10,000 bytes, so any policy
 //! with more than one key (1-of-2: ~12 KB, 2-of-3: ~20 KB) was valid by
-//! consensus but could not be relayed, mined or stored — the team's 2-of-3
-//! vesting tranches among them. Each m-of-n up to 7-of-7 here goes through the
+//! consensus but could not be relayed, mined or stored — the 2-of-3
+//! vesting tranches of the ledger of that time among them. Each m-of-n up to 7-of-7 here goes through the
 //! transaction wire format, the block wire format, storage, the mempool, and
 //! block validation of the decoded copy.
 

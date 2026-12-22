@@ -36,7 +36,7 @@ import gnb_smh as smh
 # ── Consensus constants (docs/CONSENSUS.md, docs/MONETARY-POLICY.md) ─────────
 
 SAT_PER_GNB = 100_000_000
-# 1,000,000 OBB: carry-over 80,000, locked team + founder 200,000,
+# 1,000,000 OBB: carry-over 180,000, locked founder 100,000,
 # mining 720,000 (docs/MONETARY-POLICY.md).
 MAX_SUPPLY_SAT = 1_000_000 * SAT_PER_GNB
 MINING_ALLOCATION_SAT = 720_000 * SAT_PER_GNB

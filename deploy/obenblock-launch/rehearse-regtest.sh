@@ -18,7 +18,11 @@
 #  5. the rehearsal release boots an isolated node on the rehearsal mainnet
 #     genesis (loopback, no peers) with Stratum V1 + V2 on: the launch
 #     refusal is gone, the V2 authority key is created, the owner address
-#     validates on mainnet in both forms; the placeholder build refuses;
+#     validates on mainnet in both forms; the placeholder build refuses.
+#     While the founder public key of the genesis ledger is pending
+#     (lib/apply_founder_key.py) this boot cannot happen: the step then
+#     checks that the release's mainnet node refuses and names the key,
+#     and reports the boot as NOT RUN;
 #  6. three regtest nodes from the release launcher on different ports,
 #     peered on loopback, built-in Stratum V1 + V2 on each, a KES witness
 #     each, NO --mine: one obenblock-cpu-miner per node mines through its
@@ -36,7 +40,7 @@ SRC=$(pwd)
 KIT=$SRC/deploy/obenblock-launch
 W=${1:-$HOME/obb-launch-rehearsal}
 REHEARSAL_TS=1792281600
-REHEARSAL_GENESIS=00000000780c0cdc6532c5d64b9477fe6fe9738b811e0b8d72ebf7af065ff1bb
+REHEARSAL_GENESIS=00000000de9ea0164eb18a9de90088dff8fb4768788ead781036195918b27a13
 OWNER_GNB=gnb1q52273b58c1032291d562f582c413bbf05efabcdd0df82055
 OWNER=obb1q52273b58c1032291d562f582c413bbf05efabcdd0df82055
 TARGET_HEIGHT=${TARGET_HEIGHT:-160}
@@ -91,8 +95,8 @@ if [ ! -f "$W/src/genesis-result.env" ]; then
   mkdir -p "$W/src"
   rsync -a --exclude /target --exclude /.git --exclude /deploy/obenblock-launch/state --exclude /deploy/obenblock-launch/kit.conf "$SRC/" "$W/src/"
   t0=$(date +%s)
-  bash "$KIT/host/genesis-build.sh" "$W/src" "$REHEARSAL_TS" > "$W/genesis.log" 2>&1 || { tail -60 "$W/genesis.log"; exit 1; }
-  grep -E '^(==|test result|genesis block id|Found in|GENESIS_|launched)' "$W/genesis.log"
+  bash "$KIT/host/genesis-build.sh" "$W/src" "$REHEARSAL_TS" --rehearsal > "$W/genesis.log" 2>&1 || { tail -60 "$W/genesis.log"; exit 1; }
+  grep -E '^(==|test result|genesis block id|Found in|GENESIS_|launched|founder key|REHEARSAL)' "$W/genesis.log"
   echo "genesis step took $(( $(date +%s) - t0 )) s"
 else
   grep -E '^(==|test result|GENESIS_|launched)' "$W/genesis.log" | tail -30
@@ -109,7 +113,7 @@ if [ "${REUSE_RELEASE:-0}" = 1 ] && ls -d "$W"/dist/obenblock-release-rehearsal-
   echo "(REUSE_RELEASE=1)"
 else
   t0=$(date +%s)
-  bash "$KIT/host/release-build.sh" "$W/src" "$W/dist" rehearsal > "$W/release.log" 2>&1 || { tail -60 "$W/release.log"; exit 1; }
+  bash "$KIT/host/release-build.sh" "$W/src" "$W/dist" rehearsal --allow-pending-founder-key > "$W/release.log" 2>&1 || { tail -60 "$W/release.log"; exit 1; }
   echo "release step took $(( $(date +%s) - t0 )) s"
 fi
 sed -n '/^== release/,$p' "$W/release.log"
@@ -158,6 +162,19 @@ result "deploy (staged): env files, units, witness key $(sed -n 's/^Witness id: 
 step "5. isolated boot on the rehearsal mainnet genesis (loopback, no peers, stratum V1 + V2)"
 SNAP=$W/stage/opt/obenblock/share/bloch-g3-carryover.tsv
 mkdir -p "$W/mainnet-boot"
+FOUNDER_STATE=$(python3 -I "$KIT/lib/apply_founder_key.py" status "$W/src")
+echo "  founder key: $FOUNDER_STATE"
+if [ "${FOUNDER_STATE%% *}" = pending ]; then
+# The founder public key is pending: no mainnet ledger can be built, so the
+# node must refuse mainnet and name the key. The boot itself is not run.
+timeout 60 "$REL/obenblock" --chain obenblock --data-dir "$W/mainnet-boot" --carryover-snapshot "$SNAP" \
+  --listen /ip4/127.0.0.1/tcp/28110 --rpc-port 28210 --no-default-dns-seed > "$W/mainnet-boot.log" 2>&1 \
+  && { echo "UNEXPECTED: a mainnet node started with the founder public key pending" >&2; exit 1; }
+grep -q 'founder public key' "$W/mainnet-boot.log" \
+  || { echo "the mainnet refusal does not name the founder public key:" >&2; tail -5 "$W/mainnet-boot.log" >&2; exit 1; }
+echo "  refused: $(grep -m1 -o 'the founder public key[^(]*' "$W/mainnet-boot.log")"
+result "mainnet boot: NOT RUN (founder public key pending; the release's mainnet node refuses and names the key). Rerun after obb-launch.sh founder-key"
+else
 "$REL/obenblock" --chain obenblock --data-dir "$W/mainnet-boot" --carryover-snapshot "$SNAP" \
   --listen /ip4/127.0.0.1/tcp/28110 --rpc-port 28210 --no-default-dns-seed \
   --stratum --stratum-addr 127.0.0.1:28333 --stratum-v2 --stratum-v2-addr 127.0.0.1:28334 \
@@ -182,6 +199,7 @@ echo "-- the placeholder build refuses mainnet:"
 timeout 60 "$SRC/target/release/gnb" --chain obenblock --data-dir "$W/refuse" --carryover-snapshot "$SNAP" --rpc-port 28212 \
   --listen /ip4/127.0.0.1/tcp/28112 --no-default-dns-seed > "$W/refuse.log" 2>&1 && echo "  UNEXPECTED: started" || echo "  refused: $(grep -m1 -o 'genesis is not mined yet[^.]*' "$W/refuse.log")"
 result "mainnet boot: genesis $([ "$g" = "$GENESIS_HASH_RAW" ] && echo matches || echo DIFFERS), V1+V2 listening, V2 key $v2pub, placeholder refuses"
+fi
 
 step "6. three regtest nodes (release launcher; stratum V1 + V2; witness; CPU miner through V1, no --mine)"
 for i in 1 2 3; do

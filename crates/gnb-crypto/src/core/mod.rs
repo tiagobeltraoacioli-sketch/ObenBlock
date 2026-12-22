@@ -7,10 +7,10 @@ use sha2::Sha256;
 use sha3::{Digest, Sha3_256};
 use serde::{Serialize, Deserialize};
 
-/// Monetary policy: 1,000,000 OBB hard cap (carryover, locked team and founder, mining), consensus minimum fee.
+/// Monetary policy: 1,000,000 OBB hard cap (carryover, locked founder, mining), consensus minimum fee.
 pub mod tokenomics;
 pub mod policy;      // m-of-n multisig + absolute/relative timelocks
-pub mod vesting;     // locked team and founder allocations (genesis ledger)
+pub mod vesting;     // locked founder allocation (genesis ledger)
 pub mod witness_share; // reward for proven witness custody (from powit_height)
 pub mod kes;           // forward-secure (key-evolving) hybrid signatures for witnesses
 pub mod hashsig;       // WOTS+ and XMSS exactly as FIPS 205 sections 5 and 6 (SHAKE256, n = 32)

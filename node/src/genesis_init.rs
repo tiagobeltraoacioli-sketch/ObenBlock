@@ -5,9 +5,10 @@
 //! The chain is the process's (`core::node_chain_id`, set at start-up): GnB
 //! (`core::genesis_block`, shared by mainnet and testnet) or ObenBlock
 //! (`core::genesis`, one genesis per network, docs/DESIGN-obenblock.md §3).
-//! Both chains open with the same ledger: the Bloch Genesis-3 carry-over
-//! converted by `core::carryover` plus the locked team and founder tranches
-//! of `core::vesting`, verified before anything is written.
+//! Both chains open with a ledger of the same shape: the Bloch Genesis-3
+//! carry-over converted by `core::carryover` plus the locked founder
+//! tranches of `core::vesting` (on the founder key of the node's chain),
+//! verified before anything is written.
 
 use log::info;
 use parking_lot::RwLock;
@@ -44,9 +45,9 @@ pub fn verified_genesis() -> Result<Block, String> {
             return Err("genesis body root does not match the ObenBlock rules of height 0".into());
         }
         // Audit round 6, M-1: the genesis text must state the ledger this
-        // binary builds (carry-over and vesting hashes, conversion,
-        // allocations, cap), so the genesis block id commits to the whole
-        // launch ledger.
+        // binary builds (carry-over hash and conversion, founder
+        // allocation and key hash, mined allocation, cap), so the genesis
+        // block id commits to the whole launch ledger.
         core::genesis::check_ledger_commitment(id)?;
     }
     Ok(genesis)
@@ -62,11 +63,12 @@ pub fn initialise(store: &Storage, dag: &RwLock<GhostDAG>, snapshot: &[u8]) -> R
     // The genesis first: a binary whose constants do not verify writes nothing.
     let genesis = verified_genesis().map_err(|e| vec![e])?;
 
-    // Locked team and founder allocations (core::vesting): the keys must be
-    // configured and match the consensus hash before any ledger exists.
-    let locked = core::vesting::genesis_tranches().map_err(|e| vec![format!("locked allocations unavailable: {e}")])?;
-    info!("locked allocations: {} tranches (team {} + founder {} sat), first unlock h={}, last h={}",
-          locked.len(), core::tokenomics::TEAM_ALLOCATION_SAT, core::tokenomics::FOUNDER_ALLOCATION_SAT,
+    // Locked founder allocation (core::vesting): the founder public key must
+    // be set and hash to the chain's pinned key hash before any ledger exists.
+    let locked = core::vesting::genesis_tranches().map_err(|e| vec![format!("locked allocation unavailable: {e}")])?;
+    info!("locked allocation: {} founder tranches ({} sat) on the key with hash {}, first unlock h={}, last h={}",
+          locked.len(), core::tokenomics::FOUNDER_ALLOCATION_SAT,
+          hex::encode(core::vesting::founder_key_hash(core::node_chain_id())),
           core::tokenomics::vesting_unlock_height(1),
           core::tokenomics::vesting_unlock_height(core::tokenomics::VESTING_TRANCHES));
     let snap = core::carryover::verify_and_convert(snapshot).map_err(|failures| {
@@ -119,10 +121,10 @@ pub fn initialise(store: &Storage, dag: &RwLock<GhostDAG>, snapshot: &[u8]) -> R
     }
     info!("Genesis ({} {}): {}", core::node_chain_id().params().chain.name(),
           core::node_chain_id().params().network_name, hex::encode(hash));
-    info!("Supply: hard cap {} (carryover {} sat, locked team+founder {} sat), initial subsidy {} sat/block, halving every {} blocks",
+    info!("Supply: hard cap {} (carryover {} sat, locked founder {} sat), initial subsidy {} sat/block, halving every {} blocks",
           core::tokenomics::MAX_SUPPLY_SAT / core::tokenomics::SAT_PER_GNB,
           core::carryover::CARRYOVER_CONVERTED_TOTAL_SAT,
-          core::tokenomics::TEAM_ALLOCATION_SAT + core::tokenomics::FOUNDER_ALLOCATION_SAT,
+          core::tokenomics::FOUNDER_ALLOCATION_SAT,
           core::tokenomics::INITIAL_SUBSIDY_SAT,
           core::tokenomics::HALVING_INTERVAL);
     Ok(hash)
@@ -147,7 +149,7 @@ pub fn check_data_dir(store: &Storage) -> Result<(), String> {
                          use a fresh --data-dir with --carryover-snapshot".into()),
     }
     match store.get_meta("vesting_sha3").ok().flatten() {
-        Some(r) if r.as_slice() == core::vesting::VESTING_SPEC_SHA3 => {}
+        Some(r) if r.as_slice() == core::vesting::spec_sha3(core::node_chain_id()) => {}
         _ => return Err("data-dir has no (or a different) locked-allocation marker; use a fresh --data-dir".into()),
     }
     Ok(())

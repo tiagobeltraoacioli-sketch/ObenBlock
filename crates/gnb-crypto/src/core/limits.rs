@@ -50,8 +50,8 @@ use super::{tokenomics, Block, Transaction, MAX_PARENTS};
 
 /// Maximum `script_sig` length (wire parser cap, `core::MAX_SCRIPT_SIG_LEN`):
 /// the largest policy witness (7-of-7 multisig, `core::policy`), so every
-/// policy output stays spendable (a 10,000-byte cap made the 2-of-3 team
-/// vesting unspendable, review F1).
+/// policy output stays spendable (a 10,000-byte cap made the 2-of-3
+/// vesting tranches of the ledger of that time unspendable, review F1).
 pub const MAX_SCRIPT_SIG_SIZE: usize = super::MAX_SCRIPT_SIG_LEN;
 /// Maximum `script_pubkey` length (wire parser cap).
 pub const MAX_SCRIPT_PUBKEY_SIZE: usize = 10_000;

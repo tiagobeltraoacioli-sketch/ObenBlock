@@ -3179,7 +3179,7 @@ impl Storage {
             batch.put_cf(&cf_ai, addr_utxo_key(&u.output.script_pubkey, &u.txid, u.vout), [0u8; 0]);
             batch.put_cf(&cf_meta, genesis_ledger_key(&u.txid), [0u8; 0]);
         }
-        // Locked team and founder tranches (core::vesting), same batch: the
+        // Locked founder tranches (core::vesting), same batch: the
         // genesis ledger lands complete or not at all.
         for t in locked {
             batch.put_cf(&cf_utxo, utxo_key(&t.txid, t.vout), encode(&t.output)?);
@@ -3187,7 +3187,7 @@ impl Storage {
             batch.put_cf(&cf_meta, genesis_ledger_key(&t.txid), [0u8; 0]);
         }
         batch.put_cf(&cf_meta, b"carryover_sha3", snap.sha3);
-        batch.put_cf(&cf_meta, b"vesting_sha3", crate::core::vesting::VESTING_SPEC_SHA3);
+        batch.put_cf(&cf_meta, b"vesting_sha3", crate::core::vesting::spec_sha3(crate::core::node_chain_id()));
         batch.put_cf(&cf_meta, GENESIS_LEDGER_INDEX_META.as_bytes(), [1u8]);
         Ok(())
     }
@@ -3231,7 +3231,7 @@ impl Storage {
             return Ok(None);
         }
         let mut txids: std::collections::BTreeSet<[u8; 32]> = std::collections::BTreeSet::new();
-        if vesting.as_deref() == Some(&crate::core::vesting::VESTING_SPEC_SHA3[..]) {
+        if vesting.as_deref() == Some(&crate::core::vesting::spec_sha3(crate::core::node_chain_id())[..]) {
             let tranches = crate::core::vesting::genesis_tranches()
                 .map_err(|e| StorageError::DeserializeFailed(format!("vesting specification: {e}")))?;
             txids.extend(tranches.iter().map(|t| t.txid));

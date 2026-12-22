@@ -47,19 +47,73 @@ import obb_pow as o
 HERE = Path(__file__).resolve().parent
 VECTOR_FILE = HERE / "obb_genesis_vectors.json"
 SNAPSHOT_GZ = HERE.parent / "genesis" / "bloch-g3-carryover.tsv.gz"
-VESTING_JSON = HERE.parent / "crates" / "gnb-crypto" / "genesis" / "vesting.json"
+GENESIS_DIR = HERE.parent / "crates" / "gnb-crypto" / "genesis"
+# The founder key file of each network (core::vesting): {"founder": "<hex>"}.
+# The mainnet file holds FOUNDER_KEY_PENDING until the owner supplies the key.
+VESTING_JSON = {"mainnet": GENESIS_DIR / "vesting.json", "regtest": GENESIS_DIR / "vesting-regtest.json"}
+FOUNDER_KEY_PENDING = "FOUNDER-PUBLIC-KEY-PENDING"
 
-# The consensus hashes the text commits to (core::carryover, core::vesting).
+# The genesis ledger (owner decision, 2026-12-22; core::tokenomics,
+# core::carryover, core::vesting). Three allocations, the whole cap.
+SAT = 100_000_000
+MAX_SUPPLY_SAT = 1_000_000 * SAT
+CARRYOVER_ALLOCATION_SAT = 180_000 * SAT      # 18%: the Bloch Genesis-3 snapshot, converted
+FOUNDER_ALLOCATION_SAT = 100_000 * SAT        # 10%: locked on the founder key
+MINING_ALLOCATION_SAT = 720_000 * SAT         # 72%: the block subsidy
+assert CARRYOVER_ALLOCATION_SAT + FOUNDER_ALLOCATION_SAT + MINING_ALLOCATION_SAT == MAX_SUPPLY_SAT
+CARRYOVER_SOURCE_ROWS = 452_726
+CARRYOVER_SOURCE_TOTAL_SAT = 3_810_744_000 * SAT
 CARRYOVER_SNAPSHOT_SHA3 = "3d67246e94881a17d302b464f79fee55886d8068794e76fed43081117fbe308d"
-VESTING_SPEC_SHA3 = "e24828c3cc6d56fe635581b8214af8733f4b060784d13bd92f2d558940d90d20"
+# What the conversion writes: floor(v * allocation / source total) per row.
+CARRYOVER_CONVERTED_UTXOS = 452_725
+CARRYOVER_CONVERTED_TOTAL_SAT = 17_999_999_835_393
+# The founder key of each network, by its 20-byte key hash
+# (SHA3-256(public key)[..20], what an address shows). Mainnet: the owner's
+# existing key, obb1qe986db5149cff7499b282a048272a09aff0af4ff84242073.
+# Regtest: a public test key (vesting::OBB_REGTEST_FOUNDER_TEST_SEED).
+FOUNDER_KEY_HASH = {"mainnet": "e986db5149cff7499b282a048272a09aff0af4ff",
+                    "regtest": "874a0e204b16987f57735de89cdf3b183a4e61b9"}
+# The lock: a 1-year cliff, then 36 monthly tranches (30 s blocks).
+VESTING_CLIFF_BLOCKS = 365 * 2_880
+VESTING_TRANCHE_BLOCKS = 87_600
+VESTING_TRANCHES = 36
 
 
 def genesis_text(network: str) -> str:
     return (f"ObenBlock {network} genesis: SHA-256d proof of work, PoWit finality, every rule from height 0, "
             f"1M OBB cap. Carryover Bloch G3 terminal snapshot sha3 {CARRYOVER_SNAPSHOT_SHA3} "
-            "3810744000 BLCH -> 80000 OBB, the key hashes of GnB's genesis. "
-            "Team 100000 + founder 100000 OBB locked, 1y cliff + 36 monthly, keys sha3 "
-            f"{VESTING_SPEC_SHA3}.")
+            f"{CARRYOVER_SOURCE_TOTAL_SAT // SAT} BLCH -> {CARRYOVER_ALLOCATION_SAT // SAT} OBB, "
+            "to the key hashes of the snapshot. "
+            f"Founder {FOUNDER_ALLOCATION_SAT // SAT} OBB locked, 1y cliff + 36 monthly, "
+            f"key hash {FOUNDER_KEY_HASH[network]}. "
+            f"Mined {MINING_ALLOCATION_SAT // SAT} OBB. No other allocation.")
+
+
+def founder_tranches() -> list[dict]:
+    """The locked founder outputs: equal tranches rounded down, the
+    remainder in the last one; tranche k unlocks at cliff + k months."""
+    base = FOUNDER_ALLOCATION_SAT // VESTING_TRANCHES
+    out = []
+    for k in range(1, VESTING_TRANCHES + 1):
+        value = base if k < VESTING_TRANCHES else FOUNDER_ALLOCATION_SAT - base * (VESTING_TRANCHES - 1)
+        out.append({"k": k, "value_sat": value, "unlock_height": VESTING_CLIFF_BLOCKS + k * VESTING_TRANCHE_BLOCKS})
+    assert sum(t["value_sat"] for t in out) == FOUNDER_ALLOCATION_SAT
+    return out
+
+
+def ledger() -> dict:
+    """The genesis ledger as numbers (strings where they exceed 2^53)."""
+    t = founder_tranches()
+    return {
+        "max_supply_sat": str(MAX_SUPPLY_SAT),
+        "carryover_allocation_sat": str(CARRYOVER_ALLOCATION_SAT),
+        "founder_allocation_sat": str(FOUNDER_ALLOCATION_SAT),
+        "mining_allocation_sat": str(MINING_ALLOCATION_SAT),
+        "carryover_converted_utxos": CARRYOVER_CONVERTED_UTXOS,
+        "carryover_converted_total_sat": str(CARRYOVER_CONVERTED_TOTAL_SAT),
+        "founder_key_hash": dict(FOUNDER_KEY_HASH),
+        "founder_tranches": [{"k": x["k"], "value_sat": str(x["value_sat"]), "unlock_height": x["unlock_height"]} for x in t],
+    }
 
 
 NETWORKS = {
@@ -67,11 +121,11 @@ NETWORKS = {
     # (the constants gnb-mine-genesis printed) and run --write.
     "mainnet": {"bits": o.POW_LIMIT_BITS},
     "regtest": {"bits": o.REGTEST_POW_LIMIT_BITS,
-                "timestamp": 1_792_281_600, "version": o.BLOCK_VERSION, "nonce": 0},
+                "timestamp": 1_792_281_600, "version": o.BLOCK_VERSION, "nonce": 4},
 }
 # A mainnet solution at an example timestamp (2026-10-18 00:00 UTC), found by
 # the launch tool; NOT the mainnet genesis.
-MAINNET_REHEARSAL = {"timestamp": 1_792_281_600, "version": o.BLOCK_VERSION, "nonce": 2_641_456_225}
+MAINNET_REHEARSAL = {"timestamp": 1_792_281_600, "version": 0x20002000, "nonce": 3_296_446_213}
 
 EMPTY_SHIELDED_ROOT = hashlib.sha3_256(b"gnb:block:shielded:v1").digest()
 EMPTY_POWIT_ROOT = hashlib.sha3_256(b"GNB-POWIT-v1/body" + b"\x00\x00\x00\x00").digest()
@@ -134,6 +188,7 @@ def vectors() -> dict:
         "mainnet": {**network_vectors("mainnet"), "launched": "timestamp" in NETWORKS["mainnet"],
                     "rehearsal": solution("mainnet", **MAINNET_REHEARSAL)},
         "regtest": network_vectors("regtest"),
+        "ledger": ledger(),
     }
 
 
@@ -144,10 +199,35 @@ def check_ledger_files() -> list[str]:
         got = hashlib.sha3_256(gzip.decompress(SNAPSHOT_GZ.read_bytes())).hexdigest()
         if got != CARRYOVER_SNAPSHOT_SHA3:
             errs.append(f"carryover snapshot sha3 {got} != {CARRYOVER_SNAPSHOT_SHA3}")
-    if VESTING_JSON.exists():
-        got = hashlib.sha3_256(VESTING_JSON.read_bytes()).hexdigest()
-        if got != VESTING_SPEC_SHA3:
-            errs.append(f"vesting spec sha3 {got} != {VESTING_SPEC_SHA3}")
+        # The conversion, recomputed here from the rows.
+        rows = utxos = total = source = 0
+        for line in gzip.decompress(SNAPSHOT_GZ.read_bytes()).decode().splitlines():
+            value = int(line.split("\t")[2])
+            rows += 1
+            source += value
+            converted = value * CARRYOVER_ALLOCATION_SAT // CARRYOVER_SOURCE_TOTAL_SAT
+            if converted:
+                utxos += 1
+                total += converted
+        for what, got, want in (("rows", rows, CARRYOVER_SOURCE_ROWS), ("source total", source, CARRYOVER_SOURCE_TOTAL_SAT),
+                                ("converted outputs", utxos, CARRYOVER_CONVERTED_UTXOS),
+                                ("converted total", total, CARRYOVER_CONVERTED_TOTAL_SAT)):
+            if got != want:
+                errs.append(f"carryover {what} {got} != {want}")
+    for network, path in VESTING_JSON.items():
+        if not path.exists():
+            continue
+        doc = json.loads(path.read_text())
+        if set(doc) != {"founder"}:
+            errs.append(f"{path.name}: expected exactly one key, \"founder\" (there is no team allocation)")
+            continue
+        if doc["founder"] == FOUNDER_KEY_PENDING:
+            if network != "mainnet":
+                errs.append(f"{path.name}: the {network} founder key cannot be pending")
+            continue
+        got = hashlib.sha3_256(bytes.fromhex(doc["founder"])).digest()[:20].hex()
+        if got != FOUNDER_KEY_HASH[network]:
+            errs.append(f"{path.name}: the key hashes to {got}, not to the {network} founder key hash {FOUNDER_KEY_HASH[network]}")
     return errs
 
 

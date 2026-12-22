@@ -2,8 +2,9 @@
 
 Status: implemented (package O6c of docs/DESIGN-obenblock.md). The regtest
 genesis is mined and in use. The mainnet genesis is complete except for its
-launch timestamp, the BIP 320 version bits and the nonce. By owner decision
-these are mined at launch.
+launch timestamp, the BIP 320 version bits and the nonce, which by owner
+decision are mined at launch, and for the founder public key of its ledger,
+which the owner supplies before that ("Founder key" below).
 
 ## What the genesis is
 
@@ -19,14 +20,16 @@ pin both.
 | ASERT anchor | genesis height and time, launch bits `0x19009d69` (1 EH/s) | genesis height and time, `0x207fffff` |
 | timestamp | **set at launch** | 1,792,281,600 (2026-10-18 00:00 UTC) |
 | version | `0x20000000` + rolled BIP 320 bits, **set at launch** | `0x20000000` |
-| nonce | **set at launch** | 0 |
-| block id (display order) | **set at launch** | `08d99125…65e8d4c6` |
+| nonce | **set at launch** | 4 |
+| block id (display order) | **set at launch** | `5836da6a…9289b5d4` |
 
 A mainnet genesis was mined and launched on 2026-10-25 (timestamp
 1792968604, block id `000000004baf19fe…bbb8437b`). That chain was stopped on
 2026-10-26 at height 3. The relaunch decided on 2026-12-22 starts from a new
 genesis: the mainnet column is "set at launch" again and that block id
-belongs to no network.
+belongs to no network. The genesis ledger changed with it (below), so the
+genesis text and the regtest genesis changed too: the regtest id until then
+was `08d99125…65e8d4c6`.
 
 The header is the 80-byte SHA-256d header (§4.1). It has no parents, so the
 parent commitment is `SHA-256d("OBB-PARENTS-v1" ‖ 00000000)`. The Merkle
@@ -38,20 +41,90 @@ The coinbase `script_sig` starts with the 80-byte commitment of height 0
 (`GNB-CB01`), like every later coinbase; its last 32 bytes are the body
 commitment over the empty witness list, the empty shielded section and the
 empty PoWit section (PoWit and liveness apply from height 0). The genesis text follows it. The
-text commits to the SHA3-256 of the Bloch Genesis-3 snapshot, to the
-conversion, and to the SHA3-256 of the vesting keys. The coinbase has one
-output of 0 to an all-zero script.
+text states the whole ledger: the cap, the SHA3-256 of the Bloch Genesis-3
+snapshot and its conversion, the locked founder allocation and the key hash
+of the founder key of the network, and the mined allocation. The coinbase
+has one output of 0 to an all-zero script.
 
-The genesis ledger is GnB's (§3):
+```text
+ObenBlock mainnet genesis: SHA-256d proof of work, PoWit finality, every rule from height 0, 1M OBB cap. Carryover Bloch G3 terminal snapshot sha3 3d67246e94881a17d302b464f79fee55886d8068794e76fed43081117fbe308d 3810744000 BLCH -> 180000 OBB, to the key hashes of the snapshot. Founder 100000 OBB locked, 1y cliff + 36 monthly, key hash e986db5149cff7499b282a048272a09aff0af4ff. Mined 720000 OBB. No other allocation.
+```
 
-- the same snapshot (`genesis/bloch-g3-carryover.tsv.gz`);
-- the same fixed conversion to 1,000,000 OBB;
-- the same 20-byte key hashes;
-- the same 72 locked team and founder tranches (`genesis/vesting.json`).
+The genesis ledger (§3; owner decision, 2026-12-22):
+
+- the Bloch Genesis-3 snapshot (`genesis/bloch-g3-carryover.tsv.gz`), the
+  one GnB's genesis names;
+- the fixed conversion to 180,000 OBB, 18% of the cap
+  (`floor(v × 180,000 OBB / 3,810,744,000 BLCH)` per output: 452,725 outputs,
+  179,999.99835393 OBB);
+- to the snapshot's own 20-byte key hashes;
+- 36 locked founder tranches, 100,000 OBB (10% of the cap), on the founder
+  key of the network (`crates/gnb-crypto/genesis/vesting.json`, regtest:
+  `vesting-regtest.json`).
+
+The other 720,000 OBB (72%) are mined. There is no team allocation: the
+ledger this chain had before 2026-12-22 (8% carry-over, 10% team, 10%
+founder on a separate key) is described in
+[MONETARY-POLICY.md](MONETARY-POLICY.md). A node checks at start-up that the
+genesis text states the ledger its constants build
+(`core::genesis::check_ledger_commitment`, audit round 6, M-1) and refuses
+to start otherwise.
 
 The node writes the ledger on first boot with the code it uses for GnB
 (`node/src/genesis_init.rs`). Start it with `--carryover-snapshot` exactly
 as for GnB.
+
+## Founder key
+
+Every founder tranche is spendable by one key alone, after its height: the
+owner's existing key, the key of the address
+`obb1qe986db5149cff7499b282a048272a09aff0af4ff84242073` (its Bloch form is
+`bloch1qe986…2073`; the same key hash owns that address's outputs in the
+snapshot). The ledger asks for that key and nothing else: no second key,
+no co-signer. Opening the owner's Bloch JSON keystore with its password in
+the ObenBlock wallet is wallet work, not a property of the ledger; it is
+proven by the wallet's own tests, not here.
+
+The tree pins the key by its 20-byte key hash,
+`e986db5149cff7499b282a048272a09aff0af4ff`
+(`vesting::OBB_MAINNET_FOUNDER_KEY_HASH`), which the genesis text states.
+That is final. A timelocked output, though, cannot be made from a key hash:
+the only timelocked script is a spend policy, and a policy commits to the
+full public key (docs/MULTISIG.md). So the tree also needs the public key
+itself (a hybrid ML-DSA-65 + Falcon-1024 key, 3,745 bytes, or 3,749 with
+the suite header), which only the keystore's owner can print:
+
+```text
+gnb-cli --chain obenblock --mainnet pubkey <keystore.json>
+```
+
+It asks for the password on the terminal and prints the public key, in hex,
+on standard output. `--mainnet` is there because a keystore written by a
+Bloch tool (version 2) does not authenticate its network, so the tool opens
+it only for a stated one. The command reads the file and changes nothing.
+Save the output to a file and write it into the tree (the tool checks that it hashes to the
+pinned key hash and refuses any other key):
+
+```text
+python3 deploy/obenblock-launch/lib/apply_founder_key.py set . founder-pubkey.hex
+```
+
+Until then `crates/gnb-crypto/genesis/vesting.json` holds
+`FOUNDER-PUBLIC-KEY-PENDING`, and:
+
+- a node refuses to start ObenBlock mainnet and says why;
+- `gnb-mine-genesis --chain obenblock` refuses to mine the mainnet genesis
+  (`--rehearsal` mines the template for a rehearsal only);
+- the launch kit refuses the genesis step.
+
+Supplying the key changes neither the genesis text nor any constant: the
+genesis id depends on the key hash, which is already fixed. Nobody but the
+owner opens the keystore, and the public key reveals nothing about the
+secret key.
+
+Regtest locks the same allocation on a test key that anyone can derive
+(`vesting::OBB_REGTEST_FOUNDER_TEST_SEED`), so tests and local networks can
+spend the tranches after their heights.
 
 ## Rules from height 0
 
@@ -78,6 +151,7 @@ A process running ObenBlock reaches none of GnB's legacy regimes:
 Until the launch constants are pasted, a node refuses to start ObenBlock
 mainnet and prints the command below.
 
+0. The founder public key must be set first ("Founder key" above).
 1. Fix the launch time `T` in Unix seconds. It must fit in a `u32` and
    should be the real launch moment. It is also the ASERT anchor time: the
    schedule height at time `t` is `(t - T) / 30`.
@@ -122,9 +196,14 @@ mainnet and prints the command below.
 The vectors include this run as `mainnet.rehearsal`, with
 `T = 1,792,281,600`. It is not the mainnet genesis.
 
-- nonce: 1,492,736,395;
-- version: `0x20000000`;
-- id: `00000000721a9cb402747bea3f34d0ecc7095952173a5606cd50711230c74d6d`.
+- nonce: 3,296,446,213;
+- version: `0x20002000`;
+- id: `00000000de9ea0164eb18a9de90088dff8fb4768788ead781036195918b27a13`.
+
+`gnb-mine-genesis` searches the nonces in one range per thread and stops at
+the first hit, so when a version has more than one solution the nonce it
+prints depends on the number of threads. The rehearsal above is what a
+32-thread host finds (the launch kit's rehearsal compares with it).
 
 ## Regtest
 
@@ -133,7 +212,8 @@ gnb --chain obenblock --regtest --carryover-snapshot bloch-g3-carryover.tsv
 ```
 
 The regtest genesis was mined with
-`gnb-mine-genesis --chain obenblock --regtest`. The test
+`gnb-mine-genesis --chain obenblock --regtest` (its text names the regtest
+founder key, so it has its own id). The test
 `node/tests/obb_regtest_genesis.rs` boots a fresh data directory through
 `genesis_init`, mines blocks on it with SHA-256d through the real template
 and acceptance code, and restarts the node.

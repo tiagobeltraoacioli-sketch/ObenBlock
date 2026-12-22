@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.join(REPO, "deploy"))
 sys.path.insert(0, os.path.join(REPO, "reference"))
 
 import apply_genesis  # noqa: E402
+import apply_founder_key  # noqa: E402
 import site_launch  # noqa: E402,F401
 import first_blocks  # noqa: E402
 import obb_address  # noqa: E402
@@ -30,8 +31,8 @@ import test_deploy_files  # noqa: E402  (REQUIRED, parse_unit, MAX_EXPOSURE)
 
 # The documented rehearsal solution (reference/obb_genesis_vectors.json
 # mainnet.rehearsal: Bitcoin's header Merkle root and the body commitment).
-REHEARSAL = {"timestamp": 1_792_281_600, "version": 0x20000000, "nonce": 2_641_456_225,
-             "display": "00000000780c0cdc6532c5d64b9477fe6fe9738b811e0b8d72ebf7af065ff1bb"}
+REHEARSAL = {"timestamp": 1_792_281_600, "version": 0x20002000, "nonce": 3_296_446_213,
+             "display": "00000000de9ea0164eb18a9de90088dff8fb4768788ead781036195918b27a13"}
 UNITS = ["obenblock-node.service", "obenblock-cpu-miner.service", "obenblock-explorer-api.service",
          "obenblock-stratum.service"]
 FIREWALL_UNITS = ["obenblock-explorer-firewall.service", "obenblock-explorer-firewall-reapply.service",
@@ -99,13 +100,16 @@ class ApplyGenesis(unittest.TestCase):
         self.assertEqual(apply_genesis.apply(src, c), [])
         rs = (src / apply_genesis.GENESIS_RS).read_text()
         self.assertIn("pub const OBB_MAINNET_GENESIS_TIMESTAMP: u64 = 1792281600;", rs)
-        self.assertIn("pub const OBB_MAINNET_GENESIS_VERSION: u32 = 0x20000000;", rs)
-        self.assertIn("pub const OBB_MAINNET_GENESIS_NONCE: u64 = 2641456225;", rs)
+        # The rehearsal header has a rolled version (BIP 320 bits): the
+        # base version has no solution for the text of 2026-12-22.
+        self.assertEqual(REHEARSAL["version"], 0x20002000)
+        self.assertIn("pub const OBB_MAINNET_GENESIS_VERSION: u32 = 0x20002000;", rs)
+        self.assertIn("pub const OBB_MAINNET_GENESIS_NONCE: u64 = 3296446213;", rs)
         self.assertNotIn("LAUNCH PLACEHOLDER", rs)
         raw = bytes.fromhex(REHEARSAL["display"])[::-1].hex()
         self.assertEqual(apply_genesis.status(src), f"launched 1792281600 {REHEARSAL['display']} {raw}")
         py = (src / apply_genesis.REFERENCE_PY).read_text()
-        self.assertIn('"timestamp": 1792281600, "version": 0x20000000, "nonce": 2641456225', py)
+        self.assertIn('"timestamp": 1792281600, "version": 0x20002000, "nonce": 3296446213', py)
         doc = (src / apply_genesis.DOC_MD).read_text()
         self.assertIn(REHEARSAL["display"], doc)
         with self.assertRaises(apply_genesis.Refused):
@@ -122,6 +126,149 @@ class ApplyGenesis(unittest.TestCase):
         text = mine_log().replace(REHEARSAL["display"], "00000000" + "ab" * 28)
         with self.assertRaises(apply_genesis.Refused):
             apply_genesis.parse_log(text)  # raw and display ids disagree
+
+
+def founder_src(dst, key_hash=None):
+    """A scratch tree with the two files lib/apply_founder_key.py reads, as
+    the repository has them; with `key_hash`, pinned to that key hash
+    instead of the owner's (a test key)."""
+    for rel in (apply_founder_key.VESTING_RS, apply_founder_key.VESTING_JSON):
+        os.makedirs(os.path.dirname(os.path.join(dst, rel)), exist_ok=True)
+        shutil.copy(os.path.join(REPO, rel), os.path.join(dst, rel))
+    wr(os.path.join(dst, apply_founder_key.VESTING_JSON), apply_founder_key.PENDING_FILE)
+    if key_hash is not None:
+        path = os.path.join(dst, apply_founder_key.VESTING_RS)
+        text, n = re.subn(r"(pub const OBB_MAINNET_FOUNDER_KEY_HASH: \[u8; 20\] = \[).*?(\];)",
+                          lambda m: m.group(1) + ", ".join("0x%02x" % b for b in key_hash) + m.group(2),
+                          rd(path), flags=re.S)
+        assert n == 1
+        wr(path, text)
+    return apply_founder_key.Path(dst)
+
+
+class RehearsalVector(unittest.TestCase):
+    def test_the_kit_rehearsal_is_the_reference_rehearsal(self):
+        v = json.loads(rd(os.path.join(REPO, "reference/obb_genesis_vectors.json")))["mainnet"]["rehearsal"]
+        self.assertEqual((v["timestamp"], v["version"], v["nonce"], v["block_id_display_hex"]),
+                         (REHEARSAL["timestamp"], REHEARSAL["version"], REHEARSAL["nonce"], REHEARSAL["display"]))
+        for script in ("obb-launch.sh", "rehearse-regtest.sh"):
+            text = rd(os.path.join(KIT, script))
+            self.assertIn("REHEARSAL_GENESIS=%s\n" % REHEARSAL["display"], text, script)
+            self.assertIn("REHEARSAL_TS=%d\n" % REHEARSAL["timestamp"], text, script)
+        self.assertIn(REHEARSAL["display"], rd(os.path.join(KIT, "LAUNCH-RUNBOOK.md")))
+        self.assertIn(REHEARSAL["display"], rd(os.path.join(REPO, "docs/OBENBLOCK-GENESIS.md")))
+
+
+class ApplyFounderKey(unittest.TestCase):
+    """The founder public key of the genesis ledger (docs/OBENBLOCK-GENESIS.md,
+    "Founder key"): pinned by key hash, written once, and only that key."""
+    OWNER_HASH = "e986db5149cff7499b282a048272a09aff0af4ff"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="obb-kit-founder-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def key_file(self, key, name="key.hex"):
+        path = os.path.join(self.tmp, name)
+        wr(path, key.hex() + "\n")
+        return path
+
+    def test_the_repository_pins_the_owner_key(self):
+        repo = apply_founder_key.Path(REPO)
+        pinned = apply_founder_key.pinned_key_hash(repo)
+        self.assertEqual(pinned.hex(), self.OWNER_HASH)
+        # The address the owner gave, in its ObenBlock form (checksum included).
+        self.assertEqual(obb_address.key_string("obenblock", "mainnet", pinned),
+                         "obb1qe986db5149cff7499b282a048272a09aff0af4ff84242073")
+        # Pending until the owner supplies the key; once set, it is that key.
+        self.assertIn(apply_founder_key.status(repo), ("pending " + self.OWNER_HASH, "set " + self.OWNER_HASH))
+        # The genesis text states the same key hash.
+        genesis = rd(os.path.join(REPO, apply_genesis.GENESIS_RS))
+        self.assertIn('obb_genesis_text!("mainnet", "%s")' % self.OWNER_HASH, genesis)
+
+    def test_the_real_tree_refuses_every_key_but_the_owners(self):
+        src = founder_src(os.path.join(self.tmp, "src"))
+        self.assertEqual(apply_founder_key.status(src), "pending " + self.OWNER_HASH)
+        before = (src / apply_founder_key.VESTING_JSON).read_text()
+        for key in (os.urandom(3745), apply_founder_key.ENVELOPE + os.urandom(3745)):
+            with self.assertRaises(apply_founder_key.Refused) as e:
+                apply_founder_key.set_key(src, key)
+            self.assertIn("it is not the founder key", str(e.exception))
+        self.assertEqual((src / apply_founder_key.VESTING_JSON).read_text(), before)
+        self.assertEqual(apply_founder_key.status(src), "pending " + self.OWNER_HASH)
+
+    def test_set_writes_the_pinned_key_once(self):
+        key = os.urandom(3745)  # a raw hybrid key by length; only its hash matters here
+        key_hash = hashlib.sha3_256(key).digest()[:20]
+        src = founder_src(os.path.join(self.tmp, "src"), key_hash)
+        self.assertEqual(apply_founder_key.status(src), "pending " + key_hash.hex())
+        with self.assertRaises(apply_founder_key.Refused):
+            apply_founder_key.set_key(src, os.urandom(3745))
+        self.assertEqual(apply_founder_key.set_key(src, key), key_hash)
+        self.assertEqual(apply_founder_key.status(src), "set " + key_hash.hex())
+        self.assertEqual(json.loads((src / apply_founder_key.VESTING_JSON).read_text()), {"founder": key.hex()})
+        with self.assertRaises(apply_founder_key.Refused) as e:
+            apply_founder_key.set_key(src, key)
+        self.assertIn("already set", str(e.exception))
+        # A key file that no longer matches the pinned hash is reported, not trusted.
+        wr(str(src / apply_founder_key.VESTING_JSON), '{\n  "founder": "%s"\n}\n' % os.urandom(3745).hex())
+        with self.assertRaises(apply_founder_key.Refused):
+            apply_founder_key.status(src)
+        # The former format (a team section) is not a key file.
+        wr(str(src / apply_founder_key.VESTING_JSON), json.dumps({"founder": key.hex(), "team": {"threshold": 2, "pubkeys": []}}))
+        with self.assertRaises(apply_founder_key.Refused):
+            apply_founder_key.status(src)
+
+    def test_bad_key_files_are_refused(self):
+        good = os.urandom(3745)
+        self.assertEqual(apply_founder_key.read_key(self.key_file(good)), good)
+        self.assertEqual(apply_founder_key.read_key(self.key_file(apply_founder_key.ENVELOPE + good, "env.hex")),
+                         apply_founder_key.ENVELOPE + good)
+        for name, text in (("two.hex", good.hex() + " " + good.hex()), ("nothex.hex", "zz" * 3745),
+                           ("short.hex", good[:100].hex()), ("header.hex", (b"\x00" * 4 + good).hex()), ("empty.hex", "")):
+            path = os.path.join(self.tmp, name)
+            wr(path, text)
+            with self.assertRaises(apply_founder_key.Refused, msg=name):
+                apply_founder_key.read_key(path)
+
+    def test_command_line(self):
+        tool = os.path.join(KIT, "lib/apply_founder_key.py")
+        key = os.urandom(3745)
+        key_hash = hashlib.sha3_256(key).digest()[:20]
+        src = str(founder_src(os.path.join(self.tmp, "src"), key_hash))
+        run = lambda *a: subprocess.run([sys.executable, "-I", tool, *a], capture_output=True, text=True)  # noqa: E731
+        self.assertEqual(run("status", src).stdout.strip(), "pending " + key_hash.hex())
+        bad = run("set", src, self.key_file(os.urandom(3745), "bad.hex"))
+        self.assertEqual((bad.returncode, bad.stdout), (1, ""))
+        self.assertIn("refused", bad.stderr)
+        self.assertEqual(run("check", self.key_file(key), src).returncode, 0)
+        self.assertEqual(run("status", src).stdout.strip(), "pending " + key_hash.hex(), "check writes nothing")
+        ok = run("set", src, self.key_file(key))
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(run("status", src).stdout.strip(), "set " + key_hash.hex())
+        self.assertEqual(run("set", src, self.key_file(key)).returncode, 1)
+        self.assertEqual(run().returncode, 64)
+
+    def test_the_steps_refuse_a_pending_key(self):
+        # The genesis is not mined, and no launch release is built, while the
+        # key is pending; only the rehearsal passes.
+        genesis = rd(os.path.join(KIT, "host/genesis-build.sh"))
+        self.assertIn('founder=$(python3 -I "$KIT/lib/apply_founder_key.py" status "$SRC")', genesis)
+        self.assertRegex(genesis, r'pending\\ \*\)\n    \[ -n "\$REHEARSAL" \] \|\| die ')
+        self.assertIn("--timestamp \"$TS\" $REHEARSAL", genesis)
+        release = rd(os.path.join(KIT, "host/release-build.sh"))
+        self.assertRegex(release, r'pending\\ \*\)\n    \[ -n "\$ALLOW" \] \|\| \[ -n "\$ALLOW_PENDING" \] \|\| die ')
+        launch = rd(os.path.join(KIT, "obb-launch.sh"))
+        self.assertIn("founder-key) step_founder_key", launch)
+        self.assertEqual(launch.count('apply_founder_key.py" status'), 4)
+        self.assertEqual(launch.count("the founder public key of the genesis ledger is not set in SRC_DIR"), 2)
+        rehearse = rd(os.path.join(KIT, "rehearse-regtest.sh"))
+        self.assertIn('"$REHEARSAL_TS" --rehearsal', rehearse)
+        self.assertIn("mainnet boot: NOT RUN (founder public key pending", rehearse)
+        # The kit never asks for, reads or copies a keystore or a password.
+        tool = rd(os.path.join(KIT, "lib/apply_founder_key.py"))
+        for word in ("getpass", "GNB_WALLET_PASSWORD", "secret_key", "decrypt"):
+            self.assertNotIn(word, tool)
 
 
 class Address(unittest.TestCase):

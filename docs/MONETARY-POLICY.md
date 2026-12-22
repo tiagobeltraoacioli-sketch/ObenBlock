@@ -2,11 +2,12 @@
 
 Consensus rules, defined in `crates/gnb-crypto/src/core/tokenomics.rs`,
 `crates/gnb-crypto/src/core/carryover.rs` and
-`crates/gnb-crypto/src/core/witness_share.rs`. ObenBlock (ticker OBB) keeps
-the four allocations of GnB's tokenomics, scaled to a 1,000,000 OBB cap
-(owner decision, 2026-10-25). Its genesis carries no balance from the GnB
-chain and pays the Bloch carryover from the same snapshot to the same keys,
-converted proportionally to 8% of the cap. The subsidy ramps up over the
+`crates/gnb-crypto/src/core/witness_share.rs`. ObenBlock (ticker OBB) has a
+1,000,000 OBB cap (owner decision, 2026-10-25) in three allocations (owner
+decision, 2026-12-22): the Bloch carry-over, the founder allocation and
+mining. Its genesis carries no balance from the GnB chain and pays the Bloch
+carryover from the Bloch Genesis-3 snapshot to the snapshot's own keys,
+converted proportionally to 18% of the cap. The subsidy ramps up over the
 first 5,760 blocks (slow start, [DESIGN-obenblock.md](DESIGN-obenblock.md)
 §3, §4.2). The constants are shared with the discontinued GnB chain; the 1%
 payment fee and the fee split below are ObenBlock rules (GnB keeps the size
@@ -16,26 +17,43 @@ floor and 100% of fees to the miner).
 
 | Allocation | Share | Amount |
 | --- | --- | --- |
-| Bloch Genesis-3 carryover | 8% | 80,000 OBB (79,999.99675352 issued after rounding) |
-| Team, locked | 10% | 100,000 OBB |
+| Bloch Genesis-3 carryover | 18% | 180,000 OBB (179,999.99835393 issued after rounding) |
 | Founder, locked | 10% | 100,000 OBB |
 | Mining | 72% | 720,000 OBB (at most 719,999.33953557 issued after rounding) |
-| **Total, at most** | | **999,999.33628909 OBB** |
+| **Total, at most** | 100% | **999,999.33788950 OBB** |
 
-The slow start withholds about 246 OBB more, and empty witness slots and
-rounding are never issued, so the real total is lower.
+The three allocations are the whole cap, to the base unit: 18,000,000,000,000
++ 10,000,000,000,000 + 72,000,000,000,000 = 100,000,000,000,000 base units
+(1,000,000 OBB; a compile-time assertion in `tokenomics.rs`). There is no
+other allocation. The slow start withholds about 246 OBB more, and empty
+witness slots and rounding are never issued, so the real total is lower.
+
+One key hash of the snapshot, `obb1qe986…2073`, owns 426,194 of its 452,726
+outputs (3,579,834,169.98 BLCH, 93.94% of the total): about 169,093 OBB of
+the carry-over. It is also the founder key (below).
+
+### The split before 2026-12-22
+
+Until the owner decision of 2026-12-22 the cap was split in four: 8%
+carry-over (80,000 OBB), 10% team (100,000 OBB, locked, a 2-of-3 multisig),
+10% founder (100,000 OBB, locked, on a separate founder key) and 72% mined.
+The chain launched with that ledger on 2026-10-25 was stopped at height 3 on
+2026-10-26 and belongs to no network. The team allocation no longer exists:
+its 10% went to the carry-over (8% to 18%). The founder allocation kept its
+size and its lock and moved to another key. The mining allocation and the
+subsidy schedule did not change.
 
 No pools. Every block's subsidy AND its transaction fees are split between
 the miner (80%, plus an inclusion bonus) and the PoWit witnesses whose shares
 the block includes (20%, in 16 slots); see [Rewards](#rewards).
 
-## Team and founder allocations (locked)
+## Founder allocation (locked)
 
-Defined in `crates/gnb-crypto/src/core/vesting.rs`. Both allocations are
-written into the genesis ledger as 36 outputs each. Every output pays to a
+Defined in `crates/gnb-crypto/src/core/vesting.rs`. The allocation is
+written into the genesis ledger as 36 outputs. Every output pays to a
 spend policy (see [MULTISIG.md](MULTISIG.md)) with an absolute timelock, so
 the lock is a consensus rule: before its height a tranche cannot be spent by
-anyone, the beneficiary included.
+anyone, the founder included.
 
 | | |
 | --- | --- |
@@ -43,14 +61,23 @@ anyone, the beneficiary included.
 | Tranches | 36, one every 87,600 blocks (1 month) |
 | Tranche k unlocks at | 1,051,200 + k × 87,600 (first 1,138,800; last 4,204,800, 4 years) |
 | Tranche value | 100,000 OBB / 36 = 2,777.77777777 OBB, remainder in the last (2,777.77777805 OBB) |
-| Founder | one key (1-of-1) |
-| Team | m-of-n multisig |
+| Tranches sum to | exactly 100,000 OBB (35 × 2,777.77777777 + 2,777.77777805) |
+| Key | one key, alone (1-of-1): the key with hash `e986db5149cff7499b282a048272a09aff0af4ff`, address `obb1qe986db5149cff7499b282a048272a09aff0af4ff84242073` |
 
-The public keys live in `crates/gnb-crypto/genesis/vesting.json`; its
-SHA3-256 is the consensus constant `VESTING_SPEC_SHA3`, and the genesis
-coinbase text commits to it. Outpoints are synthetic, like the carryover:
-`txid = SHA3-256("GNB-VESTING-v1" ‖ role ‖ k ‖ policy hash)`, `vout = 0`.
-Until the file holds the keys, nodes refuse to create a genesis ledger.
+The founder key is the owner's existing key, the one that owns the outputs
+of that address in the snapshot; no other key can spend a tranche, and that
+key cannot spend one before its height. Its 20-byte key hash is the
+consensus constant `OBB_MAINNET_FOUNDER_KEY_HASH`, and the genesis text
+states it, so the genesis block id commits to it. A timelocked output is a
+spend policy, and a policy holds the full public key, so the tree also needs
+the public key itself: `crates/gnb-crypto/genesis/vesting.json`, checked
+against the key hash. Until the owner supplies it the file holds
+`FOUNDER-PUBLIC-KEY-PENDING` and no mainnet genesis ledger can be built
+([OBENBLOCK-GENESIS.md](OBENBLOCK-GENESIS.md), "Founder key"). Regtest
+locks the same allocation on a public test key
+(`genesis/vesting-regtest.json`). Outpoints are synthetic, like the
+carryover: `txid = SHA3-256("GNB-VESTING-v1" ‖ 'F' ‖ k ‖ policy hash)`,
+`vout = 0`.
 
 ## Mining subsidy
 
@@ -112,8 +139,9 @@ Bloch Genesis-4 opened with (`genesis/bloch-g3-carryover.tsv.gz`):
 | SHA3-256 (uncompressed) | `3d67246e94881a17d302b464f79fee55886d8068794e76fed43081117fbe308d` |
 | SHA-256 (uncompressed) | `84ddbbac2afdd5c78618096a7d4f66cf5b04a3e5757a03fe90550e50096183f6` |
 
-Conversion, per output: `obb = floor(blch × 80,000 OBB / 3,810,744,000 BLCH)`,
-same owner hash. A Genesis-3 block reward of 8,400 BLCH becomes 0.17634351 OBB.
+Conversion, per output: `obb = floor(blch × 180,000 OBB / 3,810,744,000 BLCH)`,
+same owner hash. A Genesis-3 block reward of 8,400 BLCH becomes 0.39677291 OBB.
+The smallest converted output is 0.00141699 OBB, above the dust threshold.
 
 - One row of value 0 converts to nothing and is dropped: 452,725 UTXOs are
   written.

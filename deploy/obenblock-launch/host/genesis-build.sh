@@ -4,8 +4,12 @@
 # obb-launch.sh genesis (real launch) or rehearse-regtest.sh (dry run in a
 # scratch copy).
 #
-#   genesis-build.sh <src-dir> <launch unix time> [--full-tests]
+#   genesis-build.sh <src-dir> <launch unix time> [--full-tests] [--rehearsal]
 #
+# 0. refuses while the founder public key of the genesis ledger is pending
+#    (lib/apply_founder_key.py, docs/OBENBLOCK-GENESIS.md "Founder key");
+#    --rehearsal searches all the same and says that nothing launches on
+#    its result;
 # 1. builds gnb-mine-genesis and mines at the given timestamp (2^32
 #    SHA-256d on average, seconds on 32 threads);
 # 2. writes the constants into crates/gnb-crypto/src/core/genesis.rs and
@@ -17,8 +21,11 @@
 # It never commits anything.
 set -euo pipefail
 die() { echo "genesis-build.sh: $*" >&2; exit 2; }
-[ $# -ge 2 ] || die "usage: genesis-build.sh <src-dir> <launch unix time> [--full-tests]"
-SRC=$(cd "$1" && pwd); TS=$2; FULL=${3:-}
+[ $# -ge 2 ] || die "usage: genesis-build.sh <src-dir> <launch unix time> [--full-tests] [--rehearsal]"
+SRC=$(cd "$1" && pwd); TS=$2; FULL=""; REHEARSAL=""
+for a in "${@:3}"; do
+  case $a in --full-tests) FULL=$a ;; --rehearsal) REHEARSAL=$a ;; '') ;; *) die "unknown option $a" ;; esac
+done
 KIT=$(cd "$(dirname "$0")/.." && pwd)
 case $TS in ''|*[!0-9]*) die "timestamp must be decimal unix seconds" ;; esac
 [ "$TS" -gt 0 ] && [ "$TS" -lt 4294967296 ] || die "timestamp must fit a u32"
@@ -28,11 +35,21 @@ cd "$SRC"
 
 state=$(python3 -I "$KIT/lib/apply_genesis.py" status "$SRC")
 [ "$state" = placeholder ] || die "the source already has a mainnet genesis ($state)"
+founder=$(python3 -I "$KIT/lib/apply_founder_key.py" status "$SRC")
+echo "== founder key: $founder"
+case $founder in
+  set\ *) ;;
+  pending\ *)
+    [ -n "$REHEARSAL" ] || die "the founder public key of the genesis ledger is pending: the owner prints it with 'gnb-cli --chain obenblock --mainnet pubkey <keystore.json>' and 'obb-launch.sh founder-key <file>' writes it (docs/OBENBLOCK-GENESIS.md, Founder key). The genesis is not mined before it"
+    echo "REHEARSAL with the founder public key pending: no node starts on this genesis" ;;
+  *) die "unexpected founder key state: $founder" ;;
+esac
 
 echo "== build gnb-mine-genesis"
 cargo build -q --release -p gnb --bin gnb-mine-genesis
 echo "== mine: --chain obenblock --timestamp $TS ($(date -u -d "@$TS" '+%Y-%m-%d %H:%M:%S UTC'))"
-./target/release/gnb-mine-genesis --chain obenblock --timestamp "$TS" | tee genesis-mine.log
+# shellcheck disable=SC2086  # REHEARSAL is empty or one flag
+./target/release/gnb-mine-genesis --chain obenblock --timestamp "$TS" $REHEARSAL | tee genesis-mine.log
 python3 -I "$KIT/lib/apply_genesis.py" parse genesis-mine.log > genesis-result.env
 
 echo "== write the constants"
@@ -52,3 +69,4 @@ fi
 echo "== result"
 cat genesis-result.env
 python3 -I "$KIT/lib/apply_genesis.py" status "$SRC"
+echo "founder key: $(python3 -I "$KIT/lib/apply_founder_key.py" status "$SRC")"

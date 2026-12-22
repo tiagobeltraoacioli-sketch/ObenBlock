@@ -61,16 +61,20 @@ checkpoints are anchored in **Bloch**.
   - the conservative suite 0x0003.
   None of the legacy regimes is reachable on ObenBlock. The code keeps them
   for GnB.
-- **Allocations**: the four allocations of the tokenomics keep their shares,
-  scaled to a 1,000,000 OBB cap (owner, 2026-10-25; was 12,500,000 on
-  2026-10-17): 720k mined, 80k carry-over, 100k team, 100k founder. Every
+- **Allocations**: a 1,000,000 OBB cap (owner, 2026-10-25; was 12,500,000 on
+  2026-10-17) in three allocations (owner, 2026-12-22): 720k mined (72%),
+  180k carry-over (18%), 100k founder (10%, locked: a 1-year cliff, then 36
+  monthly tranches, on the owner's existing key `obb1qe986…2073`). There is
+  no team allocation: until 2026-12-22 the split was 720k mined, 80k
+  carry-over, 100k team and 100k founder on a separate key. Every
   transaction pays at least 1% of the value it sends to others (change is
   exempt), and the block's fees are split like its subsidy, 80% miner / 20%
   witnesses (docs/MONETARY-POLICY.md).
 - **Carry-over: as in GnB today** (owner, 2026-10-17). The genesis pays the
-  1.0M carry-over allocation exactly as GnB's genesis does:
+  carry-over allocation (180,000 OBB since 2026-12-22) the way GnB's
+  genesis does:
   - the same Bloch Genesis-3 snapshot (`genesis/`);
-  - the same fixed conversion
+  - the same fixed conversion rule
     (`floor(v × CARRYOVER_ALLOCATION_SAT / CARRYOVER_SOURCE_TOTAL_SAT)`);
   - the same outputs to the same 20-byte key hashes.
   A holder opens the same JSON keystore they use for Bloch and GnB today

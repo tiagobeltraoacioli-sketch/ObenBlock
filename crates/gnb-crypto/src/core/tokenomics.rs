@@ -1,20 +1,21 @@
 //! GNB monetary policy. Consensus rules: changing anything here is a hard fork.
 //!
-//! Hard cap of 1,000,000 OBB, split in four fixed allocations:
+//! Hard cap of 1,000,000 OBB, split in three fixed allocations (owner
+//! decision, 2026-12-22; until then the split was 8% carry-over, 10% team,
+//! 10% founder, 72% mined, and the team allocation no longer exists):
 //!
-//! - **Bloch carryover, 80,000 OBB (8%).** The Bloch Genesis-3 terminal
+//! - **Bloch carryover, 180,000 OBB (18%).** The Bloch Genesis-3 terminal
 //!   snapshot (3,810,744,000 BLCH over 452,726 outputs) is converted
 //!   proportionally into the genesis ledger: every output of `v` BLCH base
 //!   units becomes `floor(v × CARRYOVER_ALLOCATION_SAT / CARRYOVER_SOURCE_TOTAL_SAT)`
 //!   GNB base units, same 20-byte owner hash. See `core::carryover`.
-//! - **Team, 100,000 OBB (10%), and founder, 100,000 OBB (10%), locked.**
-//!   Written into the genesis ledger as 36 monthly tranches each, every
-//!   tranche an output locked by a spend policy (`core::policy`) with an
-//!   absolute timelock: nothing is spendable during the first year
-//!   ([`VESTING_CLIFF_BLOCKS`]), then one tranche unlocks every
-//!   [`VESTING_TRANCHE_BLOCKS`] for three years; the last unlocks at height
-//!   4,204,800. The lock is a consensus rule, not a promise. Keys and tranche
-//!   layout: `core::vesting`.
+//! - **Founder, 100,000 OBB (10%), locked.** Written into the genesis ledger
+//!   as 36 monthly tranches, every tranche an output locked by a spend
+//!   policy (`core::policy`) with an absolute timelock: nothing is spendable
+//!   during the first year ([`VESTING_CLIFF_BLOCKS`]), then one tranche
+//!   unlocks every [`VESTING_TRANCHE_BLOCKS`] for three years; the last
+//!   unlocks at height 4,204,800. The lock is a consensus rule, not a
+//!   promise. Key and tranche layout: `core::vesting`.
 //! - **Mining, 720,000 OBB (72%).** Every block subsidy and every block's
 //!   transaction fees are split the same way between the miner and the PoWit
 //!   witnesses whose shares the block includes (`witness_share::split_reward`:
@@ -24,8 +25,8 @@
 //!   After 24 halvings it is zero and stays zero: there is no tail emission.
 //!   Mined issuance is at most 719,999.33953557 OBB.
 //! - The genesis coinbase is unspendable and pays nothing, so mining starts
-//!   at height 1. Carryover, team, founder and mining together are at most
-//!   999,999.33628909 OBB, strictly below `MAX_SUPPLY_SAT` (asserted by
+//!   at height 1. Carryover, founder and mining together are at most
+//!   999,999.33788950 OBB, strictly below `MAX_SUPPLY_SAT` (asserted by
 //!   the tests below).
 //! - Once the subsidy is exhausted, miners and witnesses are paid by fees
 //!   alone. Every non-coinbase transaction must pay at least
@@ -40,11 +41,8 @@ pub const SAT_PER_GNB: u64 = 100_000_000;
 /// Hard cap: total issuance never reaches this.
 pub const MAX_SUPPLY_SAT: u64 = 1_000_000 * SAT_PER_GNB;
 
-/// Converted Bloch Genesis-3 carryover (8% of the cap).
-pub const CARRYOVER_ALLOCATION_SAT: u64 = 80_000 * SAT_PER_GNB;
-
-/// Team allocation, locked (10%).
-pub const TEAM_ALLOCATION_SAT: u64 = 100_000 * SAT_PER_GNB;
+/// Converted Bloch Genesis-3 carryover (18% of the cap).
+pub const CARRYOVER_ALLOCATION_SAT: u64 = 180_000 * SAT_PER_GNB;
 
 /// Founder allocation, locked (10%).
 pub const FOUNDER_ALLOCATION_SAT: u64 = 100_000 * SAT_PER_GNB;
@@ -52,15 +50,14 @@ pub const FOUNDER_ALLOCATION_SAT: u64 = 100_000 * SAT_PER_GNB;
 /// Emitted by mining (72%).
 pub const MINING_ALLOCATION_SAT: u64 = 720_000 * SAT_PER_GNB;
 
-const _: () = assert!(
-    CARRYOVER_ALLOCATION_SAT + TEAM_ALLOCATION_SAT + FOUNDER_ALLOCATION_SAT + MINING_ALLOCATION_SAT
-        == MAX_SUPPLY_SAT
-);
+// The three allocations are the whole cap, to the base unit. There is no
+// fourth: the team allocation was removed on 2026-12-22.
+const _: () = assert!(CARRYOVER_ALLOCATION_SAT + FOUNDER_ALLOCATION_SAT + MINING_ALLOCATION_SAT == MAX_SUPPLY_SAT);
 
 /// Blocks per year at 30 s (365 × 2,880).
 pub const BLOCKS_PER_YEAR: u64 = 365 * 2_880;
 
-/// Team and founder allocations: nothing unlocks before this height (1 year).
+/// Founder allocation: nothing unlocks before this height (1 year).
 pub const VESTING_CLIFF_BLOCKS: u64 = BLOCKS_PER_YEAR;
 
 /// One monthly tranche (1/12 year).
@@ -221,20 +218,22 @@ mod tests {
         assert_eq!(vesting_unlock_height(1), 1_051_200 + 87_600, "first tranche: month 13");
         assert_eq!(vesting_unlock_height(VESTING_TRANCHES), 4_204_800, "last tranche: 4 years");
         assert_eq!(vesting_unlock_height(VESTING_TRANCHES), HALVING_INTERVAL);
-        for total in [TEAM_ALLOCATION_SAT, FOUNDER_ALLOCATION_SAT, 1, 35, 37, u64::MAX / 2] {
+        for total in [FOUNDER_ALLOCATION_SAT, 1, 35, 37, u64::MAX / 2] {
             let sum: u128 = (1..=VESTING_TRANCHES).map(|k| vesting_tranche_value(total, k) as u128).sum();
             assert_eq!(sum, total as u128, "tranches must sum to the allocation ({total})");
         }
-        assert_eq!(vesting_tranche_value(TEAM_ALLOCATION_SAT, 1), 277_777_777_777);
-        assert_eq!(vesting_tranche_value(TEAM_ALLOCATION_SAT, 36), 277_777_777_805);
+        // 100,000 OBB in 36 tranches: 35 equal ones, the remainder in the last.
+        assert_eq!(vesting_tranche_value(FOUNDER_ALLOCATION_SAT, 1), 277_777_777_777);
+        assert_eq!(vesting_tranche_value(FOUNDER_ALLOCATION_SAT, 35), 277_777_777_777);
+        assert_eq!(vesting_tranche_value(FOUNDER_ALLOCATION_SAT, 36), 277_777_777_805);
+        assert_eq!(35 * 277_777_777_777u64 + 277_777_777_805, 10_000_000_000_000);
     }
 
     #[test]
     fn schedule_constants() {
         assert_eq!(HALVING_INTERVAL, 4_204_800);
         assert_eq!(INITIAL_SUBSIDY_SAT, 8_561_643);
-        assert_eq!(CARRYOVER_ALLOCATION_SAT + TEAM_ALLOCATION_SAT + FOUNDER_ALLOCATION_SAT
-                   + MINING_ALLOCATION_SAT, MAX_SUPPLY_SAT);
+        assert_eq!(CARRYOVER_ALLOCATION_SAT + FOUNDER_ALLOCATION_SAT + MINING_ALLOCATION_SAT, MAX_SUPPLY_SAT);
         assert_eq!(SUBSIDY_HALVINGS, 24);
         assert_eq!(INITIAL_SUBSIDY_SAT >> SUBSIDY_HALVINGS, 0);
         assert!(INITIAL_SUBSIDY_SAT >> (SUBSIDY_HALVINGS - 1) > 0);
@@ -247,9 +246,10 @@ mod tests {
         assert!(total <= MINING_ALLOCATION_SAT);
         let carryover = crate::core::carryover::CARRYOVER_CONVERTED_TOTAL_SAT;
         assert!(carryover <= CARRYOVER_ALLOCATION_SAT);
-        assert_eq!(total + carryover, 79_999_933_628_909);
-        let all = total + carryover + TEAM_ALLOCATION_SAT + FOUNDER_ALLOCATION_SAT;
-        assert_eq!(all, 99_999_933_628_909);
+        assert_eq!(carryover, 17_999_999_835_393);
+        assert_eq!(total + carryover, 89_999_933_788_950);
+        let all = total + carryover + FOUNDER_ALLOCATION_SAT;
+        assert_eq!(all, 99_999_933_788_950);
         assert!(all < MAX_SUPPLY_SAT);
         assert_eq!(issued_through_sat(LAST_SUBSIDY_HEIGHT_EXCLUSIVE - 1), total);
     }
@@ -278,10 +278,32 @@ mod tests {
     #[test]
     fn hard_cap_and_allocations() {
         assert_eq!(MAX_SUPPLY_SAT, 100_000_000_000_000);
-        assert_eq!(TEAM_ALLOCATION_SAT + FOUNDER_ALLOCATION_SAT, 20_000_000_000_000);
-        assert_eq!(CARRYOVER_ALLOCATION_SAT, 8_000_000_000_000);
+        assert_eq!(FOUNDER_ALLOCATION_SAT, 10_000_000_000_000);
+        assert_eq!(CARRYOVER_ALLOCATION_SAT, 18_000_000_000_000);
         assert_eq!(MINING_ALLOCATION_SAT, 72_000_000_000_000);
         assert_eq!(LAST_SUBSIDY_HEIGHT_EXCLUSIVE, 24 * 4_204_800);
+    }
+
+    /// Owner decision of 2026-12-22: 18% carry-over, 10% founder, 72% mined,
+    /// and nothing else. In base units, written out: the allocations plus
+    /// mining are exactly 1,000,000 OBB.
+    #[test]
+    fn allocations_plus_mining_are_exactly_one_million_obb() {
+        const OBB: u64 = 100_000_000;
+        assert_eq!(SAT_PER_GNB, OBB);
+        assert_eq!((CARRYOVER_ALLOCATION_SAT, FOUNDER_ALLOCATION_SAT, MINING_ALLOCATION_SAT),
+                   (180_000 * OBB, 100_000 * OBB, 720_000 * OBB));
+        assert_eq!(18_000_000_000_000u64 + 10_000_000_000_000 + 72_000_000_000_000, 100_000_000_000_000);
+        assert_eq!(CARRYOVER_ALLOCATION_SAT + FOUNDER_ALLOCATION_SAT + MINING_ALLOCATION_SAT, 1_000_000 * OBB);
+        assert_eq!(MAX_SUPPLY_SAT, 1_000_000 * OBB);
+        // Shares of the cap, exactly.
+        assert_eq!(CARRYOVER_ALLOCATION_SAT * 100, 18 * MAX_SUPPLY_SAT);
+        assert_eq!(FOUNDER_ALLOCATION_SAT * 100, 10 * MAX_SUPPLY_SAT);
+        assert_eq!(MINING_ALLOCATION_SAT * 100, 72 * MAX_SUPPLY_SAT);
+        // The subsidy schedule is the one of the 720,000 OBB mining
+        // allocation, untouched by the new split.
+        assert_eq!(INITIAL_SUBSIDY_SAT, 8_561_643);
+        assert_eq!(issued_through_sat(u64::MAX), 71_999_933_953_557);
     }
 
     /// The shift guard: from the 64th halving on the subsidy is zero without

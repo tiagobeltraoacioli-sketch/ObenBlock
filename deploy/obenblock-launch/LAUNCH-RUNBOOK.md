@@ -62,6 +62,9 @@ cp kit.conf.example kit.conf
 ./obb-launch.sh preflight
 ./obb-launch.sh genesis --rehearsal
 ./obb-launch.sh dns
+./obb-launch.sh founder-key <file with the founder public key>
+git -C <SRC_DIR> add crates/gnb-crypto/genesis/vesting.json
+git -C <SRC_DIR> -c user.name=gnb-smh -c user.email=gnb-smh@proton.me commit -m "obenblock: founder public key of the genesis ledger"
 ./obb-launch.sh genesis
 git -C <SRC_DIR> add <the four files the step prints>
 git -C <SRC_DIR> -c user.name=gnb-smh -c user.email=gnb-smh@proton.me commit -m "obenblock: mainnet genesis <id>"
@@ -98,7 +101,23 @@ rotation of step 8.
    (the host's IP, proxy status **DNS only**, grey cloud) and the CAA record
    `obenblock.xyz CAA 0 issue "letsencrypt.org"`. The A records must resolve
    before step 4.
-4. Rehearse the genesis step. It runs on a scratch copy at the documented
+4. Set the founder public key. The genesis ledger locks the founder
+   allocation (100,000 OBB) on the owner's existing key, the key of
+   `obb1qe986db5149cff7499b282a048272a09aff0af4ff84242073`. The source pins
+   that key by its hash; the timelocked outputs need the public key itself,
+   which only the owner can print from the keystore (it asks for the
+   password; the kit never reads a keystore):
+
+   ```
+   gnb-cli --chain obenblock --mainnet pubkey <keystore.json> > founder-pubkey.hex
+   ./obb-launch.sh founder-key founder-pubkey.hex
+   ```
+
+   The step refuses any key that does not hash to the pinned key hash.
+   Commit the file it names. Until this is done the genesis step, the
+   build step and a mainnet node all refuse (docs/OBENBLOCK-GENESIS.md,
+   "Founder key"). The rehearsal below runs either way.
+5. Rehearse the genesis step. It runs on a scratch copy at the documented
    rehearsal time and never touches `SRC_DIR`:
 
    ```
@@ -106,9 +125,9 @@ rotation of step 8.
    ```
 
    It must print `GENESIS BLOCK ID (display order):
-   00000000780c0cdc6532c5d64b9477fe6fe9738b811e0b8d72ebf7af065ff1bb` and
+   00000000de9ea0164eb18a9de90088dff8fb4768788ead781036195918b27a13` and
    `rehearsal genesis reproduced`.
-5. Run the read-only checks:
+6. Run the read-only checks:
 
    ```
    ./obb-launch.sh preflight
@@ -124,7 +143,7 @@ rotation of step 8.
    - `python3` present, `ufw: Status: active`. If ufw is inactive the rules
      are recorded but not enforced; decide this before the launch.
    Port 80 must be free for the certificate step.
-6. ASICs: line up the rented hashrate (MiningRigRentals, NiceHash) for the
+7. ASICs: line up the rented hashrate (MiningRigRentals, NiceHash) for the
    launch time, pool settings in "Stratum" below. They are what makes the
    first blocks come in minutes instead of hours.
 

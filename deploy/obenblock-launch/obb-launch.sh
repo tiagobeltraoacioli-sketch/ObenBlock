@@ -2,13 +2,20 @@
 # ObenBlock mainnet launch kit: run from the Mac, one step at a time.
 #
 #   obb-launch.sh preflight              tools, config, hosts (read-only)
+#   obb-launch.sh founder-key <file>     write the founder public key (the hex
+#                                        'gnb-cli --chain obenblock --mainnet pubkey <keystore.json>'
+#                                        printed, saved to <file>) into
+#                                        SRC_DIR; refused unless it hashes to
+#                                        the founder key hash pinned in the
+#                                        source. Before the genesis step.
 #   obb-launch.sh genesis [--yes] [--full-tests]
 #                                        mine the mainnet genesis at LAUNCH_TS
 #                                        (or now) on BUILD_HOST, write it into
 #                                        SRC_DIR, run the genesis tests
 #   obb-launch.sh genesis --rehearsal    the same on a scratch copy at the
 #                                        documented rehearsal time; SRC_DIR is
-#                                        not touched
+#                                        not touched (works with the founder
+#                                        key pending)
 #   obb-launch.sh build [--allow-placeholder] [--allow-dirty]
 #                                        release binaries + SHA256SUMS on
 #                                        BUILD_HOST from a clean committed
@@ -65,7 +72,7 @@ KIT_DIR=$(cd "$(dirname "$0")" && pwd)
 REHEARSAL_TS=1792281600
 # reference/obb_genesis_vectors.json mainnet.rehearsal (Bitcoin's header
 # Merkle root and the ObenBlock body commitment, obenblock/asic-merkle).
-REHEARSAL_GENESIS=00000000780c0cdc6532c5d64b9477fe6fe9738b811e0b8d72ebf7af065ff1bb
+REHEARSAL_GENESIS=00000000de9ea0164eb18a9de90088dff8fb4768788ead781036195918b27a13
 
 # The project name in the release manifests (tools/relsig): it must equal the
 # project of the pinned key set, which fixes the SLH-DSA context string
@@ -73,6 +80,7 @@ REHEARSAL_GENESIS=00000000780c0cdc6532c5d64b9477fe6fe9738b811e0b8d72ebf7af065ff1
 RELSIG_PROJECT=obenblock
 
 GENESIS_FILES="crates/gnb-crypto/src/core/genesis.rs reference/obb_genesis.py reference/obb_genesis_vectors.json docs/OBENBLOCK-GENESIS.md"
+FOUNDER_KEY_FILE="crates/gnb-crypto/genesis/vesting.json"
 
 usage() { sed -n '2,/^# Configuration/p' "$0" | sed '$d'; exit 64; }
 
@@ -97,6 +105,7 @@ step_preflight() {
   kit_src_check
   kit_log "source: $SRC_DIR ($(git -C "$SRC_DIR" rev-parse --short=12 HEAD 2>/dev/null || echo 'not a git checkout'))"
   kit_log "genesis in source: $(python3 -I "$KIT_DIR/lib/apply_genesis.py" status "$SRC_DIR")"
+  kit_log "founder key in source: $(python3 -I "$KIT_DIR/lib/apply_founder_key.py" status "$SRC_DIR")"
   [ -f "$SRC_DIR/tools/obenblock-stratum/Cargo.toml" ] || kit_die "$SRC_DIR has no tools/obenblock-stratum (the CPU miner)"
   grep -q 'stratum_v2' "$SRC_DIR/node/src/main.rs" || kit_die "$SRC_DIR has no built-in stratum servers (obenblock/stratum-node)"
   kit_check_address "$OWNER_ADDRESS" mainnet
@@ -119,8 +128,22 @@ ls -d /opt/obenblock /var/lib/obenblock /etc/obenblock 2>/dev/null | sed "s/^/ex
   kit_log "preflight done (read-only)"
 }
 
+# The founder public key of the genesis ledger (docs/OBENBLOCK-GENESIS.md,
+# "Founder key"). The file holds the hex that `gnb-cli pubkey` printed from
+# the owner's keystore: a public key. The kit never reads a keystore.
+step_founder_key() {
+  [ $# -eq 1 ] || kit_die "founder-key: usage: obb-launch.sh founder-key <file with the public key in hex>"
+  kit_src_check
+  [ -f "$1" ] || kit_die "founder-key: no such file: $1"
+  python3 -I "$KIT_DIR/lib/apply_founder_key.py" set "$SRC_DIR" "$1" || kit_die "the founder public key was not written"
+  kit_log "founder key in source: $(python3 -I "$KIT_DIR/lib/apply_founder_key.py" status "$SRC_DIR")"
+  echo "Written into $SRC_DIR (not committed). Review, then commit:"
+  echo "  git -C $SRC_DIR add $FOUNDER_KEY_FILE"
+  echo "  git -C $SRC_DIR -c user.name=gnb-smh -c user.email=gnb-smh@proton.me commit -m 'obenblock: founder public key of the genesis ledger'"
+}
+
 step_genesis() {
-  local yes=0 full="" rehearsal=0 a
+  local yes=0 full="" rehearsal=0 reh="" a
   for a in "$@"; do
     case $a in --yes) yes=1 ;; --full-tests) full=--full-tests ;; --rehearsal) rehearsal=1 ;; *) kit_die "genesis: unknown option $a" ;; esac
   done
@@ -132,11 +155,16 @@ step_genesis() {
     rm -rf "$src"; mkdir -p "$src"
     rsync -a "${KIT_SRC_EXCLUDES[@]}" "$SRC_DIR/" "$src/"
     bdir=$BUILD_DIR-rehearsal
+    reh=--rehearsal
     kit_log "REHEARSAL: scratch copy $src, timestamp $ts (the documented rehearsal; not the mainnet genesis)"
   else
     ts=${LAUNCH_TS:-$(date -u +%s)}
     [ "$(python3 -I "$KIT_DIR/lib/apply_genesis.py" status "$src")" = placeholder ] \
       || kit_die "SRC_DIR already has a mainnet genesis: $(python3 -I "$KIT_DIR/lib/apply_genesis.py" status "$src")"
+    case $(python3 -I "$KIT_DIR/lib/apply_founder_key.py" status "$src") in
+      set\ *) ;;
+      *) kit_die "the founder public key of the genesis ledger is not set in SRC_DIR: run 'obb-launch.sh founder-key <file>' and commit it first (docs/OBENBLOCK-GENESIS.md, Founder key)" ;;
+    esac
     local now; now=$(date -u +%s)
     if [ "$ts" -gt $((now + 600)) ]; then
       kit_log "WARNING: LAUNCH_TS is $(( (ts - now) / 60 )) min in the future: no block can be mined before LAUNCH_TS - 600 s"
@@ -153,7 +181,7 @@ step_genesis() {
   kit_sync_src
   push_kit "$BUILD_HOST"
   local log="$STATE_DIR/logs/genesis-$tag-$ts.log"
-  kit_run "$BUILD_HOST" "$(kit_cargo_env); bash ~/$bdir/kit/host/genesis-build.sh ~/$bdir/src $ts $full" 2>&1 | tee "$log"
+  kit_run "$BUILD_HOST" "$(kit_cargo_env); bash ~/$bdir/kit/host/genesis-build.sh ~/$bdir/src $ts $full $reh" 2>&1 | tee "$log"
   # The four files come back into a scratch tree first, are checked there
   # (launched, and the reference agrees), and only then replace the
   # placeholder files together: a failed copy leaves SRC_DIR untouched.
@@ -213,6 +241,10 @@ step_build() {
   head_st=$(python3 -I "$KIT_DIR/lib/apply_genesis.py" status "$tmpd"); rm -rf "$tmpd"
   [ "$st" = "$head_st" ] || [ $dirty_ok -eq 1 ] || kit_die "the genesis in the tree ($st) is not the committed one ($head_st)"
   case $st in launched*) ;; *) [ -n "$allow" ] || kit_die "SRC_DIR has the LAUNCH PLACEHOLDER: run the genesis step and commit it (or --allow-placeholder for a test build)" ;; esac
+  case $(python3 -I "$KIT_DIR/lib/apply_founder_key.py" status "$SRC_DIR") in
+    set\ *) ;;
+    *) [ -n "$allow" ] || kit_die "the founder public key of the genesis ledger is not set in SRC_DIR: run 'obb-launch.sh founder-key <file>' and commit it (or --allow-placeholder for a test build)" ;;
+  esac
   kit_sync_src
   push_kit "$BUILD_HOST"
   local log="$STATE_DIR/logs/build-$label.log"
@@ -550,6 +582,7 @@ cmd=$1; shift
 kit_load_conf
 case $cmd in
   preflight) step_preflight ;;
+  founder-key) step_founder_key "$@" ;;
   genesis) step_genesis "$@" ;;
   build) step_build "$@" ;;
   release-manifest) step_release_manifest "$@" ;;

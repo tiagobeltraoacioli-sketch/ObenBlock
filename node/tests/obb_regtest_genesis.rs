@@ -1,7 +1,7 @@
 //! ObenBlock regtest from a fresh data directory (docs/DESIGN-obenblock.md
 //! §3, package O6c): the node's own first-boot path (`genesis_init`, which
 //! main.rs runs) writes the real genesis ledger (the shipped Bloch Genesis-3
-//! snapshot, converted exactly as on GnB, plus the locked team and founder
+//! snapshot, converted by GnB's rule to 180,000 OBB, plus the locked founder
 //! tranches) and the mined regtest genesis; then blocks are mined on it
 //! through the real template builder, a SHA-256d nonce search and
 //! `accept::accept_block`, with every rule of the chain from height 0 (PoWit
@@ -101,8 +101,9 @@ fn regtest_boots_from_its_genesis_and_mines() {
     assert_eq!(g.block_hash(), OBB_REGTEST_GENESIS_HASH);
     assert_eq!(store.get_meta("current_bits").unwrap().unwrap(), OBB_REGTEST_POW_LIMIT_BITS.to_le_bytes().to_vec());
 
-    // The genesis ledger is GnB's: the same outputs to the same key hashes,
-    // the same conversion, the same locked tranches.
+    // The genesis ledger: the snapshot's outputs to their own key hashes
+    // under the conversion to 180,000 OBB, and the 36 locked founder
+    // tranches on the regtest founder key.
     let snap = carryover::verify_and_convert(&bytes).unwrap();
     assert_eq!(snap.utxos.len() as u64, carryover::CARRYOVER_CONVERTED_UTXOS);
     assert_eq!(snap.converted_total_sat, carryover::CARRYOVER_CONVERTED_TOTAL_SAT);
@@ -111,13 +112,15 @@ fn regtest_boots_from_its_genesis_and_mines() {
         assert_eq!((o.value, &o.script_pubkey), (u.output.value, &u.output.script_pubkey));
     }
     let locked = vesting::genesis_tranches().unwrap();
-    assert_eq!(locked.len(), 72);
+    assert_eq!(locked.len(), 36);
+    assert_eq!(snap.converted_total_sat, 17_999_999_835_393);
     for t in &locked {
         let o = store.get_utxo(&t.txid, t.vout).unwrap().expect("locked tranche");
         assert_eq!(o.value, t.output.value);
     }
-    assert_eq!(locked.iter().map(|t| t.output.value).sum::<u64>(),
-               tokenomics::TEAM_ALLOCATION_SAT + tokenomics::FOUNDER_ALLOCATION_SAT);
+    assert_eq!(locked.iter().map(|t| t.output.value).sum::<u64>(), tokenomics::FOUNDER_ALLOCATION_SAT);
+    assert_eq!(tokenomics::FOUNDER_ALLOCATION_SAT, 10_000_000_000_000);
+    assert_eq!(store.get_meta("vesting_sha3").unwrap().unwrap(), vesting::spec_sha3(ChainId::ObenBlockRegtest).to_vec());
     // The genesis coinbase pays nothing and creates no output.
     assert_eq!(store.get_utxo(&g.transactions[0].txid(), 0).unwrap().map(|o| o.value), None);
 

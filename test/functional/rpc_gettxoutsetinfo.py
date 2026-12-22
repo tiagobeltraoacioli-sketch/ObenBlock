@@ -2,8 +2,8 @@
 """gettxoutsetinfo: the UTXO set against the issuance (audit VAL-11).
 
 * On the cached chain (genesis ledger + mined blocks) the set holds no
-  more than the genesis ledger (carryover + locked team and founder
-  allocations) + the subsidy of every connected block, there is one undo
+  more than the genesis ledger (carryover + locked founder
+  allocation) + the subsidy of every connected block, there is one undo
   record per chain position, and the scan agrees with the aggregates the
   node maintains.
 * A payment and the block that confirms it (its coinbase claims subsidy +
@@ -55,8 +55,9 @@ class GetTxOutSetInfoTest(GnbTestFramework):
         start = self.audit(n0)
         self.same_set(start, self.audit(n1))
         assert_true(start["txouts"] > 0 and int(start["expected"]["carryover_sat"]) > 0, str(start))
-        # 2 x 1,250,000 GNB in 72 timelocked tranches (core::vesting).
-        assert_equal(int(start["expected"]["locked_sat"]), 2 * 100_000 * 10**8)
+        # The founder allocation, 100,000 OBB in 36 timelocked tranches
+        # (core::vesting); there is no team allocation.
+        assert_equal(int(start["expected"]["locked_sat"]), 100_000 * 10**8)
 
         self.log.info("a payment and its block: fees move value, unclaimed is unchanged")
         n1.cli_send(self.wallet_copy(), PAYEE, "3")

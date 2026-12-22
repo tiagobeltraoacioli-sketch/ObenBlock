@@ -162,8 +162,8 @@ obtain from a future timestamp to about 6%.
 
 Mainnet and testnet share the genesis block (`core::genesis_block()`, the
 same id `a63fd2c1…`), so they also share the ASERT anchor (the genesis time
-and target) and the genesis ledger (the carryover and the locked team and
-founder allocations). They differ in the chain id (`ChainId`: mainnet
+and target) and the genesis ledger (the carryover and the locked founder
+allocation). They differ in the chain id (`ChainId`: mainnet
 `0x474E0001`, testnet `0x474E0002`, set with `--testnet`), in the hardening
 activation height derived from it (mainnet 17,500, testnet 0) and in the
 PoWit height (GnB-SMH v3 and PoWit: mainnet 10,000; testnet off unless
@@ -223,12 +223,16 @@ The genesis ledger is the set of outputs that exist from the genesis without
 a transaction creating them, written into the UTXO set before block 0
 (`Storage::ingest_carryover`, one atomic batch): the converted Bloch
 Genesis-3 carryover (`core::carryover`: 20-byte key-hash outputs only, the
-snapshot format admits no other script, at their Bloch outpoints) and the 72
-locked team and founder vesting tranches (`core::vesting`: 33-byte policy
-outputs, each with an absolute timelock `after` = its unlock height and no
+snapshot format admits no other script, at their Bloch outpoints) and the 36
+locked founder vesting tranches (`core::vesting`: 33-byte policy
+outputs, each a 1-of-1 policy over the founder key of the chain with an
+absolute timelock `after` = its unlock height and no
 relative timelock, `older = 0`, at synthetic outpoints `txid = SHA3-256(
-"GNB-VESTING-v1" ‖ role ‖ k ‖ policy hash)`, `vout = 0`). Both sets are
-consensus constants (`CARRYOVER_SNAPSHOT_SHA3`, `VESTING_SPEC_SHA3`).
+"GNB-VESTING-v1" ‖ 'F' ‖ k ‖ policy hash)`, `vout = 0`; until 2026-12-22 the
+ledger also held 36 team tranches). Both sets are fixed by
+consensus constants: `CARRYOVER_SNAPSHOT_SHA3`, and the key hash of the
+founder key of the chain (`vesting::founder_key_hash`), which the founder
+public key in the tree must hash to.
 
 **Confirmation point (audit F1).** A genesis-ledger output is confirmed at
 the genesis: header height 0, DAG height 0, chain position 0. A rule that

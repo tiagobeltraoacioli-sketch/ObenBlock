@@ -108,10 +108,12 @@ fn obenblock_regtest_runs_every_rule_from_genesis() {
     assert!(tokenomics::issued_through_sat(SLOW_START_BLOCKS)
         >= (1..=SLOW_START_BLOCKS).map(tokenomics::block_subsidy_sat).sum::<u64>(), "an upper bound");
 
-    // GnB's allocation shares, scaled to the 1M OBB cap.
+    // The split of 2026-12-22 on the 1M OBB cap: 72% mined, 18% carry-over,
+    // 10% founder, and no other allocation.
     assert_eq!(tokenomics::MAX_SUPPLY_SAT, 1_000_000 * tokenomics::SAT_PER_GNB);
     assert_eq!(tokenomics::MINING_ALLOCATION_SAT, 720_000 * tokenomics::SAT_PER_GNB);
-    assert_eq!(tokenomics::CARRYOVER_ALLOCATION_SAT, 80_000 * tokenomics::SAT_PER_GNB);
-    assert_eq!(tokenomics::TEAM_ALLOCATION_SAT, 100_000 * tokenomics::SAT_PER_GNB);
+    assert_eq!(tokenomics::CARRYOVER_ALLOCATION_SAT, 180_000 * tokenomics::SAT_PER_GNB);
     assert_eq!(tokenomics::FOUNDER_ALLOCATION_SAT, 100_000 * tokenomics::SAT_PER_GNB);
+    assert_eq!(tokenomics::MINING_ALLOCATION_SAT + tokenomics::CARRYOVER_ALLOCATION_SAT + tokenomics::FOUNDER_ALLOCATION_SAT,
+               tokenomics::MAX_SUPPLY_SAT);
 }

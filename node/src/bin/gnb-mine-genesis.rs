@@ -11,8 +11,14 @@
 //! gnb-mine-genesis --timestamp 1791331200 --bits 0x2000ffff
 //!
 //! gnb-mine-genesis --chain obenblock --timestamp <launch unix time>   # ObenBlock mainnet, at launch
+//! gnb-mine-genesis --chain obenblock --timestamp <t> --rehearsal      # a rehearsal of that search
 //! gnb-mine-genesis --chain obenblock --regtest                        # ObenBlock regtest
 //! ```
+//!
+//! ObenBlock mainnet is refused while the founder public key of its genesis
+//! ledger is pending (`core::vesting`, docs/OBENBLOCK-GENESIS.md "Founder
+//! key"): `--rehearsal` runs the same search and says that its result
+//! launches nothing.
 //!
 //! GnB: changing the coinbase text, the timestamp or the bits invalidates
 //! `GENESIS_NONCE`, and the node refuses to start until it is re-mined.
@@ -57,6 +63,10 @@ struct Cli {
     /// First nonce to try (GnB only).
     #[arg(long, default_value_t = 0)]
     start_nonce: u64,
+    /// ObenBlock: a rehearsal of the search, not a launch. The only way to
+    /// search the mainnet genesis while the founder public key is pending.
+    #[arg(long)]
+    rehearsal: bool,
 }
 
 fn parse_u32_hex_or_dec(s: &str) -> Result<u32, String> {
@@ -73,14 +83,18 @@ fn main() {
         .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1))
         .max(1);
     match (cli.chain.unwrap_or(Chain::Gnb), cli.regtest) {
-        (Chain::Gnb, false) => mine_gnb(&cli, threads),
+        (Chain::Gnb, false) if !cli.rehearsal => mine_gnb(&cli, threads),
         (Chain::Gnb, true) => fail("--regtest needs --chain obenblock (GnB has no regtest)"),
+        (Chain::Gnb, false) => fail("--rehearsal is an ObenBlock option"),
         (Chain::ObenBlock, regtest) => {
             if cli.bits.is_some() || cli.start_nonce != 0 {
                 fail("--bits and --start-nonce are GnB options; ObenBlock's genesis bits are fixed per network");
             }
             let id = if regtest { ChainId::ObenBlockRegtest } else { ChainId::ObenBlockMainnet };
-            mine_obenblock(id, cli.timestamp, threads)
+            if let Some(why) = core::genesis::mining_refusal(id, cli.rehearsal) {
+                fail(&why);
+            }
+            mine_obenblock(id, cli.timestamp, threads, cli.rehearsal)
         }
     }
 }
@@ -130,7 +144,7 @@ fn mine_gnb(cli: &Cli, threads: usize) {
 
 /// The ObenBlock search: every nonce of one version, then the next BIP 320
 /// version (bits 13..=28 counted up from the block version).
-fn mine_obenblock(id: ChainId, timestamp: Option<u64>, threads: usize) {
+fn mine_obenblock(id: ChainId, timestamp: Option<u64>, threads: usize, rehearsal: bool) {
     let constants = core::genesis::chain_genesis(id);
     let timestamp = match (id, timestamp) {
         (_, Some(t)) => t,
@@ -144,6 +158,11 @@ fn mine_obenblock(id: ChainId, timestamp: Option<u64>, threads: usize) {
     let base_version = params.block_version;
     let template = constants.block_with(base_version, timestamp, 0);
     println!("ObenBlock {} genesis search (SHA-256d)", id.params().network_name);
+    if rehearsal {
+        println!("  REHEARSAL  : not a launch{}", if core::vesting::founder_key_pending(id) {
+            "; the founder public key of the ledger is pending, no node starts on this genesis until it is set"
+        } else { "" });
+    }
     println!("  coinbase   : {}", constants.text);
     println!("  timestamp  : {timestamp}");
     println!("  bits       : 0x{:08x} (ASERT anchor bits 0x{:08x})", constants.bits, params.genesis_bits);

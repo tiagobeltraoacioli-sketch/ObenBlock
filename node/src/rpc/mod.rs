@@ -832,7 +832,7 @@ fn utxo_audit_json(a: &crate::storage::utxo_audit::UtxoSetAudit) -> Value {
             "ok":                   a.aggregates_ok(),
         },
         "ok":                   a.ok(),
-        "note": "max_supply_sat = carryover + locked team and founder allocations + the subsidy of every applied block; unclaimed_sat = max_supply_sat - total_amount_sat is unspendable value (unclaimed rewards, unissued witness-share slots from the PoWit activation, the shielded pool), never negative unless the set holds value that was not issued; aggregates compares the scan with the maintained address aggregates. See docs/RUNNING.md",
+        "note": "max_supply_sat = carryover + locked founder allocation + the subsidy of every applied block; unclaimed_sat = max_supply_sat - total_amount_sat is unspendable value (unclaimed rewards, unissued witness-share slots from the PoWit activation, the shielded pool), never negative unless the set holds value that was not issued; aggregates compares the scan with the maintained address aggregates. See docs/RUNNING.md",
     })
 }
 
@@ -4212,10 +4212,10 @@ mod audit_2026_10_rpc_tests {
         state.store.ensure_aggregates().unwrap();
         state.store.put_utxo(&[7u8; 32], 0, &TxOutput { value: 1_000, script_pubkey: vec![1; 20] }).unwrap();
         let carry = crate::core::carryover::CARRYOVER_CONVERTED_TOTAL_SAT;
-        // The locked team and founder tranches are part of the genesis
-        // ledger (core::vesting): they sum to exactly the two allocations.
+        // The locked founder tranches are part of the genesis ledger
+        // (core::vesting): they sum to exactly the founder allocation.
         let locked: u64 = crate::core::vesting::genesis_tranches().unwrap().iter().map(|t| t.output.value).sum();
-        assert_eq!(locked, crate::core::tokenomics::TEAM_ALLOCATION_SAT + crate::core::tokenomics::FOUNDER_ALLOCATION_SAT);
+        assert_eq!(locked, crate::core::tokenomics::FOUNDER_ALLOCATION_SAT);
         let r = dispatch("gettxoutsetinfo", None, &state).await;
         assert!(r.get("error").is_none(), "{r}");
         assert_eq!(r["txouts"], 1);

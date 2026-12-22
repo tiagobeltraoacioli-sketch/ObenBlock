@@ -77,7 +77,8 @@ fn ledger_node_with(genesis: &Block, locked: &[Tranche]) -> Node {
     n
 }
 
-/// The shipped vesting tranches (`genesis/vesting.json`): founder tranche 1.
+/// The shipped vesting tranches of the process chain (GnB here:
+/// `genesis/vesting-gnb.json`): founder tranche 1.
 fn ledger_node(genesis: &Block) -> (Node, Tranche) {
     let locked = core::vesting::genesis_tranches().expect("shipped vesting spec");
     (ledger_node_with(genesis, &locked), locked[0].clone())
@@ -309,7 +310,7 @@ fn an_existing_data_dir_gets_the_genesis_ledger_index_at_startup() {
     // The ledger as the earlier release wrote it: UTXO rows and markers.
     let n = node_with(&genesis, &utxos);
     n.store.put_meta("carryover_sha3", &core::carryover::CARRYOVER_SNAPSHOT_SHA3).unwrap();
-    n.store.put_meta("vesting_sha3", &core::vesting::VESTING_SPEC_SHA3).unwrap();
+    n.store.put_meta("vesting_sha3", &core::vesting::spec_sha3(core::node_chain_id())).unwrap();
     // A block spends one carryover output.
     let spend = signed_spend_at(&k, &[(spent_c, 0)], &[out(900_000_000, &k.spk)], vec![out(800_000_000, &k.spk)], 1);
     let b1 = child_with(&n, genesis.block_hash(), vec![spend.clone()], "b1", |_| true);

@@ -283,7 +283,7 @@ fn a_cancelled_audit_stops() {
     assert!(err.to_string().contains("cancelled"), "{err}");
 }
 
-/// The genesis ledger counts the locked team and founder allocations
+/// The genesis ledger counts the locked founder allocation
 /// (`core::vesting`): the tranche is in the set and in the total, never in
 /// the address aggregates (a policy output), and an audit whose ledger left
 /// it out would read the set as inflation, by exactly its value.

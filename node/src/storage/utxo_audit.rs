@@ -8,13 +8,13 @@
 //!
 //! ```text
 //! max_supply = genesis ledger + Σ block_subsidy(B.height) over the applied chain
-//! genesis ledger = carryover + locked team and founder allocations
+//! genesis ledger = carryover + locked founder allocation
 //! unclaimed  = max_supply - total
 //! ```
 //!
 //! The genesis ledger is the outputs no transaction creates ([`GenesisLedger`]):
-//! the converted Bloch carryover and the 72 locked vesting tranches
-//! (`core::vesting`, 2 × 100,000 OBB, policy outputs with an absolute
+//! the converted Bloch carryover and the 36 locked founder tranches
+//! (`core::vesting`, 100,000 OBB, policy outputs with an absolute
 //! timelock; locked or not, they are in the set and in the total). The
 //! applied chain is the set of blocks that hold an undo record (every
 //! connected block keeps one, pruned or not; the genesis has none and pays
@@ -61,18 +61,19 @@ const CANCEL_STRIDE: u64 = 4_096;
 pub struct GenesisLedger {
     /// The converted Bloch carryover (`core::carryover`).
     pub carryover_sat: u64,
-    /// The locked team and founder allocations (`core::vesting`).
+    /// The locked founder allocation (`core::vesting`).
     pub locked_sat: u64,
 }
 
 impl GenesisLedger {
     /// This chain's genesis ledger (mainnet and testnet share it):
-    /// `CARRYOVER_CONVERTED_TOTAL_SAT` plus the team and founder
-    /// allocations, which the vesting tranches sum to exactly
-    /// (`tokenomics::vesting_tranche_value`).
+    /// `CARRYOVER_CONVERTED_TOTAL_SAT` plus the founder allocation, which
+    /// the vesting tranches sum to exactly
+    /// (`tokenomics::vesting_tranche_value`). There is no other locked
+    /// allocation (the team allocation was removed on 2026-12-22).
     pub const NETWORK: GenesisLedger = GenesisLedger {
         carryover_sat: crate::core::carryover::CARRYOVER_CONVERTED_TOTAL_SAT,
-        locked_sat: tokenomics::TEAM_ALLOCATION_SAT + tokenomics::FOUNDER_ALLOCATION_SAT,
+        locked_sat: tokenomics::FOUNDER_ALLOCATION_SAT,
     };
 
     /// carryover + locked.
@@ -414,7 +415,7 @@ mod tests {
     }
 
     /// The network's genesis ledger is the converted carryover plus the
-    /// locked tranches, which sum to exactly the two allocations.
+    /// locked tranches, which sum to exactly the founder allocation.
     #[test]
     fn the_network_genesis_ledger_counts_the_locked_tranches() {
         let tranches = crate::core::vesting::genesis_tranches().unwrap();
@@ -422,5 +423,7 @@ mod tests {
         assert_eq!(GenesisLedger::NETWORK.locked_sat, locked);
         assert_eq!(GenesisLedger::NETWORK.carryover_sat, crate::core::carryover::CARRYOVER_CONVERTED_TOTAL_SAT);
         assert_eq!(GenesisLedger::NETWORK.total_sat(), (crate::core::carryover::CARRYOVER_CONVERTED_TOTAL_SAT + locked) as u128);
+        assert_eq!((tranches.len(), locked), (36, crate::core::tokenomics::FOUNDER_ALLOCATION_SAT));
+        assert_eq!(GenesisLedger::NETWORK.total_sat(), 27_999_999_835_393, "179,999.99835393 + 100,000 OBB");
     }
 }

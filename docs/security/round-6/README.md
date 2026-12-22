@@ -83,6 +83,17 @@ Two notes on M-1 as ported:
   `the_gnb_genesis_text_states_the_ledger_it_was_mined_with` records that.
   GnB is not launched from this tree; whether this binary should refuse
   the GnB chain outright is an owner decision.
+- The genesis ledger changed after the port (owner decision, 2026-12-22:
+  18% carry-over, 10% founder on the key `obb1qe986…2073`, 72% mined, no
+  team allocation), and M-1 changed with it. The statements are now six:
+  the snapshot hash, the conversion, the founder allocation, the key hash
+  of the founder key, the mined allocation and the cap. The text states
+  the founder key by its key hash instead of the SHA3-256 of a keys file,
+  and a text that grants a team allocation is refused for that alone. The
+  founder public key in the tree is checked against the same key hash
+  (`vesting::parse_spec`), so the text, the constant and the key cannot
+  drift apart. The test also refuses the text of the ledger of 2026-10-25
+  by name.
 
 ## Verified correct (by the review, on the reviewed tree)
 
@@ -92,7 +103,9 @@ Two notes on M-1 as ported:
   1,000,000 carry-over, 1,250,000 team, 1,250,000 founder); the slow-start
   shortfall is not re-minted. This line's allocations were not read by the
   review; their sum is asserted at compile time and by the tests of
-  `core/tokenomics.rs`.
+  `core/tokenomics.rs`. (The split of this line since 2026-12-22, 720,000
+  mined, 180,000 carry-over and 100,000 founder with no team allocation,
+  was not read by the review either.)
 - Genesis ledger: written in one atomic batch; snapshot hash and vesting
   hash checked before any write; conversion with deterministic rounding.
 - Vesting: height timelocks enforced in consensus; the locked outputs

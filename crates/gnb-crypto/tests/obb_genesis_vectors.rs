@@ -86,3 +86,46 @@ fn genesis_blocks_match_the_reference() {
     assert_eq!(core::genesis_block().block_hash(), core::GENESIS_EXPECTED_HASH);
     assert_eq!(core::pow_scheme::node_pow_scheme(), PowScheme::GnbSmh);
 }
+
+/// The genesis ledger (owner decision, 2026-12-22) against the reference:
+/// the three allocations, what the conversion writes, the founder key hash
+/// of each network and every founder tranche, each computed on its own side.
+#[test]
+fn the_genesis_ledger_matches_the_reference() {
+    use gnb_crypto::core::{carryover, tokenomics, vesting};
+    let d: Value = serde_json::from_str(VECTORS).unwrap();
+    let l = &d["ledger"];
+    let n = |k: &str| l[k].as_str().unwrap_or_else(|| panic!("ledger.{k}")).parse::<u64>().unwrap();
+    assert_eq!(n("max_supply_sat"), tokenomics::MAX_SUPPLY_SAT);
+    assert_eq!(n("carryover_allocation_sat"), tokenomics::CARRYOVER_ALLOCATION_SAT);
+    assert_eq!(n("founder_allocation_sat"), tokenomics::FOUNDER_ALLOCATION_SAT);
+    assert_eq!(n("mining_allocation_sat"), tokenomics::MINING_ALLOCATION_SAT);
+    assert_eq!(n("carryover_allocation_sat") + n("founder_allocation_sat") + n("mining_allocation_sat"), n("max_supply_sat"));
+    assert_eq!(n("max_supply_sat"), 100_000_000_000_000, "1,000,000 OBB in base units");
+    assert_eq!(l["carryover_converted_utxos"].as_u64().unwrap(), carryover::CARRYOVER_CONVERTED_UTXOS);
+    assert_eq!(n("carryover_converted_total_sat"), carryover::CARRYOVER_CONVERTED_TOTAL_SAT);
+    for (name, id) in [("mainnet", ChainId::ObenBlockMainnet), ("regtest", ChainId::ObenBlockRegtest)] {
+        let hash = l["founder_key_hash"][name].as_str().unwrap();
+        assert_eq!(hash, hex::encode(vesting::founder_key_hash(id)), "{name}");
+        assert!(chain_genesis(id).text.contains(&format!("key hash {hash}.")), "{name}: the text states it");
+    }
+    let tranches = l["founder_tranches"].as_array().unwrap();
+    assert_eq!(tranches.len() as u32, tokenomics::VESTING_TRANCHES);
+    let mut sum = 0u64;
+    for (i, t) in tranches.iter().enumerate() {
+        let k = i as u32 + 1;
+        assert_eq!(t["k"].as_u64().unwrap(), u64::from(k));
+        let value: u64 = t["value_sat"].as_str().unwrap().parse().unwrap();
+        assert_eq!(value, tokenomics::vesting_tranche_value(tokenomics::FOUNDER_ALLOCATION_SAT, k), "tranche {k}");
+        assert_eq!(t["unlock_height"].as_u64().unwrap(), tokenomics::vesting_unlock_height(k), "tranche {k}");
+        sum += value;
+    }
+    assert_eq!(sum, tokenomics::FOUNDER_ALLOCATION_SAT, "the tranches sum to exactly 100,000 OBB");
+    // The regtest tranches of the code are these values on the regtest key.
+    let code = vesting::genesis_tranches_for(ChainId::ObenBlockRegtest).unwrap();
+    assert_eq!(code.len(), tranches.len());
+    for (c, t) in code.iter().zip(tranches) {
+        assert_eq!((c.output.value.to_string(), c.unlock_height), (t["value_sat"].as_str().unwrap().to_string(), t["unlock_height"].as_u64().unwrap()));
+    }
+    assert!(l.get("team").is_none() && l.get("team_allocation_sat").is_none(), "no team allocation");
+}

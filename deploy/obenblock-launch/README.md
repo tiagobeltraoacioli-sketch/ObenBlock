@@ -29,11 +29,12 @@ for the obenblock.xyz Worker).
 
 | File | Runs on | Purpose |
 | --- | --- | --- |
-| `obb-launch.sh` | Mac | The steps: preflight, genesis, build, release-manifest, release-verify, dns, deploy, explorer-tls, start, verify, backup-keys, site, explorer-auth, logs, stop, rollback, remove |
+| `obb-launch.sh` | Mac | The steps: preflight, founder-key, genesis, build, release-manifest, release-verify, dns, deploy, explorer-tls, start, verify, backup-keys, site, explorer-auth, logs, stop, rollback, remove |
 | `kit.conf.example` | Mac | Hosts, owner address (obb1 and GnB forms), launch time, ports, witness, explorer names |
 | `lib/common.sh` | Mac | SSH, scp and rsync for key hosts; expect for the password host; the source excludes (no secret leaves the Mac); the release signature gate (`kit_relsig_gate`) |
 | `lib/pw-ssh.exp` | Mac | Password login (`ssh -tt`, sudo prompts); never installs a key |
 | `lib/apply_genesis.py` | Mac, build host | Writes the mined constants over the LAUNCH PLACEHOLDER |
+| `lib/apply_founder_key.py` | Mac, build host | Founder public key of the genesis ledger: `status`, `check`, `set` (only the key that hashes to the key hash pinned in the source; never reads a keystore) |
 | `lib/check_address.py` | Mac | Checks the owner address with the reference codec |
 | `lib/verify_summary.py` | Mac | Checks the hosts' status against the plan (split, finality, witness, stratum, miner) |
 | `lib/site_launch.py` | Mac | Builds `launch.json` for `scripts/site-launch-fill.mjs`; sets the Worker's `[vars]` |

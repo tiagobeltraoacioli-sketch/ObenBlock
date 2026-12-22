@@ -20,7 +20,8 @@
 //!   ObenBlock body commitment, `pow_scheme::obb_body_commitment`, as every
 //!   later ObenBlock coinbase starts) followed by the genesis text, which
 //!   commits to the Bloch Genesis-3 snapshot (`carryover::CARRYOVER_SNAPSHOT_SHA3`),
-//!   the conversion and the vesting keys (`vesting::VESTING_SPEC_SHA3`). One
+//!   the conversion, the founder allocation and the key hash of the founder
+//!   key (`vesting::founder_key_hash`), the mined allocation and the cap. One
 //!   output of 0 to an unspendable all-zero script: the first mined subsidy
 //!   is at height 1.
 //! * **Header root**: Bitcoin's transaction root, as for every ObenBlock
@@ -28,14 +29,15 @@
 //!   coinbase txid. The empty shielded and PoWit sections (with the exits
 //!   list: liveness applies from height 0) are committed by the coinbase
 //!   commitment's body commitment.
-//! * **Ledger**: exactly GnB's genesis ledger (owner decision, §3): the same
-//!   Bloch Genesis-3 snapshot, the same fixed conversion
+//! * **Ledger** (owner decision, 2026-12-22): the Bloch Genesis-3 snapshot
+//!   under the fixed conversion
 //!   `floor(v × CARRYOVER_ALLOCATION_SAT / CARRYOVER_SOURCE_TOTAL_SAT)` to the
-//!   same 20-byte key hashes (`carryover::verify_and_convert`), and the same
-//!   locked team and founder tranches (`vesting::genesis_tranches`). The node
-//!   writes it with the same code for both chains. The allocations are
-//!   scaled to the 1M cap: 720k mined, 80k carry-over, 100k team, 100k founder
-//!   (`tokenomics`). Nothing mined or moved on GnB exists on ObenBlock.
+//!   snapshot's own 20-byte key hashes (`carryover::verify_and_convert`),
+//!   180,000 OBB (18% of the 1M cap), and the locked founder tranches
+//!   (`vesting::genesis_tranches`), 100,000 OBB (10%) on the founder key of
+//!   the network. 720,000 OBB (72%) are mined. There is no team allocation.
+//!   The node writes the ledger with the code it uses for GnB. Nothing mined
+//!   or moved on GnB exists on ObenBlock.
 //!
 //! The executable reference is `reference/obb_genesis.py`; it recomputes
 //! every field from the constants, and `reference/obb_genesis_vectors.json`
@@ -78,26 +80,29 @@ use super::{block_rules, pow_scheme, Block, BlockHeader, ChainId, MerkleRoot, Tr
 
 // ── ObenBlock genesis constants ─────────────────────────────────────────────
 
-/// Everything of the genesis text after the network name. Commits to the
-/// carry-over snapshot (`carryover::CARRYOVER_SNAPSHOT_SHA3`), the
-/// conversion, and the vesting keys (`vesting::VESTING_SPEC_SHA3`), exactly
-/// as GnB's genesis text does (tests below).
+/// The genesis text of a network: its name and the key hash of its founder
+/// key (`vesting::founder_key_hash`; a literal here, compared with the
+/// constant by the tests). States the whole ledger: the cap, the carry-over
+/// snapshot (`carryover::CARRYOVER_SNAPSHOT_SHA3`) and its conversion, the
+/// locked founder allocation with its key, and the mined allocation
+/// ([`ledger_statements`] derives each statement from the consensus
+/// constants and a node checks them at start-up).
 macro_rules! obb_genesis_text {
-    ($network:literal) => {
+    ($network:literal, $founder_key_hash:literal) => {
         concat!(
             "ObenBlock ", $network, " genesis: SHA-256d proof of work, PoWit finality, every rule from height 0, \
 1M OBB cap. Carryover Bloch G3 terminal snapshot sha3 3d67246e94881a17d302b464f79fee55886d8068794e76fed43081117fbe308d \
-3810744000 BLCH -> 80000 OBB, the key hashes of GnB's genesis. \
-Team 100000 + founder 100000 OBB locked, 1y cliff + 36 monthly, keys sha3 \
-e24828c3cc6d56fe635581b8214af8733f4b060784d13bd92f2d558940d90d20."
+3810744000 BLCH -> 180000 OBB, to the key hashes of the snapshot. \
+Founder 100000 OBB locked, 1y cliff + 36 monthly, key hash ", $founder_key_hash, ". \
+Mined 720000 OBB. No other allocation."
         )
     };
 }
 
 /// Genesis text of ObenBlock mainnet (after the 80-byte coinbase commitment).
-pub const OBB_MAINNET_GENESIS_TEXT: &str = obb_genesis_text!("mainnet");
+pub const OBB_MAINNET_GENESIS_TEXT: &str = obb_genesis_text!("mainnet", "e986db5149cff7499b282a048272a09aff0af4ff");
 /// Genesis text of ObenBlock regtest.
-pub const OBB_REGTEST_GENESIS_TEXT: &str = obb_genesis_text!("regtest");
+pub const OBB_REGTEST_GENESIS_TEXT: &str = obb_genesis_text!("regtest", "874a0e204b16987f57735de89cdf3b183a4e61b9");
 
 // History: a mainnet genesis was mined and launched on 2026-10-25 (timestamp
 // 1792968604, version 0x20002000, nonce 3658528418, block id
@@ -128,16 +133,20 @@ pub const OBB_MAINNET_GENESIS_BITS: u32 = OBB_POW_LIMIT_BITS;
 pub const OBB_REGTEST_GENESIS_TIMESTAMP: u64 = 1_792_281_600;
 /// Header version of the regtest genesis.
 pub const OBB_REGTEST_GENESIS_VERSION: u32 = OBB_BLOCK_VERSION;
-/// Nonce of the regtest genesis (`gnb-mine-genesis --chain obenblock --regtest`).
-pub const OBB_REGTEST_GENESIS_NONCE: u64 = 0;
+/// Nonce of the regtest genesis: the smallest nonce that meets the regtest
+/// target, what `gnb-mine-genesis --chain obenblock --regtest --threads 1`
+/// finds. Re-mined on 2026-12-22 with the genesis text (the ledger split
+/// and the regtest founder key hash); the genesis before it had nonce 0 and
+/// the id 08d99125...65e8d4c6.
+pub const OBB_REGTEST_GENESIS_NONCE: u64 = 4;
 /// Block id of the regtest genesis (raw SHA-256d digest;
-/// 08d99125c5787327260726ebab9f4b60efde6e0e081bb29915ceca6565e8d4c6 in
+/// 5836da6a5f6315284212ed75c3776c7d4f57c527b99b8d4c685daf809289b5d4 in
 /// Bitcoin's display order).
 pub const OBB_REGTEST_GENESIS_HASH: [u8; 32] = [
-    0xc6, 0xd4, 0xe8, 0x65, 0x65, 0xca, 0xce, 0x15,
-    0x99, 0xb2, 0x1b, 0x08, 0x0e, 0x6e, 0xde, 0xef,
-    0x60, 0x4b, 0x9f, 0xab, 0xeb, 0x26, 0x07, 0x26,
-    0x27, 0x73, 0x78, 0xc5, 0x25, 0x91, 0xd9, 0x08,
+    0xd4, 0xb5, 0x89, 0x92, 0x80, 0xaf, 0x5d, 0x68,
+    0x4c, 0x8d, 0x9b, 0xb9, 0x27, 0xc5, 0x57, 0x4f,
+    0x7d, 0x6c, 0x77, 0xc3, 0x75, 0xed, 0x12, 0x42,
+    0x28, 0x15, 0x63, 0x5f, 0x6a, 0xda, 0x36, 0x58,
 ];
 /// Header bits of the regtest genesis: the regtest pow limit.
 pub const OBB_REGTEST_GENESIS_BITS: u32 = OBB_REGTEST_POW_LIMIT_BITS;
@@ -328,39 +337,49 @@ pub(super) fn bind_pow_scheme(id: ChainId) -> Result<(), PowScheme> {
 }
 
 /// Why a node must not start on `id` with this binary's constants: the
-/// ObenBlock mainnet genesis is still the launch placeholder. `None` for
-/// every network whose genesis is fixed.
+/// ObenBlock mainnet genesis is still the launch placeholder, or the founder
+/// public key of its genesis ledger is still pending
+/// (`vesting::founder_key_pending`), or both. `None` for every network
+/// whose genesis and founder key are fixed.
 pub fn launch_refusal(id: ChainId) -> Option<String> {
+    let founder_key = super::vesting::founder_key_pending(id).then(|| format!(
+        "the founder public key of the {} genesis ledger is not set (the key file holds {}): print it with \
+         `gnb-cli --chain obenblock --mainnet pubkey <keystore.json>` and write it with deploy/obenblock-launch/lib/apply_founder_key.py \
+         (docs/OBENBLOCK-GENESIS.md, \"Founder key\")",
+        id.params().network_name, super::vesting::FOUNDER_KEY_PENDING,
+    ));
     let g = chain_genesis(id);
     if !g.is_placeholder() && g.expected_hash != [0u8; 32] {
-        return None;
+        return founder_key;
     }
     Some(format!(
         "the {} genesis is not mined yet (launch placeholder in crates/gnb-crypto/src/core/genesis.rs). \
          Mine it at launch with `{}` and paste the printed constants (docs/OBENBLOCK-GENESIS.md); \
-         use --regtest for local development",
+         use --regtest for local development{}",
         id.params().network_name, OBB_MAINNET_GENESIS_MINE_COMMAND,
+        founder_key.map(|w| format!(". Before that: {w}")).unwrap_or_default(),
     ))
 }
 
-/// What the genesis text of `id` must state for this binary's ledger: the hex
-/// of the carry-over snapshot hash (`carryover::CARRYOVER_SNAPSHOT_SHA3`),
-/// the hex of the vesting keys' hash (`vesting::VESTING_SPEC_SHA3`), the
-/// conversion and both locked allocations, each derived here from the
-/// consensus constants. Pairs of (what it is, the exact substring).
-pub fn ledger_statements(id: ChainId) -> [(&'static str, String); 5] {
-    use super::tokenomics::{CARRYOVER_ALLOCATION_SAT, FOUNDER_ALLOCATION_SAT, SAT_PER_GNB, TEAM_ALLOCATION_SAT};
+/// What the genesis text of `id` must state for this binary's ledger, each
+/// statement derived here from the consensus constants: the hex of the
+/// carry-over snapshot hash (`carryover::CARRYOVER_SNAPSHOT_SHA3`), the
+/// conversion, the locked founder allocation, the key hash of the founder
+/// key (`vesting::founder_key_hash`), the mined allocation and the cap.
+/// Pairs of (what it is, the exact substring).
+pub fn ledger_statements(id: ChainId) -> [(&'static str, String); 6] {
+    use super::tokenomics::{CARRYOVER_ALLOCATION_SAT, FOUNDER_ALLOCATION_SAT, MINING_ALLOCATION_SAT, SAT_PER_GNB};
     let unit = match id.chain() {
         Chain::Gnb => "GNB",
         Chain::ObenBlock => "OBB",
     };
     [
         ("carry-over snapshot hash", hex::encode(super::carryover::CARRYOVER_SNAPSHOT_SHA3)),
-        ("vesting keys hash", hex::encode(super::vesting::VESTING_SPEC_SHA3)),
         ("carry-over conversion", format!("{} BLCH -> {} {unit}", super::carryover::CARRYOVER_SOURCE_TOTAL_SAT / SAT_PER_GNB,
                                           CARRYOVER_ALLOCATION_SAT / SAT_PER_GNB)),
-        ("locked allocations", format!("Team {} + founder {} {unit} locked", TEAM_ALLOCATION_SAT / SAT_PER_GNB,
-                                       FOUNDER_ALLOCATION_SAT / SAT_PER_GNB)),
+        ("founder allocation", format!("Founder {} {unit} locked", FOUNDER_ALLOCATION_SAT / SAT_PER_GNB)),
+        ("founder key hash", format!("key hash {}", hex::encode(super::vesting::founder_key_hash(id)))),
+        ("mined allocation", format!("Mined {} {unit}", MINING_ALLOCATION_SAT / SAT_PER_GNB)),
         ("supply cap", format!("{}M {unit} cap", cap_in_millions())),
     ]
 }
@@ -377,8 +396,27 @@ fn cap_in_millions() -> String {
     }
 }
 
+/// Why `gnb-mine-genesis` must not mine the genesis of `id` now: the founder
+/// public key of its ledger is pending (`vesting::founder_key_pending`), so
+/// no node could build the ledger the mined genesis commits to. `None` when
+/// the key is set, and for a `rehearsal` (the search of the template, whose
+/// result launches nothing while the key is pending).
+pub fn mining_refusal(id: ChainId, rehearsal: bool) -> Option<String> {
+    if rehearsal || !super::vesting::founder_key_pending(id) {
+        return None;
+    }
+    Some(format!(
+        "the founder public key of the {} genesis ledger is not set (the key file holds {}): the genesis is not \
+         mined before it. Print the key with `gnb-cli --chain obenblock --mainnet pubkey <keystore.json>` and write it with \
+         deploy/obenblock-launch/lib/apply_founder_key.py (docs/OBENBLOCK-GENESIS.md, \"Founder key\"). \
+         A rehearsal of the search takes --rehearsal",
+        id.params().network_name, super::vesting::FOUNDER_KEY_PENDING,
+    ))
+}
+
 /// Audit round 6, M-1. The genesis text of `id` names the ledger this binary
-/// writes: it contains every statement of [`ledger_statements`]. The text is
+/// writes: it contains every statement of [`ledger_statements`], and nothing
+/// of the ledger this chain had before 2026-12-22 (a team allocation). The text is
 /// inside the genesis block id, the ledger constants are not, so without
 /// this check a binary whose constants were edited would keep the genesis id
 /// and run a different ledger. An ObenBlock node calls it before it writes
@@ -394,6 +432,12 @@ pub fn check_ledger_commitment_in(text: &str, id: ChainId) -> Result<(), String>
             return Err(format!("the genesis text does not commit to this binary's {what} ({needle}): \
                                 the ledger constants and the genesis block disagree"));
         }
+    }
+    // This binary's ledger has no team allocation: a text that states one
+    // is the text of another ledger.
+    if text.contains("Team ") {
+        return Err("the genesis text states a team allocation and this binary's ledger has none: \
+                    the ledger constants and the genesis block disagree".into());
     }
     Ok(())
 }
@@ -429,19 +473,32 @@ mod tests {
         assert_eq!(witness_commitment_height(), crate::core::WITNESS_COMMITMENT_HEIGHT);
     }
 
-    /// §3: the ObenBlock genesis text commits to the same snapshot, the same
-    /// conversion and the same vesting keys as GnB's.
+    /// §3: the ObenBlock genesis text commits to the snapshot GnB's genesis
+    /// names, to the conversion of 2026-12-22 and to the founder key of its
+    /// network, and to nothing of the ledger before it.
     #[test]
-    fn genesis_texts_commit_to_the_gnb_ledger() {
-        for (text, net) in [(OBB_MAINNET_GENESIS_TEXT, "mainnet"), (OBB_REGTEST_GENESIS_TEXT, "regtest")] {
+    fn genesis_texts_commit_to_the_snapshot_and_the_founder_key() {
+        for (id, text, net) in [(ChainId::ObenBlockMainnet, OBB_MAINNET_GENESIS_TEXT, "mainnet"),
+                                (ChainId::ObenBlockRegtest, OBB_REGTEST_GENESIS_TEXT, "regtest")] {
             assert!(text.starts_with(&format!("ObenBlock {net} genesis: ")), "{text}");
             assert!(text.contains(&hex::encode(carryover::CARRYOVER_SNAPSHOT_SHA3)));
-            assert!(text.contains(&hex::encode(vesting::VESTING_SPEC_SHA3)));
-            assert!(text.contains("3810744000 BLCH -> 80000 OBB"));
+            assert!(text.contains("3810744000 BLCH -> 180000 OBB"));
+            assert!(text.contains(&format!("Founder 100000 OBB locked, 1y cliff + 36 monthly, key hash {}.",
+                                           hex::encode(vesting::founder_key_hash(id)))));
+            assert!(text.ends_with("Mined 720000 OBB. No other allocation."));
             assert!(crate::core::GENESIS_COINBASE_TEXT.contains(&hex::encode(carryover::CARRYOVER_SNAPSHOT_SHA3)));
             assert!(text.len() < 1_000, "far below the script_sig cap");
+            // Former figures and keys: the 8% carry-over, the team
+            // allocation, the keys file of 2026-10-25 and its founder key.
+            for gone in ["80000 OBB", "-> 80000", "Team", "team", "keys sha3",
+                         "e24828c3cc6d56fe635581b8214af8733f4b060784d13bd92f2d558940d90d20",
+                         "52273b58c1032291d562f582c413bbf05efabcdd"] {
+                assert!(!text.replace("180000 OBB", "").contains(gone), "{net}: {gone}");
+            }
         }
+        assert!(OBB_MAINNET_GENESIS_TEXT.contains("key hash e986db5149cff7499b282a048272a09aff0af4ff."));
         assert_ne!(OBB_MAINNET_GENESIS_TEXT, OBB_REGTEST_GENESIS_TEXT);
+        assert_ne!(vesting::founder_key_hash(ChainId::ObenBlockMainnet), vesting::founder_key_hash(ChainId::ObenBlockRegtest));
     }
 
     /// The coinbase carries the height-0 commitment, pays nothing, and the
@@ -496,6 +553,28 @@ mod tests {
             assert_ne!(m.expected_hash, [0u8; 32], "a launched genesis pins its hash");
             assert!(u32::try_from(m.timestamp).is_ok() && u32::try_from(m.nonce).is_ok());
         }
+        // The miner refuses the mainnet genesis exactly while the key is
+        // pending, a rehearsal is never refused, and regtest never is.
+        let pending = vesting::founder_key_pending(ChainId::ObenBlockMainnet);
+        assert_eq!(mining_refusal(ChainId::ObenBlockMainnet, false).is_some(), pending);
+        if let Some(why) = mining_refusal(ChainId::ObenBlockMainnet, false) {
+            assert!(why.contains(vesting::FOUNDER_KEY_PENDING) && why.contains("--rehearsal")
+                    && why.contains("gnb-cli --chain obenblock --mainnet pubkey <keystore.json>"), "{why}");
+        }
+        assert_eq!(mining_refusal(ChainId::ObenBlockMainnet, true), None);
+        for rehearsal in [false, true] {
+            assert_eq!(mining_refusal(ChainId::ObenBlockRegtest, rehearsal), None);
+        }
+        // The founder public key of the mainnet ledger: while it is pending
+        // the node is refused and told what to do, whatever the state of
+        // the genesis constants.
+        let why = launch_refusal(ChainId::ObenBlockMainnet);
+        assert_eq!(why.is_some(), m.is_placeholder() || vesting::founder_key_pending(ChainId::ObenBlockMainnet));
+        if vesting::founder_key_pending(ChainId::ObenBlockMainnet) {
+            let why = why.unwrap();
+            assert!(why.contains(vesting::FOUNDER_KEY_PENDING) && why.contains("gnb-cli --chain obenblock --mainnet pubkey <keystore.json>")
+                    && why.contains("apply_founder_key.py"), "{why}");
+        }
         let r = chain_genesis(ChainId::ObenBlockRegtest);
         assert!(!r.is_placeholder() && r.expected_hash != [0u8; 32]);
         assert_eq!(launch_refusal(ChainId::ObenBlockRegtest), None);
@@ -513,17 +592,18 @@ mod tests {
     /// refused by name.
     #[test]
     fn genesis_text_is_bound_to_the_ledger_constants() {
-        use crate::core::tokenomics::{CARRYOVER_ALLOCATION_SAT, FOUNDER_ALLOCATION_SAT, MAX_SUPPLY_SAT, SAT_PER_GNB,
-                                      TEAM_ALLOCATION_SAT};
+        use crate::core::tokenomics::{CARRYOVER_ALLOCATION_SAT, FOUNDER_ALLOCATION_SAT, MAX_SUPPLY_SAT,
+                                      MINING_ALLOCATION_SAT, SAT_PER_GNB};
         for (id, text) in [(ChainId::ObenBlockMainnet, OBB_MAINNET_GENESIS_TEXT),
                            (ChainId::ObenBlockRegtest, OBB_REGTEST_GENESIS_TEXT)] {
             assert_eq!(check_ledger_commitment(id), Ok(()), "{id:?}");
             assert!(text.contains("SHA-256d proof of work") && text.contains("1M OBB cap"));
-            assert!(text.contains("3810744000 BLCH -> 80000 OBB"));
-            assert!(text.contains("Team 100000 + founder 100000 OBB locked"));
+            assert!(text.contains("3810744000 BLCH -> 180000 OBB"));
+            assert!(text.contains("Founder 100000 OBB locked"));
+            assert!(text.contains("Mined 720000 OBB"));
             // Each statement, misstated alone, is refused and named.
             let statements = ledger_statements(id);
-            assert_eq!(statements.len(), 5);
+            assert_eq!(statements.len(), 6);
             for (what, needle) in &statements {
                 assert_eq!(text.matches(needle.as_str()).count(), 1, "{what}: stated once");
                 let mut altered = needle.clone().into_bytes();
@@ -534,19 +614,33 @@ mod tests {
                 let why = check_ledger_commitment_in(&other, id).unwrap_err();
                 assert!(why.contains(what) && why.contains(needle.as_str()), "{why}");
             }
-            // The text of the other unit, or of the 12.5M ledger this chain
-            // had before 2026-10-25, is not this binary's.
+            // The text of the other unit is not this binary's.
             assert!(check_ledger_commitment_in(&text.replace("OBB", "GNB"), id).is_err());
-            let old = text.replace("1M OBB cap", "12.5M OBB cap").replace("-> 80000 OBB", "-> 1000000 OBB")
+            // Nor are the texts of the ledgers this chain had before: the
+            // one of 2026-10-25 (8% carry-over, team and founder 10% each,
+            // the keys file by its SHA3-256) and the 12.5M one before it.
+            let of_october = format!(
+                "ObenBlock {} genesis: SHA-256d proof of work, PoWit finality, every rule from height 0, \
+                 1M OBB cap. Carryover Bloch G3 terminal snapshot sha3 {} 3810744000 BLCH -> 80000 OBB, the key \
+                 hashes of GnB's genesis. Team 100000 + founder 100000 OBB locked, 1y cliff + 36 monthly, keys sha3 \
+                 e24828c3cc6d56fe635581b8214af8733f4b060784d13bd92f2d558940d90d20.",
+                id.params().network_name, hex::encode(carryover::CARRYOVER_SNAPSHOT_SHA3));
+            let why = check_ledger_commitment_in(&of_october, id).unwrap_err();
+            assert!(why.contains("carry-over conversion") && why.contains("-> 180000 OBB"), "{why}");
+            let old = of_october.replace("1M OBB cap", "12.5M OBB cap").replace("-> 80000 OBB", "-> 1000000 OBB")
                 .replace("Team 100000 + founder 100000", "Team 1250000 + founder 1250000");
-            let why = check_ledger_commitment_in(&old, id).unwrap_err();
-            assert!(why.contains("carry-over conversion"), "{why}");
+            assert!(check_ledger_commitment_in(&old, id).unwrap_err().contains("carry-over conversion"));
+            // A text that is right in every statement but still grants a
+            // team allocation is refused for that.
+            let with_team = format!("{text} Team 100000 OBB locked.");
+            let why = check_ledger_commitment_in(&with_team, id).unwrap_err();
+            assert!(why.contains("team allocation"), "{why}");
         }
         // The statements are the constants.
         assert_eq!(MAX_SUPPLY_SAT / SAT_PER_GNB, 1_000_000);
         assert_eq!(cap_in_millions(), "1");
-        assert_eq!((CARRYOVER_ALLOCATION_SAT / SAT_PER_GNB, TEAM_ALLOCATION_SAT / SAT_PER_GNB,
-                    FOUNDER_ALLOCATION_SAT / SAT_PER_GNB), (80_000, 100_000, 100_000));
+        assert_eq!((CARRYOVER_ALLOCATION_SAT / SAT_PER_GNB, FOUNDER_ALLOCATION_SAT / SAT_PER_GNB,
+                    MINING_ALLOCATION_SAT / SAT_PER_GNB), (180_000, 100_000, 720_000));
     }
 
     /// GnB's genesis text is from before the cap was scaled (2026-10-25): it
@@ -558,13 +652,22 @@ mod tests {
     fn the_gnb_genesis_text_states_the_ledger_it_was_mined_with() {
         for id in [ChainId::Mainnet, ChainId::Testnet] {
             let why = check_ledger_commitment(id).unwrap_err();
-            assert!(why.contains("carry-over conversion") && why.contains("3810744000 BLCH -> 80000 GNB"), "{why}");
+            assert!(why.contains("carry-over conversion") && why.contains("3810744000 BLCH -> 180000 GNB"), "{why}");
             let text = chain_genesis(id).text;
             assert!(text.contains("12.5M GNB cap") && text.contains("3810744000 BLCH -> 1000000 GNB"));
-            // The two hashes are the same files on both chains.
-            for (what, needle) in &ledger_statements(id)[..2] {
-                assert!(text.contains(needle.as_str()), "{what}");
-            }
+            // The snapshot is the same file on both chains.
+            let (what, needle) = &ledger_statements(id)[0];
+            assert!(text.contains(needle.as_str()), "{what}");
+            // The keys file GnB's text names is the one of its launch
+            // (founder and a 2-of-3 team), kept as a test fixture; GnB's
+            // founder key in this binary is the key of that file.
+            let former = include_str!("../../tests/vectors/vesting-former-20261025.json");
+            let sha3: [u8; 32] = <sha3::Sha3_256 as sha3::Digest>::digest(former.as_bytes()).into();
+            assert!(text.contains(&format!("keys sha3 {}.", hex::encode(sha3))));
+            let v: serde_json::Value = serde_json::from_str(former).unwrap();
+            assert_eq!(v["team"]["pubkeys"].as_array().unwrap().len(), 3);
+            assert_eq!(hex::decode(v["founder"].as_str().unwrap()).unwrap(),
+                       vesting::parse_spec(vesting::founder_spec(id), &vesting::founder_key_hash(id)).unwrap());
         }
     }
 
