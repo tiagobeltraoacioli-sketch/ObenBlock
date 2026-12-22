@@ -28,9 +28,24 @@ The three allocations are the whole cap, to the base unit: 18,000,000,000,000
 other allocation. The slow start withholds about 246 OBB more, and empty
 witness slots and rounding are never issued, so the real total is lower.
 
-One key hash of the snapshot, `obb1qe986…2073`, owns 426,194 of its 452,726
-outputs (3,579,834,169.98 BLCH, 93.94% of the total): about 169,093 OBB of
-the carry-over. It is also the founder key (below).
+### Who holds the carry-over
+
+The snapshot is public and its ownership is narrow: its 452,726 outputs are
+on 16 keys.
+
+| Key | Share of the carry-over | OBB at the genesis |
+| --- | --- | --- |
+| `obb1qe986…2073` (key hash `e986db5149cff7499b282a048272a09aff0af4ff`), which is also the founder key | 93.94% | 169,093.00249282 |
+| the next key | 4.65% | 8,363.57616989 |
+| the other 14 keys together | 1.41% | 2,543.41969122 |
+
+The carry-over is not locked: its outputs have no timelock and no vesting,
+and are spendable from the first block. The founder key therefore holds
+169,093 OBB that it can spend at once (16.9% of the cap) and, apart from
+them, the founder allocation of 100,000 OBB that is locked (below): 26.9%
+of the cap on one key. `reference/obb_genesis.py --check` and
+`crates/gnb-crypto/tests/obb_ledger_split.rs` recompute these figures from
+the snapshot.
 
 ### The split before 2026-12-22
 

@@ -247,3 +247,144 @@ fn every_former_figure_is_gone_or_explained() {
         .map(|((p, w, why), _)| format!("{p}: \"{w}\" ({why})")).collect();
     assert!(stale.is_empty(), "explanations that match nothing any more (remove them):\n{}", stale.join("\n"));
 }
+
+/// Who holds the carry-over, recomputed from the shipped snapshot with the
+/// consensus conversion, and what each document and page that describes the
+/// split says about it: the number of keys, the founder key's share, and
+/// that the carry-over is not locked.
+mod distribution {
+    use super::repo;
+    use gnb_crypto::core::{carryover, tokenomics, vesting, ChainId};
+    use std::collections::BTreeMap;
+    use std::io::Read;
+
+    /// (outputs written, base units) per key hash, from the snapshot.
+    fn by_key() -> BTreeMap<String, (u64, u64)> {
+        let gz = std::fs::File::open(repo().join("genesis/bloch-g3-carryover.tsv.gz")).expect("the snapshot is shipped");
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(gz).read_to_string(&mut text).expect("snapshot gzip decodes");
+        let mut out: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+        for line in text.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            assert_eq!(f.len(), 4, "{line}");
+            let converted = carryover::convert_value(f[2].parse().expect("value"));
+            let e = out.entry(f[3].to_string()).or_default();
+            if converted > 0 {
+                e.0 += 1;
+                e.1 += converted;
+            }
+        }
+        out
+    }
+
+    /// A share of the converted total as a percentage with two decimals,
+    /// rounded half up.
+    fn percent(part: u64, total: u64) -> String {
+        let hundredths = (u128::from(part) * 10_000 * 2 + u128::from(total)) / (u128::from(total) * 2);
+        format!("{}.{:02}%", hundredths / 100, hundredths % 100)
+    }
+
+    /// Base units as OBB with eight decimals and thousands separators.
+    fn obb(sat: u64) -> String {
+        let whole = (sat / tokenomics::SAT_PER_GNB).to_string();
+        let mut grouped = String::new();
+        for (i, c) in whole.chars().enumerate() {
+            if i > 0 && (whole.len() - i) % 3 == 0 {
+                grouped.push(',');
+            }
+            grouped.push(c);
+        }
+        format!("{grouped}.{:08}", sat % tokenomics::SAT_PER_GNB)
+    }
+
+    #[test]
+    fn the_carryover_distribution_is_stated_as_the_snapshot_gives_it() {
+        let keys = by_key();
+        let total: u64 = keys.values().map(|v| v.1).sum();
+        let outputs: u64 = keys.values().map(|v| v.0).sum();
+        assert_eq!(total, carryover::CARRYOVER_CONVERTED_TOTAL_SAT);
+        assert_eq!(outputs, carryover::CARRYOVER_CONVERTED_UTXOS);
+        assert_eq!(keys.len(), 16, "distinct key hashes in the snapshot");
+
+        let founder_hash = hex::encode(vesting::founder_key_hash(ChainId::ObenBlockMainnet));
+        let mut ranked: Vec<(&String, &(u64, u64))> = keys.iter().collect();
+        ranked.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+        assert_eq!(ranked[0].0, &founder_hash, "the founder key is the largest holder of the carry-over");
+        let founder = ranked[0].1 .1;
+        let second = ranked[1].1 .1;
+        let others: u64 = ranked[2..].iter().map(|r| r.1 .1).sum();
+        assert_eq!(ranked.len() - 2, 14);
+        assert_eq!(founder + second + others, total);
+        assert_eq!((founder, second, others), (16_909_300_249_282, 836_357_616_989, 254_341_969_122));
+        assert_eq!(ranked[0].1 .0, 426_193, "outputs of the founder key");
+        assert_eq!((percent(founder, total), percent(second, total), percent(others, total)),
+                   ("93.94%".to_string(), "4.65%".to_string(), "1.41%".to_string()));
+        assert_eq!((obb(founder), obb(second), obb(others)),
+                   ("169,093.00249282".to_string(), "8,363.57616989".to_string(), "2,543.41969122".to_string()));
+        // Against the cap: what the founder key can spend at once, and with
+        // the locked founder allocation.
+        let cap = tokenomics::MAX_SUPPLY_SAT;
+        assert_eq!(percent(founder, cap), "16.91%");
+        assert_eq!(percent(founder + tokenomics::FOUNDER_ALLOCATION_SAT, cap), "26.91%");
+
+        // Not locked: a carry-over output is a plain key-hash output, the
+        // only output type that cannot hold a timelock.
+        let snapshot = {
+            let gz = std::fs::File::open(repo().join("genesis/bloch-g3-carryover.tsv.gz")).unwrap();
+            let mut bytes = Vec::new();
+            flate2::read::GzDecoder::new(gz).read_to_end(&mut bytes).unwrap();
+            carryover::verify_and_convert(&bytes).expect("the shipped snapshot verifies")
+        };
+        assert_eq!(snapshot.utxos.len() as u64, carryover::CARRYOVER_CONVERTED_UTXOS);
+        assert!(snapshot.utxos.iter().all(|u| u.output.script_pubkey.len() == 20), "every carry-over output is a 20-byte key hash");
+
+        // The documents and pages that describe the split.
+        let share = percent(founder, total);
+        let whole_obb = obb(founder);
+        let whole_obb = whole_obb.split('.').next().unwrap();
+        for (path, exact) in [
+            ("docs/MONETARY-POLICY.md", true), ("docs/OBENBLOCK-GENESIS.md", true),
+            ("README.md", false), ("docs/DESIGN-obenblock.md", false), ("docs/LAUNCH.md", false),
+            ("docs/ANNOUNCEMENT-DRAFT.md", false), ("site/index.html", false),
+            ("brand/obenblock/obenblock-preview.html", false), ("site/assets/explorer-views.js", false),
+        ] {
+            let text = std::fs::read_to_string(repo().join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+            let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(flat.contains("16 keys"), "{path}: the number of keys");
+            assert!(flat.contains(&share), "{path}: the founder key's share ({share})");
+            assert!(flat.contains(&format!("{whole_obb} OBB")) || flat.contains(&obb(founder)), "{path}: the founder key's carry-over in OBB");
+            assert!(flat.to_lowercase().contains("not locked"), "{path}: that the carry-over is not locked");
+            if exact {
+                assert!(flat.contains(&obb(founder)), "{path}: the exact figure");
+            }
+            for stale in ["about 94%", "93.9% of", "94% of all coins"] {
+                assert!(!flat.contains(stale), "{path}: a vaguer statement is left: {stale}");
+            }
+        }
+        // The monetary policy also gives the other keys and both shares of
+        // the cap (to one decimal, rounded half up).
+        let tenths = |part: u64| {
+            let t = (u128::from(part) * 1_000 * 2 + u128::from(cap)) / (u128::from(cap) * 2);
+            format!("{}.{}% of the cap", t / 10, t % 10)
+        };
+        assert_eq!((tenths(founder), tenths(founder + tokenomics::FOUNDER_ALLOCATION_SAT)),
+                   ("16.9% of the cap".to_string(), "26.9% of the cap".to_string()));
+        let policy = std::fs::read_to_string(repo().join("docs/MONETARY-POLICY.md")).unwrap();
+        let policy = policy.split_whitespace().collect::<Vec<_>>().join(" ");
+        for figure in [percent(second, total), percent(others, total), obb(second), obb(others),
+                       tenths(founder), tenths(founder + tokenomics::FOUNDER_ALLOCATION_SAT)] {
+            assert!(policy.contains(&figure), "docs/MONETARY-POLICY.md: {figure}");
+        }
+
+        // The reference vectors hold the same figures (the reference
+        // recomputes them from the snapshot on its own at --check).
+        let vectors: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(repo().join("reference/obb_genesis_vectors.json")).unwrap()).unwrap();
+        let d = &vectors["ledger"]["carryover_distribution"];
+        assert_eq!(d["locked"], false);
+        assert_eq!(d["keys"], 16);
+        assert_eq!(d["founder_key_outputs"], 426_193);
+        assert_eq!(d["founder_key_sat"], founder.to_string());
+        assert_eq!(d["second_key_sat"], second.to_string());
+        assert_eq!(d["other_keys_sat"], others.to_string());
+    }
+}

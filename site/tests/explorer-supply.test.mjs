@@ -109,3 +109,38 @@ test("the explorer API converts the carry-over with the consensus allocation", (
   assert.match(api, /^CARRY_SOURCE = 3_810_744_000 \* 10\*\*8$/m);
   assert.match(carryover, /^pub const CARRYOVER_SOURCE_TOTAL_SAT: u64 = 3_810_744_000 \* SAT_PER_GNB;$/m);
 });
+
+test("the pages state who holds the carry-over as the snapshot gives it", async () => {
+  const { gunzipSync } = await import("node:zlib");
+  const rows = gunzipSync(readFileSync(new URL("../../genesis/bloch-g3-carryover.tsv.gz", import.meta.url))).toString("utf8").trimEnd().split("\n");
+  const SOURCE = 3810744000n * SAT;
+  const byKey = new Map();
+  let total = 0n;
+  for (const row of rows) {
+    const f = row.split("\t");
+    const converted = (BigInt(f[2]) * CARRY_ALLOCATION) / SOURCE;
+    byKey.set(f[3], (byKey.get(f[3]) ?? 0n) + converted);
+    total += converted;
+  }
+  assert.equal(total, CARRY_CONVERTED);
+  assert.equal(byKey.size, 16);
+  const ranked = [...byKey.entries()].sort((a, b) => (a[1] < b[1] ? 1 : a[1] > b[1] ? -1 : 0));
+  const vesting = repo("crates/gnb-crypto/src/core/vesting.rs");
+  const founderHash = "e986db5149cff7499b282a048272a09aff0af4ff";
+  assert.ok(vesting.includes(founderHash), "the founder key hash of the consensus code");
+  assert.equal(ranked[0][0], founderHash);
+  const founder = ranked[0][1];
+  const pct = (part, whole) => { const h = (part * 20000n + whole) / (whole * 2n); return `${h / 100n}.${String(h % 100n).padStart(2, "0")}%`; };
+  const share = pct(founder, total);
+  assert.equal(share, "93.94%");
+  const whole = (founder / SAT).toLocaleString("en-US");
+  assert.equal(whole, "169,093");
+  for (const page of ["site/index.html", "brand/obenblock/obenblock-preview.html", "site/assets/explorer-views.js"]) {
+    const text = repo(page);
+    assert.ok(text.includes("16 keys"), `${page}: the number of keys`);
+    assert.ok(text.includes(share), `${page}: the founder key's share`);
+    assert.ok(text.includes(`${whole} OBB`), `${page}: the founder key's carry-over`);
+    assert.match(text, /not locked/i, `${page}: the carry-over is not locked`);
+    assert.doesNotMatch(text, /about 94%/, `${page}: the vaguer statement is gone`);
+  }
+});

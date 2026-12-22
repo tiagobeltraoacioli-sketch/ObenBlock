@@ -67,6 +67,13 @@ CARRYOVER_SNAPSHOT_SHA3 = "3d67246e94881a17d302b464f79fee55886d8068794e76fed4308
 # What the conversion writes: floor(v * allocation / source total) per row.
 CARRYOVER_CONVERTED_UTXOS = 452_725
 CARRYOVER_CONVERTED_TOTAL_SAT = 17_999_999_835_393
+# Who holds the carry-over (recomputed from the snapshot by
+# check_ledger_files). Carry-over outputs have no timelock.
+CARRYOVER_KEYS = 16
+CARRYOVER_FOUNDER_KEY_OUTPUTS = 426_193
+CARRYOVER_FOUNDER_KEY_SAT = 16_909_300_249_282      # 169,093.00249282 OBB, 93.94%
+CARRYOVER_SECOND_KEY_SAT = 836_357_616_989          # 8,363.57616989 OBB, 4.65%
+CARRYOVER_OTHER_KEYS_SAT = 254_341_969_122          # 14 keys, 2,543.41969122 OBB, 1.41%
 # The founder key of each network, by its 20-byte key hash
 # (SHA3-256(public key)[..20], what an address shows). Mainnet: the owner's
 # existing key, obb1qe986db5149cff7499b282a048272a09aff0af4ff84242073.
@@ -111,6 +118,14 @@ def ledger() -> dict:
         "mining_allocation_sat": str(MINING_ALLOCATION_SAT),
         "carryover_converted_utxos": CARRYOVER_CONVERTED_UTXOS,
         "carryover_converted_total_sat": str(CARRYOVER_CONVERTED_TOTAL_SAT),
+        "carryover_distribution": {
+            "locked": False,
+            "keys": CARRYOVER_KEYS,
+            "founder_key_outputs": CARRYOVER_FOUNDER_KEY_OUTPUTS,
+            "founder_key_sat": str(CARRYOVER_FOUNDER_KEY_SAT),
+            "second_key_sat": str(CARRYOVER_SECOND_KEY_SAT),
+            "other_keys_sat": str(CARRYOVER_OTHER_KEYS_SAT),
+        },
         "founder_key_hash": dict(FOUNDER_KEY_HASH),
         "founder_tranches": [{"k": x["k"], "value_sat": str(x["value_sat"]), "unlock_height": x["unlock_height"]} for x in t],
     }
@@ -201,14 +216,30 @@ def check_ledger_files() -> list[str]:
             errs.append(f"carryover snapshot sha3 {got} != {CARRYOVER_SNAPSHOT_SHA3}")
         # The conversion, recomputed here from the rows.
         rows = utxos = total = source = 0
+        by_key: dict[str, list[int]] = {}
         for line in gzip.decompress(SNAPSHOT_GZ.read_bytes()).decode().splitlines():
-            value = int(line.split("\t")[2])
+            fields = line.split("\t")
+            value = int(fields[2])
             rows += 1
             source += value
             converted = value * CARRYOVER_ALLOCATION_SAT // CARRYOVER_SOURCE_TOTAL_SAT
+            held = by_key.setdefault(fields[3], [0, 0])
             if converted:
                 utxos += 1
                 total += converted
+                held[0] += 1
+                held[1] += converted
+        # Who holds it: the founder key, the next key, the rest.
+        ranked = sorted(by_key.items(), key=lambda kv: -kv[1][1])
+        founder = by_key.get(FOUNDER_KEY_HASH["mainnet"], [0, 0])
+        for what, got, want in (("keys", len(by_key), CARRYOVER_KEYS),
+                                ("largest key", ranked[0][0], FOUNDER_KEY_HASH["mainnet"]),
+                                ("founder key outputs", founder[0], CARRYOVER_FOUNDER_KEY_OUTPUTS),
+                                ("founder key total", founder[1], CARRYOVER_FOUNDER_KEY_SAT),
+                                ("second key total", ranked[1][1][1], CARRYOVER_SECOND_KEY_SAT),
+                                ("other keys total", sum(v[1] for _, v in ranked[2:]), CARRYOVER_OTHER_KEYS_SAT)):
+            if got != want:
+                errs.append(f"carryover distribution: {what} {got} != {want}")
         for what, got, want in (("rows", rows, CARRYOVER_SOURCE_ROWS), ("source total", source, CARRYOVER_SOURCE_TOTAL_SAT),
                                 ("converted outputs", utxos, CARRYOVER_CONVERTED_UTXOS),
                                 ("converted total", total, CARRYOVER_CONVERTED_TOTAL_SAT)):

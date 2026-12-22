@@ -38,6 +38,14 @@
     "mining_allocation_sat": "72000000000000",
     "carryover_converted_utxos": 452725,
     "carryover_converted_total_sat": "17999999835393",
+    "carryover_distribution": {
+      "locked": false,
+      "keys": 16,
+      "founder_key_outputs": 426193,
+      "founder_key_sat": "16909300249282",
+      "second_key_sat": "836357616989",
+      "other_keys_sat": "254341969122"
+    },
     "founder_key_hash": {
       "mainnet": "e986db5149cff7499b282a048272a09aff0af4ff",
       "regtest": "874a0e204b16987f57735de89cdf3b183a4e61b9"

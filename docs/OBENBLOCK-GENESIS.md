@@ -57,7 +57,10 @@ The genesis ledger (§3; owner decision, 2026-12-22):
 - the fixed conversion to 180,000 OBB, 18% of the cap
   (`floor(v × 180,000 OBB / 3,810,744,000 BLCH)` per output: 452,725 outputs,
   179,999.99835393 OBB);
-- to the snapshot's own 20-byte key hashes;
+- to the snapshot's own 20-byte key hashes: 16 keys. The carry-over is not
+  locked (no timelock; spendable from the first block), and the founder key
+  holds 93.94% of it, 169,093.00249282 OBB
+  ([MONETARY-POLICY.md](MONETARY-POLICY.md), "Who holds the carry-over");
 - 36 locked founder tranches, 100,000 OBB (10% of the cap), on the founder
   key of the network (`crates/gnb-crypto/genesis/vesting.json`, regtest:
   `vesting-regtest.json`).

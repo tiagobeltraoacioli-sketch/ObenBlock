@@ -365,7 +365,7 @@ export function holdersPage(rich, dist) {
   const tiers = arr(dist.tiers);
   const max = Math.max(...tiers.map((t) => numOr(t.pct_of_supply, (n) => n, 0)), 1);
   return html`
-  <div class="callout" style="margin-bottom:20px">The carryover is concentrated: in the Bloch Genesis-3 snapshot one address held about 94% of all coins, and that share carries over unchanged.</div>
+  <div class="callout" style="margin-bottom:20px">The carryover is concentrated and not locked: the Bloch Genesis-3 snapshot has 16 keys, and one of them, the founder key, holds 93.94% of the carryover (169,093 OBB), spendable from the first block. The founder allocation of 100,000 OBB on the same key is locked.</div>
   <section class="card"><div class="cardhead"><h2>By balance</h2><span class="note">${int(dist.holders)} addresses · ${gnb(dist.total_supply, { dp: 2 })}</span></div>
    <div class="tablewrap"><table><thead><tr><th>Balance</th><th class="num">Addresses</th><th class="num">OBB</th><th style="width:40%">Share of supply</th></tr></thead><tbody>
    ${tiers.map((t) => { const pct = numOr(t.pct_of_supply, (n) => n, 0); return html`<tr><td class="mono">${String(t.label ?? "").replace(/\bGNB\b/g, "OBB")}</td><td class="num">${int(t.address_count)}</td><td class="num amount">${gnb(t.total_sats, { dp: (sats(t.total_sats) ?? 0n) < SAT ? 8 : 2 })}</td><td><div style="display:flex;align-items:center;gap:10px"><div class="bartrack" style="flex:1"><div class="bar" style="width:${pctWidth((pct / max) * 100)}%"></div></div><span class="mono muted" style="width:7ch;text-align:right">${pct.toFixed(pct < 0.01 ? 4 : 2)}%</span></div></td></tr>`; })}
