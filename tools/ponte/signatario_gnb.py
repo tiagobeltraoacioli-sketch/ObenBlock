@@ -44,6 +44,16 @@ import urllib.request
 
 MAX_TIP_AGE = 30 * 60  # seconds; GnB targets 30 s blocks
 CHAIN_IDS = {'mainnet': '0x474E0001', 'testnet': '0x474E0002'}
+# --chain obenblock (default: gnb). Per chain: the chain id the signer's own node must report for
+# the vault's network, the prefix of a release recipient, and the flags that select the chain in
+# every gnb-cli call. A vault file names the address network: on ObenBlock "testnet" is the local
+# regtest (ObenBlock has no public test network). Nothing else differs between the chains here:
+# the JSON fields keep their names (INTERFACE-PONTE-BLOCH-GNB.md is read by the Bloch half).
+CHAINS = {
+    'gnb': {'ids': CHAIN_IDS, 'prefix': 'gnb1', 'cli': {'mainnet': [], 'testnet': []}},
+    'obenblock': {'ids': {'mainnet': '0x4F420001', 'testnet': '0x4F420002'}, 'prefix': 'obb1',
+                  'cli': {'mainnet': ['--chain', 'obenblock'], 'testnet': ['--chain', 'obenblock', '--regtest']}},
+}
 
 
 def option(name, default=None):
@@ -82,11 +92,33 @@ def cli(argv, env=None):
     return done.returncode, done.stdout.strip(), done.stderr.strip()
 
 
+def chain():
+    name = option('--chain', 'gnb')
+    if name not in CHAINS:
+        refuse('unknown --chain (gnb or obenblock)', chain=name)
+    return CHAINS[name]
+
+
+def chain_id_of(vault):
+    """The chain id of the vault's network on the selected chain, as this tool writes it."""
+    return chain()['ids'].get(vault['network'])
+
+
+def cli_flags(vault):
+    """The gnb-cli flags that select the vault's chain and network."""
+    return chain()['cli'].get(vault['network'], [])
+
+
 def check_node(port, vault):
     """The node follows the vault's network and is not stale."""
     info = rpc(port, 'getnetworkinfo')
-    want = CHAIN_IDS.get(vault['network'])
-    if info.get('chain_id') != want:
+    want = chain_id_of(vault)
+    # The node prints the id in lower-case hex since 2026-10-18 ("0x474e0001"); compare the number.
+    try:
+        got = int(str(info.get('chain_id')), 16)
+    except ValueError:
+        got = None
+    if want is None or got != int(want, 16):
         refuse('the GnB node is on another network', node=info.get('chain_id'), vault=want)
     if info.get('syncing'):
         refuse('the GnB node is still syncing')
@@ -111,7 +143,7 @@ def cmd_lock():
     port = int(option('--rpc-port', '17210'))
     gnb_cli = option('--cli', 'gnb-cli')
     tip_height = check_node(port, vault)
-    argv = [gnb_cli, '--rpc-port', port, 'vaultchecklock', vault_path, txid,
+    argv = [gnb_cli, *cli_flags(vault), '--rpc-port', port, 'vaultchecklock', vault_path, txid,
             '--min-conf', option('--min-conf', '1000'), '--min-amount', option('--min-amount', '0')]
     if flag('--finalized'):
         argv.append('--finalized')
@@ -124,7 +156,7 @@ def cmd_lock():
         refuse(verdict.get('reason', 'lock check failed'), lock=verdict)
     facts = {
         'ok': True,
-        'gnb_chain_id': CHAIN_IDS[vault['network']],
+        'gnb_chain_id': chain_id_of(vault),
         'vault': vault['address'],
         'lock_txid': verdict['lock_txid'],
         'lock_vout': 0,
@@ -161,8 +193,9 @@ def cmd_release():
     if len(burn_id) != 64 or any(c not in '0123456789abcdef' for c in burn_id):
         refuse('burn_id must be 32-byte hex')
     recipient = str(burn.get('gnb_recipient', ''))
-    if not recipient.startswith('gnb1'):
-        refuse('gnb_recipient must be a gnb1… address')
+    prefix = chain()['prefix']
+    if not recipient.startswith(prefix):
+        refuse(f'gnb_recipient must be a {prefix}… address')
     amount = str(burn.get('amount_sats', ''))
     if not amount.isdigit():
         refuse('amount_sats must be a decimal string')
@@ -174,7 +207,7 @@ def cmd_release():
     if j.exists() and json.loads(j.read_text()).get('tx') != tx_hex:
         refuse('this signer already signed a different release for this burn')
 
-    code, out, err = cli([gnb_cli, '--rpc-port', port, 'vaultcheckrelease', vault_path, spend, burn_id,
+    code, out, err = cli([gnb_cli, *cli_flags(vault), '--rpc-port', port, 'vaultcheckrelease', vault_path, spend, burn_id,
                           recipient, amount])
     try:
         verdict = json.loads(out)
@@ -186,7 +219,8 @@ def cmd_release():
     # Sign: the key never leaves this machine; the password comes from a file.
     env = dict(os.environ)
     env['GNB_WALLET_PASSWORD'] = Path(option('--password-file')).read_text().splitlines()[0].strip()
-    code, out, err = cli([gnb_cli, 'policysign', spend, option('--key')], env=env)
+    # policysign asks the node which network it is on: it takes the same node as the checks.
+    code, out, err = cli([gnb_cli, *cli_flags(vault), '--rpc-port', port, 'policysign', spend, option('--key')], env=env)
     if code:
         refuse('policysign failed', stderr=err[-800:])
     j.write_text(json.dumps({'tx': tx_hex, 'burn': burn, 'signed_at': int(time.time())}, indent=2))

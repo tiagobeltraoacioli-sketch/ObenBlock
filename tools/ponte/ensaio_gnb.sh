@@ -6,15 +6,34 @@
 # usage: ensaio_gnb.sh <dir> <rpc-port> <user-address> <l2-0xaddress> <lock GNB> <burn sats>
 #   <dir> holds vault.json, pw (wallet password), w/{user,s1..s5}-testnet.json
 # The burn is simulated here (burn.json); in the joint rehearsal the Bloch half writes it.
+#
+# ObenBlock (local regtest): ENSAIO_CHAIN=obenblock, and ENSAIO_REPO / ENSAIO_CLI for a checkout
+# and a gnb-cli elsewhere. Without them the script is the GnB one, unchanged:
+#   ENSAIO_REPO   the checkout to run from          (default ~/repos/github/gnb-smh)
+#   ENSAIO_CLI    the gnb-cli binary                (default ./target/release/gnb-cli)
+#   ENSAIO_CHAIN  gnb | obenblock                   (default gnb)
 set -euo pipefail
 D=$1; PORT=$2; USER_ADDR=$3; L2=$4; LOCK_GNB=$5; BURN_SATS=$6
-cd ~/repos/github/gnb-smh
-CLI=./target/release/gnb-cli
+cd "${ENSAIO_REPO:-$HOME/repos/github/gnb-smh}"
+CHAIN=${ENSAIO_CHAIN:-gnb}
+case $CHAIN in
+  gnb) CLI=${ENSAIO_CLI:-./target/release/gnb-cli}; TICKER=GNB ;;
+  obenblock) CLI="${ENSAIO_CLI:-./target/release/gnb-cli} --chain obenblock --regtest"; TICKER=OBB ;;
+  *) echo "ENSAIO_CHAIN must be gnb or obenblock" >&2; exit 2 ;;
+esac
 SIG="python3 tools/ponte/signatario_gnb.py"
+SIG_CLI=${ENSAIO_CLI:-./target/release/gnb-cli}
 export GNB_WALLET_PASSWORD="$(head -1 "$D/pw")"
 step() { echo; echo "== $*"; }
+# ObenBlock is on the hardened rules from its first block, so a release is built for the next
+# block's transaction version (gnb-cli --next-height, from the node's getdaginfo). The GnB
+# command stays as it was.
+release_height_args() {
+  [ "$CHAIN" = obenblock ] || return 0
+  printf -- '--next-height %s' "$($CLI --rpc-port "$PORT" getdaginfo | python3 -c "import sys,json; print(json.load(sys.stdin)['next_block_height'])")"
+}
 
-step "1. lock $LOCK_GNB GNB for $L2"
+step "1. lock $LOCK_GNB $TICKER for $L2"
 LOCK=$($CLI --rpc-port "$PORT" vaultlock "$D/w/user-testnet.json" "$D/vault.json" "$LOCK_GNB" "$L2")
 echo "$LOCK"
 TXID=$(echo "$LOCK" | python3 -c "import sys,json; print(json.load(sys.stdin)['lock_txid'])")
@@ -24,7 +43,7 @@ until $CLI --rpc-port "$PORT" vaultchecklock "$D/vault.json" "$TXID" --finalized
 
 step "3. three signers verify the lock on their own node (finalized rule)"
 for s in 1 2 3; do
-  $SIG lock --vault "$D/vault.json" --txid "$TXID" --finalized --rpc-port "$PORT" --cli "$CLI" \
+  $SIG lock --vault "$D/vault.json" --txid "$TXID" --finalized --rpc-port "$PORT" --cli "$SIG_CLI" --chain "$CHAIN" \
        --journal "$D/journal-s$s" | python3 -c "import sys,json; f=json.load(sys.stdin); print('signer $s:', f['ok'], f['amount'], f['l2_recipient'], 'h', f['gnb_block_height'])"
 done
 
@@ -38,13 +57,13 @@ cat "$D/burn.json"
 
 step "5. build the release from the lock's vault output"
 LOCK_SATS=$(echo "$LOCK" | python3 -c "import sys,json; print(json.load(sys.stdin)['amount'])")
-$CLI vaultrelease "$D/vault.json" "$BURN_ID" "$USER_ADDR" "$BURN_SATS" --utxo "$TXID:0:$LOCK_SATS" --out "$D/release.json"
+$CLI vaultrelease "$D/vault.json" "$BURN_ID" "$USER_ADDR" "$BURN_SATS" --utxo "$TXID:0:$LOCK_SATS" --out "$D/release.json" $(release_height_args)
 
 step "6. three signers verify and co-sign"
 for s in 1 2 3; do
   OUT=$($SIG release --vault "$D/vault.json" --spend "$D/release.json" --burn "$D/burn.json" \
-       --key "$D/w/s$s-testnet.json" --password-file "$D/pw" --rpc-port "$PORT" --cli "$CLI" \
-       --journal "$D/journal-s$s")
+       --key "$D/w/s$s-testnet.json" --password-file "$D/pw" --rpc-port "$PORT" --cli "$SIG_CLI" --chain "$CHAIN" \
+       --journal "$D/journal-s$s") || { echo "signer $s refused:"; echo "$OUT"; exit 1; }
   echo "$OUT" | python3 -c "import sys,json; r=json.load(sys.stdin); print('signer $s signed:', r['signed'], 'fee', r['fee'])"
   MARKER=$(echo "$OUT" | python3 -c "import sys,json; print(json.load(sys.stdin)['burn_marker'])")
 done
@@ -54,15 +73,15 @@ $CLI --rpc-port "$PORT" policysend "$D/release.json"
 
 step "8. wait until the release is mined (burn marker $MARKER on chain)"
 until $CLI --rpc-port "$PORT" getutxos "$MARKER" 2>/dev/null | grep -q '"utxo_count": [1-9]'; do sleep 5; done
-$CLI --rpc-port "$PORT" getutxos "$USER_ADDR" | python3 -c "import sys,json; d=json.load(sys.stdin); print('user balance', d['gnb'], 'GNB')"
-$CLI --rpc-port "$PORT" vaultutxos "$D/vault.json" | python3 -c "import sys,json; d=json.load(sys.stdin); print('vault balance', d['gnb'], 'GNB in', d['utxo_count'], 'utxo(s)')"
+$CLI --rpc-port "$PORT" getutxos "$USER_ADDR" | python3 -c "import sys,json; d=json.load(sys.stdin); print('user balance', d['gnb'], '$TICKER')"
+$CLI --rpc-port "$PORT" vaultutxos "$D/vault.json" | python3 -c "import sys,json; d=json.load(sys.stdin); print('vault balance', d['gnb'], '$TICKER in', d['utxo_count'], 'utxo(s)')"
 
 step "9. replay: build a second release for the same burn; a fresh signer must refuse it"
 VAULT_UTXO=$($CLI --rpc-port "$PORT" vaultutxos "$D/vault.json" | python3 -c "
 import sys,json; u=json.load(sys.stdin)['utxos'][0]; print(f\"{u['txid']}:{u['index']}:{u['value']}\")")
-$CLI vaultrelease "$D/vault.json" "$BURN_ID" "$USER_ADDR" "$BURN_SATS" --utxo "$VAULT_UTXO" --out "$D/replay.json"
+$CLI vaultrelease "$D/vault.json" "$BURN_ID" "$USER_ADDR" "$BURN_SATS" --utxo "$VAULT_UTXO" --out "$D/replay.json" $(release_height_args)
 if $SIG release --vault "$D/vault.json" --spend "$D/replay.json" --burn "$D/burn.json" \
-     --key "$D/w/s4-testnet.json" --password-file "$D/pw" --rpc-port "$PORT" --cli "$CLI" --journal "$D/journal-s4"; then
+     --key "$D/w/s4-testnet.json" --password-file "$D/pw" --rpc-port "$PORT" --cli "$SIG_CLI" --chain "$CHAIN" --journal "$D/journal-s4"; then
   echo "REPLAY WAS SIGNED (bug)"; exit 1
 else
   echo "replay refused, as required"
