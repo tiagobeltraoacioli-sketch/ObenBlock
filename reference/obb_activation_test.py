@@ -240,6 +240,22 @@ class WitnessSignals(unittest.TestCase):
     def test_a_repeated_statement_adds_nothing(self):
         self.assertEqual(self.yes([self.s("a", YES)] * 5), 40)
 
+    def test_leaving_statements_out_never_adds_weight(self):
+        # With one statement per key and epoch (the rule of the genesis format), a chain that includes
+        # fewer statements never counts more weight for any tag: leaving statements out cannot help a pass.
+        rng = random.Random(11)
+        cfg = {"a": 40, "b": 30, "c": 20, "d": 10}
+        fields = [NO, YES, r.sig(THREE), r.sig(ONE, THREE)]
+        for _ in range(300):
+            sts = [self.s(k, rng.choice(fields), rng.randrange(6)) for k in cfg if rng.random() < 0.8]
+            full = r.witness_epoch_yes(SP, 6, cfg, sts)
+            part = r.witness_epoch_yes(SP, 6, cfg, [x for x in sts if rng.random() < 0.6])
+            for tag in (ONE, THREE):
+                self.assertLessEqual(part.get(tag, 0), full.get(tag, 0))
+        # The same for blocks: a chain with fewer signalling blocks counts fewer.
+        self.assertFalse(r.miners_pass(9, 18))
+        self.assertTrue(r.miners_pass(10, 18))
+
     def test_keys_outside_the_configuration_and_statements_outside_the_epoch(self):
         self.assertEqual(self.yes([self.s("zz", YES)]), 0)
         nxt = r.opening(SP, 7)
