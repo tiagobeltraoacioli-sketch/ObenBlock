@@ -38,9 +38,9 @@ repository (`docs/OBENBLOCK-GENESIS.md`, `reference/obb_genesis.py
   leaves.
 - A slow start: the block subsidy ramps up over the first 5,760 blocks
   (about two days). Early blocks pay almost nothing.
-- Supply cap 1,000,000 OBB: 720k mined, 80k Bloch Genesis-3 carry-over
-  (paid to the same keys as in GnB's genesis), 100k team and 100k founder,
-  both locked by consensus (a one-year cliff, then 36 monthly tranches).
+- Supply cap 1,000,000 OBB: 720k mined, 180k Bloch Genesis-3 carry-over
+  (paid to the snapshot's own keys) and 100k founder, locked by consensus
+  (a one-year cliff, then 36 monthly tranches). No team allocation.
 - No balance from the GnB chain. GnB keeps running separately.
 - `obb1…` addresses. Existing `gnb1…` and `bloch1…` keys work, and a
   Bloch carry-over holder spends with the same keystore.

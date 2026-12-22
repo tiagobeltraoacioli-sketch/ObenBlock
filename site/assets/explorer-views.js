@@ -4,14 +4,15 @@
 // fields are type-checked (hex64, address, num, sats) before use.
 import { html, raw, hex64, address, num, numOr, sats, isHex } from "./safe.js";
 
-export const SAT = 100000000n, CAP = 100000000000000n, CARRY = 7999999675352n;
-// Team and founder allocations (core::vesting): 2 × 36 tranches of 100,000 OBB / 36,
-// tranche k spendable from height 1,051,200 + k × 87,600.
-export const LOCK_EACH = 10000000000000n, LOCK_CLIFF = 1051200, LOCK_STEP = 87600, LOCK_N = 36;
+export const SAT = 100000000n, CAP = 100000000000000n, CARRY = 17999999835393n;
+// Founder allocation (core::vesting): 36 tranches of 100,000 OBB / 36 (the
+// remainder in the last), tranche k spendable from height 1,051,200 + k × 87,600.
+// It is the only locked allocation of the genesis ledger.
+export const LOCK_TOTAL = 10000000000000n, LOCK_CLIFF = 1051200, LOCK_STEP = 87600, LOCK_N = 36;
 export const unlockedSat = (h) => {
   const k = Math.max(0, Math.min(LOCK_N, Math.floor((h - LOCK_CLIFF) / LOCK_STEP)));
-  const base = LOCK_EACH / BigInt(LOCK_N);
-  return 2n * (k === LOCK_N ? LOCK_EACH : base * BigInt(k));
+  const base = LOCK_TOTAL / BigInt(LOCK_N);
+  return k === LOCK_N ? LOCK_TOTAL : base * BigInt(k);
 };
 export const TARGET = 30;
 // SHA-256d difficulty on Bitcoin's scale: difficulty 1 is the target of compact
@@ -214,7 +215,7 @@ export const homeHead = () => html`<div class="pagehead"><span class="eyebrow">O
 export function homeStats({ dag, supply, stats, pct, chain, mem, pw = null }) {
   const height = num(supply.current_height);
   const issued = sats(supply.issued_sat) ?? 0n, unlocked = Number.isSafeInteger(height) ? unlockedSat(height) : 0n;
-  const locked = 2n * LOCK_EACH - unlocked, total = CARRY + issued + unlocked;
+  const locked = LOCK_TOTAL - unlocked, total = CARRY + issued + unlocked;
   const nextHalving = num(supply.next_halving_height) - num(supply.current_height);
   const stat = (k, v, d, hot = false) => html`<div class="stat"><span class="k">${k}</span><span class="v ${hot ? "hot" : ""}">${v}</span>${d ? html`<span class="d">${d}</span>` : ""}</div>`;
   const pctCarry = Number((CARRY * 10000n) / CAP) / 100, pctMined = Number((issued * 1000000n) / CAP) / 10000;
@@ -224,7 +225,7 @@ export function homeStats({ dag, supply, stats, pct, chain, mem, pw = null }) {
    ${stat("Block time", `${numOr(pct.p50_secs)}s`, `median of last ${numOr(pct.window)} · mean ${numOr(pct.avg_secs, (n) => n.toFixed(1))}s · target ${numOr(pct.target_secs)}s`)}
    ${stat("Hashrate", hashrate(stats.hashrate_hs), "SHA-256d hashes per second")}
    ${stat("Difficulty", diff(first?.difficulty || 0), `ASERT · bits ${first?.bits || ""}`)}
-   ${stat("Circulating", compact(total.toString()), html`of 1M OBB cap · ${pctCarry.toFixed(2)}% carryover + ${pctMined.toFixed(4)}% mined · ${compact(locked.toString())} team/founder locked<div class="meter" aria-hidden="true"><i style="width:${pctWidth(pctCarry)}%;background:var(--mark)"></i><i style="width:${pctWidth(Math.max(pctMined, 0.3))}%;background:var(--fluor-hi)"></i></div>`)}
+   ${stat("Circulating", compact(total.toString()), html`of 1M OBB cap · ${pctCarry.toFixed(2)}% carryover + ${pctMined.toFixed(4)}% mined · ${compact(locked.toString())} founder locked<div class="meter" aria-hidden="true"><i style="width:${pctWidth(pctCarry)}%;background:var(--mark)"></i><i style="width:${pctWidth(Math.max(pctMined, 0.3))}%;background:var(--fluor-hi)"></i></div>`)}
    ${stat("Block reward", numOr(supply.subsidy_per_block_sat, (n) => (n / 1e8).toFixed(4)), `OBB · next halving in ${int(nextHalving)} blocks`)}
    ${stat("Mempool", int(mem.size), `min fee ${numOr(supply.min_tx_fee_sat, (n) => (n / 1e8).toFixed(4))} OBB`)}
    ${finalityStat(stat, dag, pw)}

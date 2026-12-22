@@ -112,7 +112,10 @@ The reference model is `reference/poci_reference.py` with
 - Clean genesis: no balance from the GnB chain. The Bloch Genesis-3
   carry-over is paid to the same keys and with the same conversion as in
   GnB's genesis, plus the same 72 locked team and founder tranches. Supply
-  cap 12,500,000 OBB (DESIGN-obenblock.md §3).
+  cap 12,500,000 OBB (DESIGN-obenblock.md §3). (As released in 0.2.0. Later
+  owner decisions changed both: the cap is 1,000,000 OBB since 2026-10-25,
+  and since 2026-12-22 the ledger is 18% carry-over and 10% founder in 36
+  tranches, with no team allocation; docs/MONETARY-POLICY.md.)
 
 ### `obb1` addresses
 

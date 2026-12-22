@@ -710,7 +710,11 @@ RATE_LIMITED = {"error": "rate limit exceeded; retry in a minute"}
 
 # ── carryover share per address ─────────────────────────────────────────────
 
-CARRY_ALLOC = 1_000_000 * 10**8
+# tokenomics::CARRYOVER_ALLOCATION_SAT: 180,000 OBB, 18% of the cap (owner
+# decision, 2026-12-22). The value here was still the 1,000,000 of the 12.5M
+# cap of 2026-10-17; site/tests/explorer-supply.test.mjs now holds it to the
+# consensus constant.
+CARRY_ALLOC = 180_000 * 10**8
 CARRY_SOURCE = 3_810_744_000 * 10**8
 _carry = {}
 
