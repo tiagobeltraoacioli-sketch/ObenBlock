@@ -11,42 +11,59 @@ Improvement Proposal (OBIP) that the network itself activates. Nobody can
 change them alone: not the founder, not whoever publishes the software, not
 the holder of any key, not the operator of any service.
 
-The code is open. Anyone can read it, build it, run it, check a release
-against it, propose a change, or publish a different version.
+The source is published under the GNU Affero General Public License. Anyone
+can read it, build it, run it, check a release against it, propose a change,
+or publish a different version under the conditions of that license.
 
 ## Open source
 
+The copyright holder named in this repository is Bloch Inc. The license is
+the GNU Affero General Public License, version 3 or any later version
+(AGPL-3.0-or-later), stated the way the Bloch repositories state it: `NOTICE`
+gives the scope, `LICENSE` the text. The authors are named as "The ObenBlock
+developers" (`AUTHORS`).
+
 | Part of the tree | License | Where it is stated |
 | --- | --- | --- |
-| The node (`node/`), `crates/gnb-crypto`, `crates/gnb-secret`, `crates/coherence-core`, `crates/gnb-wallet-wasm` | AGPL-3.0-or-later | `LICENSE`, each `Cargo.toml` |
-| `crates/gnb-smh` (proof of work), `rust/`, `reference/`, `analysis/`, `tools/obenblock-stratum`, `tools/relsig`, `audit/consistency` | MIT OR Apache-2.0 | `LICENSE-MIT`, `LICENSE-APACHE`, `README.md`, each `Cargo.toml` |
-| Vendored `crates/pqcrypto-internals` | MIT OR Apache-2.0 (its origin's) | its `Cargo.toml` |
-| OBIPs (`docs/obip/`) | BSD-2-Clause | each OBIP's preamble; text in `docs/obip/LICENSE` |
-| Every path that names no license: `docs/`, `site/`, `deploy/`, `worker/`, `brand/`, `scripts/`, `test/`, `genesis/`, `tools/ponte/`, `tools/release/` | AGPL-3.0-or-later | the root `LICENSE`; `README.md`, "License" |
+| Everything that is this project's own: the node, every crate and tool, the reference models, the site, the deploy files, the documents and the OBIPs | AGPL-3.0-or-later | `LICENSE`, `NOTICE`, each `Cargo.toml` |
+| Vendored `crates/pqcrypto-internals` | MIT OR Apache-2.0 (its origin's) | its own license files |
+| What is ported from Bitcoin Core and Bitcoin Cash Node in `audit/consistency`, third-party test vectors, embedded fonts | the terms of their origin | `NOTICE`, "Excepted paths" |
 
-- **Holder line** (owner, 2026-12-22): "Copyright (c) 2026 The ObenBlock
-  developers". It covers the work done in this repository. It replaces no
-  upstream notice: `NOTICE` says which parts come from the Bloch node, from
-  other projects and from standards bodies, and their notices stay.
-- **Why the unlabelled paths follow the root `LICENSE`.** It is what a reader
-  already assumes of a repository with one root license, and it needs no
-  grant from anyone else: those paths document, deploy or ship the AGPL node
-  (the web wallet in `site/` is compiled from an AGPL crate; `deploy/` holds
-  the node's service files). A more permissive statement for what is built
-  from the Bloch-derived code could not be made by this project alone.
-- **New files** carry an `SPDX-License-Identifier` line that matches the
-  part of the tree they are in (`AGPL-3.0-or-later`, `MIT OR Apache-2.0`, or
-  `BSD-2-Clause` for an OBIP's supporting files). This applies to source
-  files: code, scripts and configuration that can hold a comment. Documents
-  and data are covered by the statement for their path. No holder line is
-  needed in a file. The existing files are not being edited in bulk for now.
+- **What the license says, in short.** Anyone may run the software, study
+  it, change it and pass it on. Whoever passes it on, changed or not, and
+  whoever lets other people use a version they changed over a network, must
+  offer the complete source of that version under the same license. The
+  license text decides; this summary does not replace it.
+- **Decided by the owner on 2026-12-22**: the same license as Bloch, with
+  Bloch Inc. as the holder. Until that day some parts named MIT OR
+  Apache-2.0 and the OBIPs the BSD 2-clause license. Versions published
+  under those terms remain available under those terms.
+- **Integration and listing.** Bloch Inc. authorizes anyone to integrate
+  ObenBlock and to list its coin (OBB) on any exchange or DEX, freely, as
+  with Bitcoin: there is no permission to ask, no fee to pay and no
+  agreement to make with Bloch Inc. For that purpose anyone may use the name
+  ObenBlock and the code OBB to identify the coin. This is a permission
+  added to the license; it removes none of the license's conditions. The
+  comparison with Bitcoin is about integrating and listing. It is not about
+  the license: Bitcoin Core is under the MIT license, this software is under
+  the AGPL.
+- **What ObenBlock is for.** It is the test chain of Bloch: its coin is used
+  in tests of the Bloch DEX and of the bridge to the Bloch L2.
+- **Upstream notices stay.** `NOTICE` says which parts come from the Bloch
+  node, from other projects and from standards bodies; their notices are not
+  replaced by the holder line.
+- **New files** carry the line `SPDX-License-Identifier: AGPL-3.0-or-later`
+  unless they lie under an excepted path. This applies to source files:
+  code, scripts and configuration that can hold a comment. Documents and
+  data are covered by `NOTICE`. No holder line is needed in a file. The
+  existing files are not being edited in bulk for now.
 - **A check** runs in CI: `scripts/check-holder-line.py` fails when one of
   the project's earlier holder names comes back outside the upstream paths,
-  and when the holder line or one of the upstream notices listed in it is
-  no longer in its file.
+  when the authors' name is used as a holder, when a manifest, an identifier
+  line or an OBIP names another license, and when the holder line or one of
+  the upstream notices listed in it is no longer in its file.
 
-This document changes no license of any existing part. What is still open is
-listed under "Not true yet" below.
+What is still open is listed under "Not true yet" below.
 
 The repository must be public before the genesis, with its whole history. A
 chain whose source cannot be read is not governed by this document.
@@ -163,6 +180,27 @@ independent attesters, not with one key.
   a DNS seed, a pool). They are conveniences that anyone can run instead;
   the chain does not depend on them.
 
+## What the copyright holder holds
+
+The files name Bloch Inc. as the holder of the copyright in this software.
+That is a right over copies of the code. It is not a right over the network.
+
+- **Nothing in consensus.** No rule reads a license or a holder. The rules
+  change only when the network activates a change, as above. As a miner or a
+  witness the holder counts for the work done, like anyone.
+- **It cannot take back what is published.** Every version published under
+  the AGPL stays available to everyone under the AGPL. Anyone can continue
+  from it, with or without the holder.
+- **It can offer its own code under other terms**, by a written contract
+  with whoever asks, and it can publish later versions. Neither changes the
+  terms of what is already out.
+- **Other people's contributions stay theirs.** A contribution from outside
+  comes in under the AGPL and remains its author's, unless the author and
+  the holder agree otherwise in writing. The holder can offer other terms
+  only for what it holds.
+- **Names.** The license gives no right to the project's names and marks,
+  except the use stated above for integrating and listing the coin.
+
 ## What does not change
 
 These are part of the genesis rules:
@@ -224,11 +262,11 @@ This document describes the network the new genesis is meant to start. On
 - The repository is not known to be public. The site's "Open source" button
   points to an address that was private when last recorded, and most
   documents still cite an address of a closed account.
-- Licenses, still open after the holder line, `NOTICE` and the OBIP license
-  text were added: ten source files out of several hundred carry an SPDX
-  line; `tools/obenblock-stratum` is a port of an AGPL Bloch program and is
-  marked MIT OR Apache-2.0 here; the fonts embedded in the site are under
-  the SIL Open Font License and its text is not in the tree; the ports of
-  Bitcoin Core and Bitcoin Cash Node routines in `audit/consistency` carry no
-  upstream notice in the files themselves; the trademark side of `brand/` is
-  not stated anywhere.
+- Licenses, still open after the decision of 2026-12-22: ten source files
+  out of several hundred carry an identifier line, and the rest rely on
+  `NOTICE`; the fonts embedded in the site are under the SIL Open Font
+  License and its text is not in the tree; the ports of Bitcoin Core and
+  Bitcoin Cash Node routines in `audit/consistency` carry no upstream notice
+  in the files themselves; the branches of this round that are not merged
+  yet still name the earlier terms in a few files, and the check above fails
+  on them until they are aligned.
