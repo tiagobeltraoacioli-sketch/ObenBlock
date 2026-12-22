@@ -31,10 +31,9 @@ against it, propose a change, or publish a different version.
 - **Why the unlabelled paths follow the root `LICENSE`.** It is what a reader
   already assumes of a repository with one root license, and it needs no
   grant from anyone else: those paths document, deploy or ship the AGPL node
-  (the web wallet in `site/` is compiled from an AGPL crate; parts of `docs/`
-  descend from the Bloch node's documents, received under the AGPL). A more
-  permissive statement could not be made for those parts by this project
-  alone.
+  (the web wallet in `site/` is compiled from an AGPL crate; `deploy/` holds
+  the node's service files). A more permissive statement for what is built
+  from the Bloch-derived code could not be made by this project alone.
 - **New files** carry an `SPDX-License-Identifier` line that matches the
   part of the tree they are in (`AGPL-3.0-or-later`, `MIT OR Apache-2.0`, or
   `BSD-2-Clause` for an OBIP's supporting files). This applies to source

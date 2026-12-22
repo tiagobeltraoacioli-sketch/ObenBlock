@@ -14,15 +14,17 @@ genesis of this chain carries over). That implementation was licensed to the
 public under the GNU Affero General Public License, version 3 or any later
 version (text: LICENSE). What derives from it stays under that license:
 
-  node/                        the full node and its command-line programs
+  node/                        the full node, its command-line programs and
+                               its fuzz targets (node/fuzz/)
   crates/gnb-crypto/           cryptography, wallet and transaction library;
                                its manifest still names "Bloch-SIS Protocol"
                                and the Bloch repository, as received
   crates/coherence-core/       shielded-pool primitives
 
-Written in this repository on top of that code, under the same license:
+Added in this repository after the fork, under the same license (their
+manifests):
 
-  crates/gnb-secret/, crates/gnb-wallet-wasm/, node/fuzz/
+  crates/gnb-secret/, crates/gnb-wallet-wasm/
 
 The copyright in the Bloch code belongs to its authors, as named in the Bloch
 repository's own AUTHORS and LICENSE files. Those names are not repeated here
