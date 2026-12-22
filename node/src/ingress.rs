@@ -548,6 +548,37 @@ pub fn unrequested_block_admission(
     }
 }
 
+/// Relief steps an unrequested block may claim beyond what this node's own
+/// DAG shows (two steps, 120 s: a block mined just before its miner saw the
+/// newest block).
+pub const UNREQUESTED_RELIEF_SLACK_STEPS: u64 = 2;
+
+/// Audit round 6, D-1 (OBIP-17 §3): stall relief makes a block's target
+/// easier by its own time minus its PARENTS' latest time, and nothing in
+/// consensus can require the parents to be recent (a block's validity is a
+/// function of its past). A miner could therefore name stale parents, claim
+/// the relief of a stall that did not happen and have cheap blocks stored.
+/// An unrequested block may claim only the relief this node's own DAG shows
+/// (`latest_known_ts`: the newest timestamp over its tips), plus
+/// [`UNREQUESTED_RELIEF_SLACK_STEPS`]. Not a verdict on the block: it stays
+/// valid, is not penalized, and is pulled like any other block if a block
+/// this node follows builds on it (requested blocks skip this rule).
+pub fn unrequested_relief_admission(parent_ts: u64, block_ts: u64, latest_known_ts: u64, liveness_active: bool)
+    -> Result<(), DropReason>
+{
+    if !liveness_active {
+        return Ok(());
+    }
+    let p = core::liveness::OBENBLOCK_STALL_RELIEF;
+    let as_i64 = |t: u64| i64::try_from(t).unwrap_or(i64::MAX);
+    let claimed = gnb_smh::stall_relief::relief_steps(&p, as_i64(parent_ts), as_i64(block_ts));
+    let shown = gnb_smh::stall_relief::relief_steps(&p, as_i64(latest_known_ts), as_i64(block_ts));
+    if claimed > shown.saturating_add(UNREQUESTED_RELIEF_SLACK_STEPS) {
+        return Err(DropReason::UnrequestedStaleRelief);
+    }
+    Ok(())
+}
+
 /// POW-3 (Phase 4): the work requirement of a block submitted over RPC
 /// (`submitblock`), checked before its proof of work: its chain work bound
 /// must reach the minimum chain work (a node in initial block download has
@@ -2300,6 +2331,9 @@ pub enum DropReason {
     /// within [`UNREQUESTED_WINDOW_BLOCKS`] of the selected tip (Core:
     /// "don't process less-work chains" unless requested).
     UnrequestedLowWork,
+    /// Audit round 6, D-1: an unrequested block that claims more stall
+    /// relief than this node's DAG shows ([`unrequested_relief_admission`]).
+    UnrequestedStaleRelief,
     /// NET-2 residual (Phase 4): its proof of work would have to be
     /// evaluated but the delivering peer's or its network group's
     /// proof-of-work budget is spent, or the PoW queue is full
@@ -2887,11 +2921,31 @@ impl BlockIngress {
                 if let Err(r) = unrequested_block_admission(lb, self.min_chain_work, tip_blue_work(&d), near_tip) {
                     return Gated::Done(BlockOutcome::Dropped(r));
                 }
+                // Audit round 6, D-1: stall relief claimed over stale
+                // parents (all of them known, so their times are known).
+                if missing.is_empty() {
+                    let ts_of = |h: &[u8; 32]| d.get_block_data(h).map(|x| x.timestamp);
+                    let parent_ts = block.header.parents.iter().filter_map(ts_of).max().unwrap_or(0);
+                    let latest = d.valid_tips().iter().filter_map(ts_of).max().unwrap_or(tip_ts);
+                    let live = core::activation::is_active_at(block.height, core::liveness::liveness_activation_height());
+                    if let Err(r) = unrequested_relief_admission(parent_ts, block.header.timestamp, latest, live) {
+                        return Gated::Done(BlockOutcome::Dropped(r));
+                    }
+                }
             }
             (tip_h, tip_ts, missing, lb)
         };
+        // SHA-256d (ObenBlock): the proof is a function of the 80-byte header
+        // alone and costs one double SHA-256, far less than hashing a body,
+        // so it is judged FIRST. Unproven bytes never reach the Merkle and
+        // structure checks (audit round 6, V-1: a peer could make the node
+        // hash whole bodies for free). GnB-SMH (64 MiB per evaluation) keeps
+        // its order below.
+        if core::pow_scheme::node_sha256d_params().is_some() && !block.validate_pow() {
+            return Gated::Done(BlockOutcome::Invalid("invalid SHA-256d proof of work".into()));
+        }
         // Cheap structural validation (merkle, coinbase format, duplicates,
-        // dust, size, parent count) — NO PoW yet.
+        // dust, size, parent count). Under GnB-SMH: NO PoW yet.
         if let Err(reason) = block.validate_structure_without_pow() {
             return Gated::Done(BlockOutcome::Invalid(reason.to_string()));
         }
@@ -2980,7 +3034,13 @@ impl BlockIngress {
                     PowCheck::Invalid => {
                         return Gated::Done(BlockOutcome::Processed {
                             admission,
-                            result: Err("consensus rejection: invalid GnB-SMH proof of work".into()),
+                            // Name the scheme the block was judged under, as
+                            // `accept_block` does (ObenBlock: SHA-256d).
+                            result: Err(if core::pow_scheme::node_sha256d_params().is_some() {
+                                "consensus rejection: invalid SHA-256d proof of work".into()
+                            } else {
+                                "consensus rejection: invalid GnB-SMH proof of work".into()
+                            }),
                             drained: Vec::new(),
                             missing_bodies: Vec::new(),
                         });
@@ -4205,6 +4265,28 @@ mod tests {
         assert_eq!(unrequested_block_admission(None, 0, 100, 90), Ok(()));
         assert_eq!(unrequested_block_admission(Some(90), 0, 100, 90), Ok(()));
         assert_eq!(unrequested_block_admission(Some(89), 0, 100, 90), Err(UnrequestedLowWork));
+        // D-1: stall relief claimed against stale parents. Tip at t, block
+        // stamped t+20: a parent 30 s older claims nothing; one 400 s older
+        // claims 4 steps, the node's DAG shows none.
+        let t = 1_800_000_000u64;
+        assert_eq!(unrequested_relief_admission(t - 30, t + 20, t, true), Ok(()));
+        assert_eq!(unrequested_relief_admission(t - 280, t + 20, t, true), Ok(()), "2 steps: within the slack");
+        assert_eq!(unrequested_relief_admission(t - 340, t + 20, t, true), Err(UnrequestedStaleRelief), "3 steps");
+        assert_eq!(unrequested_relief_admission(t - 400, t + 20, t, true), Err(UnrequestedStaleRelief));
+        assert_eq!(unrequested_relief_admission(t - 400, t + 20, t, false), Ok(()), "no relief on this chain");
+        // A real stall: the node's newest block IS the parent.
+        assert_eq!(unrequested_relief_admission(t, t + 40_000, t, true), Ok(()));
+        // The node saw a block 5 minutes after the parent: the claim may
+        // exceed what it shows by the slack only.
+        assert_eq!(unrequested_relief_admission(t, t + 3_600, t + 100, true), Ok(()));
+        assert_eq!(unrequested_relief_admission(t, t + 3_600, t + 300, true), Err(UnrequestedStaleRelief));
+        // A newer tip than the block itself (the block is stamped before
+        // it): the DAG shows no step, so only the slack is allowed.
+        assert_eq!(unrequested_relief_admission(t, t + 300, t + 900, true), Ok(()), "2 steps claimed");
+        assert_eq!(unrequested_relief_admission(t, t + 360, t + 900, true), Err(UnrequestedStaleRelief), "3 steps claimed");
+        // Timestamps beyond i64 saturate; they never wrap into a small claim.
+        assert_eq!(unrequested_relief_admission(0, u64::MAX, 0, true), Ok(()));
+        assert_eq!(unrequested_relief_admission(0, u64::MAX, u64::MAX, true), Err(UnrequestedStaleRelief));
         // Below the minimum chain work: nothing, unless its own chain
         // reaches it.
         assert_eq!(unrequested_block_admission(None, 1_000, 100, 90), Err(BelowMinimumChainWork));
