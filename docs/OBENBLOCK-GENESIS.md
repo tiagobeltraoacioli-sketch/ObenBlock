@@ -121,13 +121,36 @@ pinned key hash and refuses any other key):
 python3 deploy/obenblock-launch/lib/apply_founder_key.py set . founder-pubkey.hex
 ```
 
-Until then `crates/gnb-crypto/genesis/vesting.json` holds
-`FOUNDER-PUBLIC-KEY-PENDING`, and:
+While a key file holds `FOUNDER-PUBLIC-KEY-PENDING`:
 
 - a node refuses to start ObenBlock mainnet and says why;
 - `gnb-mine-genesis --chain obenblock` refuses to mine the mainnet genesis
   (`--rehearsal` mines the template for a rehearsal only);
 - the launch kit refuses the genesis step.
+
+**State since 2026-12-22: the key is written.** Every spend on Bloch
+publishes the spender's full public key, so the key did not have to be
+printed from the keystore: it was read from a finalized transaction that
+this key signed on the Bloch L1. That key (3,745 bytes, ML-DSA-65 then
+Falcon-1024, no suite header: a key from before the suite envelope,
+SHA3-256
+`e986db5149cff7499b282a048272a09aff0af4ff40179cf4d9c1a6899987dbd5`) hashes to
+the pinned key hash, which is the whole check: a key that hashes to it is
+the founder key, wherever it was read. It was written with the kit's
+`founder-key` step. No keystore, password or secret key was used. So:
+
+- the three refusals above no longer apply: `apply_founder_key.py status .`
+  prints `set e986db5149cff7499b282a048272a09aff0af4ff`, and a second `set`
+  is refused;
+- what keeps a mainnet node from starting is the launch placeholder genesis
+  alone, and `gnb-mine-genesis --chain obenblock` is no longer refused;
+- the 36 locked outputs name the key as it is, in its raw form. A test
+  spends such an output with a raw test key opened from a keystore of the
+  same layout (`node/tests/obb_founder_vesting.rs`);
+- **still owed before the genesis:** the owner's offline `keycheck` of his
+  keystore on the final binary, as described above. The public key proves
+  which key the outputs are locked to; only `keycheck` proves that this
+  software opens the keystore and signs with that key.
 
 Supplying the key changes neither the genesis text nor any constant: the
 genesis id depends on the key hash, which is already fixed. Nobody but the

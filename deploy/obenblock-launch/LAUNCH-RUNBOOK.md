@@ -122,6 +122,17 @@ rotation of step 8.
    Commit the file it names. Until this is done the genesis step, the
    build step and a mainnet node all refuse (docs/OBENBLOCK-GENESIS.md,
    "Founder key"). The rehearsal below runs either way.
+
+   **Done on 2026-12-22**, without the keystore: the key was read from a
+   finalized transaction it signed on the Bloch L1 (a spend publishes the
+   full public key) and written with this step; `./obb-launch.sh preflight`
+   prints `founder key in source: set e986db51…f4ff`, and a second
+   `founder-key` is refused. So this step is not repeated at launch. What
+   remains of it, and is the owner's alone, is the offline `keycheck` above,
+   on the final binary and before the genesis: it is the only proof that
+   this software opens the keystore and signs with that key. With the key
+   written, step 5 of `rehearse-regtest.sh` (a node booting on the
+   rehearsal mainnet genesis) is no longer skipped; it has not run yet.
 5. Rehearse the genesis step. It runs on a scratch copy at the documented
    rehearsal time and never touches `SRC_DIR`:
 

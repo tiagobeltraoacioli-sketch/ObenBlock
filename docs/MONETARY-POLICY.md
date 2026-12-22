@@ -91,8 +91,9 @@ consensus constant `OBB_MAINNET_FOUNDER_KEY_HASH`, and the genesis text
 states it, so the genesis block id commits to it. A timelocked output is a
 spend policy, and a policy holds the full public key, so the tree also needs
 the public key itself: `crates/gnb-crypto/genesis/vesting.json`, checked
-against the key hash. Until the owner supplies it the file holds
-`FOUNDER-PUBLIC-KEY-PENDING` and no mainnet genesis ledger can be built
+against the key hash. The key is written since 2026-12-22, read from the
+owner's own transfer on the Bloch L1; a file that holds
+`FOUNDER-PUBLIC-KEY-PENDING` builds no ledger
 ([OBENBLOCK-GENESIS.md](OBENBLOCK-GENESIS.md), "Founder key"). Regtest
 locks the same allocation on a public test key
 (`genesis/vesting-regtest.json`). Outpoints are synthetic, like the
