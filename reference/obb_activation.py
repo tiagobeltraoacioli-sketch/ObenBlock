@@ -14,9 +14,10 @@ The rule in one paragraph. Time is cut into windows of `period_epochs`
 epochs. A deployment (one consensus change, defined by a consensus OBIP)
 names the first window that counts (`start`), the first window that no
 longer counts (`timeout`) and a delay; its id commits to all of them. A
-signal NAMES deployments: the 32-byte signal field of a coinbase commitment,
-and of the statement a witness signs once per epoch, holds up to two 16-byte
-tags, each the first 16 bytes of a deployment id. Window w counts for a
+signal NAMES deployments: the 64-byte signal field of a coinbase commitment,
+and of the statement a witness signs once per epoch, holds up to two 32-byte
+tags, each a whole deployment id (no truncation: two definitions answer to
+the same signal only if the hash itself collides). Window w counts for a
 deployment when `start <= w < timeout`. The window passes for it when BOTH
 hold over that same window:
 
@@ -35,6 +36,16 @@ passing window locks the deployment in; it becomes active `delay` windows
 after the decision, at an epoch opening. A deployment whose last counting
 window is decided without a pass has failed. Nothing else changes a state:
 no key, no height written in a release, no vote of anyone else.
+
+What the id binds. A deployment carries a mandatory 32-byte `spec_hash`:
+for a proposal with deployment parameters, the tagged hash of the canonical
+byte encoding of its "Deployment parameters" block; for a proposal without
+parameters, the tagged hash of the bytes of the proposal file at the
+revision the deployment table names. It is part of the id, so two
+definitions that differ in one parameter, or in the text, have different
+ids, different signal tags and different rule-set ids: signals for one
+never count for the other, and a node that has the other one sees a change
+it cannot read.
 
 What activation does. `rules_id` names the rule set in force at a height
 (the chain and the ids of the active deployments). Every block commits to
@@ -100,9 +111,11 @@ VECTOR_FILE = Path(__file__).resolve().parent / "obb_activation_vectors.json"
 SIGNAL_SLOTS = 2
 """Deployments one block, or one statement, can name."""
 
-SIGNAL_TAG_BYTES = 16
-"""A deployment is named by the first 16 bytes of its id: 128 bits against a
-second definition made to answer to the same signals."""
+SIGNAL_TAG_BYTES = 32
+"""A deployment is named by its whole id. A 16-byte prefix (the width until
+2026-12-22) left about 2^64 tries to whoever writes both definitions of a
+pair; with the whole tagged hash, two definitions that answer to one signal
+are a collision of SHA-256 itself. Nothing shorter is compared anywhere."""
 
 SIGNAL_BYTES = SIGNAL_SLOTS * SIGNAL_TAG_BYTES
 """Width of the signal field (coinbase commitment and epoch statement)."""
@@ -148,6 +161,10 @@ TAG_DEPLOYMENT = b"OBB/activation/deployment"
 TAG_RULES = b"OBB/activation/rules"
 TAG_VOTE_CONFIG = b"OBB/activation/vote-config"
 TAG_TEST = b"OBB/activation/test-tag"
+TAG_SPEC_PARAMS = b"OBB/activation/spec/params"
+TAG_SPEC_TEXT = b"OBB/activation/spec/text"
+TAG_EYE = b"OBB/activation/eye"
+SPEC_HASH_BYTES = 32
 
 
 class ActivationError(ValueError):
@@ -197,6 +214,100 @@ def u32(v: int) -> bytes:
 
 def u64(v: int) -> bytes:
     return v.to_bytes(8, "little")
+
+
+# ── What a deployment's id binds: the specification hash ─────────────────────
+#
+# A proposal that carries parameters (a key, a script, a limit, a table)
+# defines the byte encoding of its "Deployment parameters" block. The framing
+# rules are the same for every proposal:
+#
+#   block = u8(version) ‖ field_1 ‖ ... ‖ field_n
+#
+#   - the version of the encoding comes first, 1 to 255; another encoding is
+#     another version, and so another hash;
+#   - the fields come in the order the proposal lists them, every one of them
+#     always present: there is no optional field, and "no value" is a value
+#     the proposal spells out (a zero, an empty string, an empty list);
+#   - an integer has the width the proposal states, little-endian;
+#   - a byte string of fixed width is its bytes; one of variable length is
+#     its length (u16 unless the proposal states u32) and then its bytes;
+#   - a list is its count and then its items in the order that the proposal
+#     gives a meaning to; a set is its count and then its items in ascending
+#     byte order, and an item twice is not a set;
+#   - nothing else: no padding, no trailing byte, no text outside ASCII. One
+#     value has one encoding, and a decoder refuses every other.
+#
+# The functions below are that framing. What the fields ARE is each
+# proposal's own section, with its own test vector.
+
+
+def f_uint(v: int, width: int) -> bytes:
+    """An unsigned integer of the stated width in bytes, little-endian."""
+    if width not in (1, 2, 4, 8, 16, 32) or isinstance(v, bool) or not isinstance(v, int) \
+            or not 0 <= v < 1 << (8 * width):
+        raise ActivationError("spec-field")
+    return v.to_bytes(width, "little")
+
+
+def f_fixed(b: bytes, n: int) -> bytes:
+    """A byte string whose width the proposal fixes: the bytes, no length."""
+    if not isinstance(b, (bytes, bytearray)) or len(b) != n:
+        raise ActivationError("spec-field")
+    return bytes(b)
+
+
+def f_var(b: bytes, len_width: int = 2) -> bytes:
+    """A byte string of variable length: its length, then its bytes."""
+    if not isinstance(b, (bytes, bytearray)):
+        raise ActivationError("spec-field")
+    return f_uint(len(b), len_width) + bytes(b)
+
+
+def f_list(items: Sequence[bytes], count_width: int = 2) -> bytes:
+    """A list whose order has a meaning: the count, then the encoded items
+    in the order given."""
+    return f_uint(len(items), count_width) + b"".join(f_fixed(x, len(x)) for x in items)
+
+
+def f_set(items: Sequence[bytes], count_width: int = 2) -> bytes:
+    """A set: the count, then the encoded items in ascending byte order."""
+    if len(set(items)) != len(items):
+        raise ActivationError("spec-duplicate")
+    return f_list(sorted(items), count_width)
+
+
+def params_block(version: int, fields: Sequence[bytes]) -> bytes:
+    """u8(version) ‖ field_1 ‖ ... ‖ field_n."""
+    if isinstance(version, bool) or not isinstance(version, int) or not 1 <= version <= 255:
+        raise ActivationError("spec-version")
+    return u8(version) + b"".join(f_fixed(x, len(x)) for x in fields)
+
+
+def spec_hash_params(block: bytes) -> bytes:
+    """`spec_hash` of a proposal WITH deployment parameters: the tagged hash
+    of the canonical encoding of its "Deployment parameters" block. It binds
+    every parameter the rule reads; it does not bind the prose around them."""
+    if not isinstance(block, (bytes, bytearray)) or len(block) < 1 or block[0] == 0:
+        raise ActivationError("spec-version")
+    return tagged(TAG_SPEC_PARAMS, bytes(block))
+
+
+def spec_hash_text(text: bytes) -> bytes:
+    """`spec_hash` of a proposal WITHOUT parameters: the tagged hash of the
+    bytes of the proposal file at the revision the deployment table names.
+    The bytes as stored, with no normalisation."""
+    if not isinstance(text, (bytes, bytearray)) or len(text) == 0:
+        raise ActivationError("spec-text")
+    return tagged(TAG_SPEC_TEXT, bytes(text))
+
+
+def check_spec_hash(h: bytes) -> bytes:
+    """Mandatory: 32 bytes, and never the all-zero value (a placeholder is
+    not a specification)."""
+    if not isinstance(h, (bytes, bytearray)) or len(h) != SPEC_HASH_BYTES or bytes(h) == bytes(SPEC_HASH_BYTES):
+        raise ActivationError("deployment-spec")
+    return bytes(h)
 
 
 # ── Heights ──────────────────────────────────────────────────────────────────
@@ -300,7 +411,7 @@ class Statement:
     """One included epoch statement of a witness, as far as the tally reads
     it (confirmations design: one per witness and epoch, signed by the key
     that holds the weight, valid only in a block of its own epoch). `key` is
-    the witness key id, `signal` the signed 32-byte activation signal,
+    the witness key id, `signal` the signed 64-byte activation signal,
     `included_height` the height of the block that carries it. Its epoch is
     the epoch entry it is listed under."""
     key: str
@@ -522,6 +633,7 @@ class Deployment:
     start: int     # first window that counts
     timeout: int   # first window that no longer counts
     delay: int     # windows between the lock-in decision and activation
+    spec_hash: bytes   # 32 bytes, mandatory: the parameters block or the proposal text (spec_hash_*)
 
 
 def check_deployment(p: Dict[str, int], d: Deployment) -> Deployment:
@@ -541,21 +653,56 @@ def check_deployment(p: Dict[str, int], d: Deployment) -> Deployment:
         raise ActivationError("deployment-delay")
     if d.timeout + d.delay >= 1 << 32:
         raise ActivationError("deployment-range")
+    check_spec_hash(d.spec_hash)
     return d
 
 
-def deployment_id(p: Dict[str, int], d: Deployment) -> bytes:
-    """What identifies a deployment: the chain and every field of it."""
+def deployment_message(p: Dict[str, int], d: Deployment) -> bytes:
+    """The bytes the id is the tagged hash of: the chain, every field of the
+    deployment, and the hash of what it specifies. The name is
+    length-prefixed and every other field has a fixed width, so the message
+    has one reading (`parse_deployment_message` is its inverse): two
+    different definitions never have the same message."""
     check_deployment(p, d)
     name = d.name.encode("ascii")
-    return tagged(TAG_DEPLOYMENT, u32(p["chain_id"]) + u32(d.obip) + u64(d.start) + u64(d.timeout)
-                  + u64(d.delay) + u8(len(name)) + name)
+    return (u32(p["chain_id"]) + u32(d.obip) + u64(d.start) + u64(d.timeout) + u64(d.delay)
+            + u8(len(name)) + name + check_spec_hash(d.spec_hash))
+
+
+def parse_deployment_message(msg: bytes) -> Tuple[int, Deployment]:
+    """(chain id, deployment) of a message, or `deployment-message` if the
+    bytes are not exactly one. It exists to show that the message decides
+    the definition; no rule calls it."""
+    fixed = 4 + 4 + 8 + 8 + 8 + 1
+    if not isinstance(msg, (bytes, bytearray)) or len(msg) < fixed:
+        raise ActivationError("deployment-message")
+    msg = bytes(msg)
+    n = msg[fixed - 1]
+    if len(msg) != fixed + n + SPEC_HASH_BYTES:
+        raise ActivationError("deployment-message")
+    le = lambda lo, hi: int.from_bytes(msg[lo:hi], "little")  # noqa: E731
+    try:
+        name = msg[fixed:fixed + n].decode("ascii")
+    except UnicodeDecodeError:
+        raise ActivationError("deployment-message") from None
+    return le(0, 4), Deployment(le(4, 8), name, le(8, 16), le(16, 24), le(24, 32), msg[fixed + n:])
+
+
+def deployment_id(p: Dict[str, int], d: Deployment) -> bytes:
+    """What identifies a deployment: the tagged hash of its message."""
+    return tagged(TAG_DEPLOYMENT, deployment_message(p, d))
 
 
 def signal_tag(p: Dict[str, int], d: Deployment) -> bytes:
-    """What a signal for the deployment carries: the first 16 bytes of its
-    id. A deployment whose tag would be the empty slot is not valid."""
-    tag = deployment_id(p, d)[:SIGNAL_TAG_BYTES]
+    """What a signal for the deployment carries: its id, all 32 bytes of it.
+    BY CONSTRUCTION two definitions have the same tag only if their ids are
+    equal, that is, only if two different messages collide under the tagged
+    SHA-256; there is no shorter value that a second definition could be
+    made to match. A deployment whose tag would be the empty slot is not
+    valid."""
+    tag = deployment_id(p, d)
+    if len(tag) != SIGNAL_TAG_BYTES:
+        raise ActivationError("deployment-tag")
     if tag == EMPTY_SLOT:
         raise ActivationError("deployment-tag")
     return tag
@@ -571,7 +718,8 @@ def check_table(p: Dict[str, int], table: Sequence[Deployment]) -> None:
     """A node's deployment table: valid entries, distinct names, distinct
     tags, and never more entries counting in one window than a signal field
     can name. One OBIP may appear twice (a second attempt after a failure,
-    under another name)."""
+    under another name). A table never holds one name under two
+    specifications: a node enforces one definition of a deployment."""
     for d in table:
         check_deployment(p, d)
     if len({d.name for d in table}) != len(table):
@@ -734,6 +882,88 @@ def signal_for(p: Dict[str, int], table: Sequence[Deployment], decided: Sequence
     return encode_signal(tags)
 
 
+OPT_IN_SEPARATOR = ":"
+_HEX = "0123456789abcdef"
+
+
+def opt_in_string(p: Dict[str, int], d: Deployment) -> str:
+    """What an operator gives the node to opt in: `<name>:<tag>`, the tag as
+    64 lower-case hexadecimal characters. The whole tag, always."""
+    return d.name + OPT_IN_SEPARATOR + signal_tag(p, d).hex()
+
+
+def parse_opt_in(text: str) -> Tuple[str, bytes]:
+    """(name, tag) of an opt-in string, for `pinned_opt_ins`. Refused
+    (`opt-in-form`): a bare name, a tag that is not exactly 64 lower-case
+    hexadecimal characters (so: a prefix of a tag, the 32 characters of the
+    former width, upper case, the word for the eye), an empty name. The node
+    compares all 32 bytes; nothing shorter is ever accepted as a tag."""
+    if not isinstance(text, str) or text.count(OPT_IN_SEPARATOR) != 1:
+        raise ActivationError("opt-in-form")
+    name, tag_hex = text.split(OPT_IN_SEPARATOR)
+    if not 1 <= len(name) <= 32 or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in name):
+        raise ActivationError("opt-in-form")
+    if len(tag_hex) != 2 * SIGNAL_TAG_BYTES or any(c not in _HEX for c in tag_hex):
+        raise ActivationError("opt-in-form")
+    tag = bytes.fromhex(tag_hex)
+    if tag == EMPTY_SLOT:
+        raise ActivationError("opt-in-form")
+    return name, tag
+
+
+_PROQUINT_CONSONANTS = "bdfghjklmnprstvz"
+_PROQUINT_VOWELS = "aiou"
+
+
+def proquint(data: bytes) -> str:
+    """Pronounceable words for bytes, five letters for every 16 bits, most
+    significant first (the "proquint" encoding: 0x7f000001 is
+    "lusab-babad")."""
+    if not isinstance(data, (bytes, bytearray)) or len(data) == 0 or len(data) % 2:
+        raise ActivationError("proquint-width")
+    words = []
+    for i in range(0, len(data), 2):
+        v = int.from_bytes(data[i:i + 2], "big")
+        words.append(_PROQUINT_CONSONANTS[(v >> 12) & 15] + _PROQUINT_VOWELS[(v >> 10) & 3]
+                     + _PROQUINT_CONSONANTS[(v >> 6) & 15] + _PROQUINT_VOWELS[(v >> 4) & 3]
+                     + _PROQUINT_CONSONANTS[v & 15])
+    return "-".join(words)
+
+
+def eye_word(tag: bytes) -> str:
+    """Two short words shown beside a tag, FOR THE EYE ONLY: a person who
+    reads a tag aloud, or looks at two screens, notices a wrong or cut tag
+    at a glance. 32 bits of a tagged hash of the tag, so it is no part of
+    the tag and changes entirely when one bit of the tag changes. It is not
+    a security value: two tags with the same word are found in seconds
+    (about 2^16 tries for any pair, 2^32 for a given one). No function here
+    takes it as input, and a node never matches on it."""
+    return proquint(tagged(TAG_EYE, check_tag(tag))[:4])
+
+
+def pinned_opt_ins(p: Dict[str, int], table: Sequence[Deployment],
+                   pins: Iterable[Tuple[str, bytes]]) -> Tuple[List[str], List[Tuple[str, bytes]]]:
+    """The operator's opt-ins, each recorded as (name, tag): the definition
+    the operator read when opting in. Returns the names whose table entry
+    still has that tag, for `signal_for`, and the pins that match nothing:
+    the name is unknown, or the table has it under another tag because the
+    software now carries other dates or another specification. A pin that
+    matches nothing signals nothing and is reported; it is never moved to
+    the new definition, so software that redefines a deployment under the
+    same name collects no signal its operators did not give. The comparison
+    is of the whole tag, 32 bytes: a tag that agrees with the table's in its
+    first 16 bytes, or in 31, is another tag."""
+    check_table(p, table)
+    by_name = {d.name: signal_tag(p, d) for d in table}
+    names, moved = set(), []
+    for name, tag in pins:
+        if by_name.get(name) == check_tag(tag):
+            names.add(name)
+        else:
+            moved.append((name, bytes(tag)))
+    return sorted(names), moved
+
+
 # ── A change the node cannot read ────────────────────────────────────────────
 
 
@@ -778,6 +1008,77 @@ def accepts_height(p: Dict[str, int], table: Sequence[Deployment], decided: Sequ
 # ── Vectors ──────────────────────────────────────────────────────────────────
 
 
+# ── Sizes that follow from the width of the signal field ─────────────────────
+#
+# Not rules of this mechanism. The layout of the coinbase commitment belongs
+# to the confirmations design (its section 3.3) and the limits to the node
+# (read on obenblock/relaunch-20261222 at c82758f; file and line in
+# docs/DESIGN-obenblock-activation.md, section 2.5). They are restated here
+# so that the numbers of section 2.4 are computed and not typed.
+
+COINBASE_BASE_BYTES = 8 + 8 + 32 + 32
+"""Tag, height, parents commitment, body commitment
+(`core/block_rules.rs`, COINBASE_COMMITMENT_LEN)."""
+LEDGER_FIELDS_BYTES = 8 + 8 + 32 + 32 + 32
+"""`"OBB-LG01"`, chain_pos, history_root, state_root, conf_commitment."""
+SIGNAL_OFFSET = COINBASE_BASE_BYTES + LEDGER_FIELDS_BYTES
+HEADER_JOB_EXTRA_BYTES = 5 + 8
+"""What the node's own header job appends: `/obb/` and the extranonce
+(`node/src/mining/sha256d.rs`, COINBASE_TAG and EXTRANONCE_LEN)."""
+MAX_SCRIPT_SIG_BYTES = 1 + 4 + (3 + 7 * (4 + 8192) + 8) + 1 + 7 * (1 + 4 + 8192) + 2 + 2 * 32
+"""`core::MAX_SCRIPT_SIG_LEN` = `policy::MAX_POLICY_WITNESS_LEN`."""
+COINBASE_RESERVE_BYTES = 1_000
+"""`template::EXTERNAL_COINBASE_RESERVE`: the whole coinbase of a template,
+with one output of at most COINBASE_MAX_SPK_BYTES."""
+COINBASE_MAX_SPK_BYTES = 64
+
+
+def compact_size_len(n: int) -> int:
+    """Bytes of the length prefix the wire encoding writes (`write_varint`)."""
+    return 1 if n < 0xFD else 3 if n <= 0xFFFF else 5 if n <= 0xFFFF_FFFF else 9
+
+
+def widest_coinbase_bytes(script_sig_len: int, spk_len: int = COINBASE_MAX_SPK_BYTES) -> int:
+    """`template::widest_coinbase_size`: one input, one output, on the wire."""
+    return (4 + 1 + 32 + 4 + compact_size_len(script_sig_len) + script_sig_len + 4
+            + 1 + 8 + compact_size_len(spk_len) + spk_len + 4)
+
+
+def max_miner_bytes(commitment_len: int, reserve: int = COINBASE_RESERVE_BYTES) -> int:
+    """`template::external_coinbase_max_extra`: the most bytes a miner may
+    append after the commitment (`max_coinbase_extra_bytes`). 0 when the
+    commitment alone does not fit."""
+    if widest_coinbase_bytes(commitment_len) > reserve:
+        return 0
+    lo, hi = 0, max(0, MAX_SCRIPT_SIG_BYTES - commitment_len)
+    while lo < hi:                      # the size is monotone in the length
+        mid = lo + (hi - lo + 1) // 2
+        if widest_coinbase_bytes(commitment_len + mid) <= reserve:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
+def sizes(signal_bytes: int = SIGNAL_BYTES) -> Dict[str, int]:
+    """Every size that depends on the width of the signal field."""
+    commitment = SIGNAL_OFFSET + signal_bytes
+    job_script_sig = commitment + HEADER_JOB_EXTRA_BYTES
+    return {
+        "signal_bytes": signal_bytes,
+        "signal_offset": SIGNAL_OFFSET,
+        "coinbase_commitment_bytes": commitment,
+        "ledger_extension_bytes": commitment - COINBASE_BASE_BYTES,
+        "miner_bytes_offset": commitment,
+        "min_script_sig_bytes": commitment,
+        "max_miner_bytes": max_miner_bytes(commitment),
+        "header_job_script_sig_bytes": job_script_sig,
+        "header_job_script_sig_length_prefix_bytes": compact_size_len(job_script_sig),
+        "header_job_coinb1_bytes": 4 + 1 + 32 + 4 + compact_size_len(job_script_sig) + commitment + 5,
+        "statement_signal_bytes": signal_bytes,
+    }
+
+
 def demo_tag(label: str) -> bytes:
     """A tag for vectors and tests that is the tag of no deployment."""
     return tagged(TAG_TEST, label.encode("ascii"))[:SIGNAL_TAG_BYTES]
@@ -787,8 +1088,21 @@ def sig(*tags: bytes) -> bytes:
     return encode_signal(tags)
 
 
+def demo_spec(label: str) -> bytes:
+    """A specification hash for vectors and tests (the text form)."""
+    return spec_hash_text(("demo proposal text: " + label).encode("ascii"))
+
+
+DEMO_SPEC = demo_spec("example")
+
+
 def _dep_json(d: Deployment) -> dict:
-    return {"obip": d.obip, "name": d.name, "start": d.start, "timeout": d.timeout, "delay": d.delay}
+    return {"obip": d.obip, "name": d.name, "start": d.start, "timeout": d.timeout, "delay": d.delay,
+            "spec_hash": d.spec_hash.hex()}
+
+
+def dep_from_json(j: dict) -> Deployment:
+    return Deployment(j["obip"], j["name"], j["start"], j["timeout"], j["delay"], bytes.fromhex(j["spec_hash"]))
 
 
 def _state_json(s: State) -> dict:
@@ -819,7 +1133,7 @@ def height_cases() -> list:
 
 
 def field_cases() -> dict:
-    """The signal field: any 32 bytes are valid; what they name."""
+    """The signal field: any 64 bytes are valid; what they name."""
     one, two, three = demo_tag("one"), demo_tag("two"), demo_tag("three")
     lo, hi = sorted((one, two))
     fields = [("no signal", NO_SIGNAL), ("one tag", sig(one)), ("two tags, as a node writes them", sig(one, two)),
@@ -829,7 +1143,11 @@ def field_cases() -> dict:
     for label, fn in (("three tags do not fit", lambda: encode_signal([one, two, three])),
                       ("the empty slot is not a tag", lambda: encode_signal([EMPTY_SLOT])),
                       ("a field of 31 bytes", lambda: signal_tags(bytes(31))),
-                      ("a field of 4 bytes", lambda: signal_tags(bytes(4)))):
+                      ("a field of 4 bytes", lambda: signal_tags(bytes(4))),
+                      ("a field of 32 bytes, the width before the whole-id tag", lambda: signal_tags(bytes(32))),
+                      ("a field of 63 bytes", lambda: signal_tags(bytes(63))),
+                      ("a field of 65 bytes", lambda: signal_tags(bytes(65))),
+                      ("a tag of 16 bytes, the width before", lambda: encode_signal([one[:16]]))):
         try:
             fn()
             got = None
@@ -1025,18 +1343,21 @@ def config_cases() -> list:
 
 def deployment_cases() -> dict:
     p = PARAMS["mainnet"]
-    good = [Deployment(18, "example-a", 4, 8, 1), Deployment(19, "example-b", 10, 62, 26),
-            Deployment(20, "example-c", 9, 13, 2)]
+    good = [Deployment(18, "example-a", 4, 8, 1, DEMO_SPEC), Deployment(19, "example-b", 10, 62, 26, DEMO_SPEC),
+            Deployment(20, "example-c", 9, 13, 2, DEMO_SPEC)]
     bad = [
-        (Deployment(1, "process", 4, 8, 1), "deployment-obip"),
-        (Deployment(18, "", 4, 8, 1), "deployment-name"),
-        (Deployment(18, "Upper", 4, 8, 1), "deployment-name"),
-        (Deployment(18, "a" * 33, 4, 8, 1), "deployment-name"),
-        (Deployment(18, "x", 3, 8, 1), "deployment-quiet"),
-        (Deployment(18, "x", 4, 7, 1), "deployment-life"),
-        (Deployment(18, "x", 4, 57, 1), "deployment-life"),
-        (Deployment(18, "x", 4, 8, 0), "deployment-delay"),
-        (Deployment(18, "x", 4, 8, 27), "deployment-delay"),
+        (Deployment(1, "process", 4, 8, 1, DEMO_SPEC), "deployment-obip"),
+        (Deployment(18, "", 4, 8, 1, DEMO_SPEC), "deployment-name"),
+        (Deployment(18, "Upper", 4, 8, 1, DEMO_SPEC), "deployment-name"),
+        (Deployment(18, "a" * 33, 4, 8, 1, DEMO_SPEC), "deployment-name"),
+        (Deployment(18, "x", 3, 8, 1, DEMO_SPEC), "deployment-quiet"),
+        (Deployment(18, "x", 4, 7, 1, DEMO_SPEC), "deployment-life"),
+        (Deployment(18, "x", 4, 57, 1, DEMO_SPEC), "deployment-life"),
+        (Deployment(18, "x", 4, 8, 0, DEMO_SPEC), "deployment-delay"),
+        (Deployment(18, "x", 4, 8, 27, DEMO_SPEC), "deployment-delay"),
+        (Deployment(18, "x", 4, 8, 1, DEMO_SPEC[:31]), "deployment-spec"),
+        (Deployment(18, "x", 4, 8, 1, DEMO_SPEC + b"\x00"), "deployment-spec"),
+        (Deployment(18, "x", 4, 8, 1, bytes(32)), "deployment-spec"),
     ]
     rows = []
     for d, want in bad:
@@ -1051,10 +1372,12 @@ def deployment_cases() -> dict:
     for label, tab, want in [
         ("three entries, two of them counting together", good, None),
         ("three entries counting in one window: more than a signal can name",
-         [good[0], Deployment(21, "y", 4, 8, 1), Deployment(22, "z", 7, 11, 1)], "table-slots"),
+         [good[0], Deployment(21, "y", 4, 8, 1, DEMO_SPEC), Deployment(22, "z", 7, 11, 1, DEMO_SPEC)], "table-slots"),
         ("a third entry may start at the window where another ends",
-         [good[0], Deployment(21, "y", 4, 8, 1), Deployment(22, "z", 8, 12, 1)], None),
-        ("same name twice", [good[0], Deployment(21, "example-a", 9, 13, 1)], "table-name"),
+         [good[0], Deployment(21, "y", 4, 8, 1, DEMO_SPEC), Deployment(22, "z", 8, 12, 1, DEMO_SPEC)], None),
+        ("same name twice", [good[0], Deployment(21, "example-a", 9, 13, 1, DEMO_SPEC)], "table-name"),
+        ("one definition under two specifications",
+         [good[0], Deployment(18, "example-a", 4, 8, 1, demo_spec("another text"))], "table-name"),
     ]:
         try:
             check_table(p, tab)
@@ -1141,8 +1464,8 @@ def _timeline(label: str, d: Deployment, marks: str, net: str = "mainnet", late:
 
 
 def timeline_cases() -> list:
-    a = Deployment(18, "example-a", 4, 8, 1)
-    slow = Deployment(19, "example-b", 4, 8, 3)
+    a = Deployment(18, "example-a", 4, 8, 1, DEMO_SPEC)
+    slow = Deployment(19, "example-b", 4, 8, 3, DEMO_SPEC)
     n = window_blocks(PARAMS["mainnet"])
     return [
         _timeline("defined, started, locked in at the first counting window, active one window later", a, "....P....."),
@@ -1155,7 +1478,7 @@ def timeline_cases() -> list:
         _timeline("a delay of three windows", slow, ".....P......"),
         _timeline("after lock-in, later passing windows change nothing", a, "....PPPPPP"),
         _timeline("after lock-in, silence does not undo it", a, "....P" + "mw..."),
-        _timeline("regtest clock", Deployment(18, "example-a", 1, 5, 1), ".P....", "regtest"),
+        _timeline("regtest clock", Deployment(18, "example-a", 1, 5, 1, DEMO_SPEC), ".P....", "regtest"),
         # Late decisions (review finding A-3).
         _timeline("the passing window is decided one block late: active one epoch later than on time", a, "....P.....",
                   late={4: 1}),
@@ -1173,7 +1496,7 @@ def timeline_cases() -> list:
 def signal_cases() -> list:
     """What a node signals: nothing unless its operator opted in by name."""
     p = PARAMS["mainnet"]
-    a, b = Deployment(18, "example-a", 4, 8, 1), Deployment(19, "example-b", 5, 9, 1)
+    a, b = Deployment(18, "example-a", 4, 8, 1, DEMO_SPEC), Deployment(19, "example-b", 5, 9, 1, DEMO_SPEC)
     table = [a, b]
     n, wt = window_blocks(p), 9_000_000
     ta = signal_tag(p, a)
@@ -1201,7 +1524,7 @@ def vote_cases() -> dict:
     """What blocks commit to and votes sign around an activation (mainnet).
     example-a locks in at window 4, on time: it is active from epoch 338."""
     p = PARAMS["mainnet"]
-    a = Deployment(18, "example-a", 4, 8, 1)
+    a = Deployment(18, "example-a", 4, 8, 1, DEMO_SPEC)
     n, wt = window_blocks(p), 9_000_000
     ta = signal_tag(p, a)
     decided = on_time(p, [tally_for(ta, 0, n, 0, wt)] * 4 + [tally_for(ta, n, n, wt, wt)] + [tally_for(ta, 0, n, 0, wt)] * 2)
@@ -1230,7 +1553,7 @@ def vote_cases() -> dict:
 def halt_cases() -> list:
     """The node rule for a tag it cannot read (mainnet)."""
     p = PARAMS["mainnet"]
-    a = Deployment(18, "example-a", 4, 8, 1)
+    a = Deployment(18, "example-a", 4, 8, 1, DEMO_SPEC)
     n, wt = window_blocks(p), 9_000_000
     ta, nine = signal_tag(p, a), demo_tag("nine")
     none = tally_for(ta, 0, n, 0, wt)
@@ -1262,21 +1585,151 @@ def halt_cases() -> list:
     return out
 
 
+def demo_params_block(threshold: int = 2) -> Tuple[List[dict], bytes]:
+    """An illustration of the framing rules, NOT a proposal: a limit, a
+    script, a set of three keys and how many of them must sign."""
+    keys = [sha256(b"demo attestor key %d" % i) for i in (1, 2, 3)]
+    script = b"\x51\x20" + sha256(b"demo vault script")
+    fields = [
+        ("limit", "u64", f_uint(1_000_000, 8)),
+        ("vault_script", "byte string, u16 length", f_var(script)),
+        ("attestor_keys", "set of 32-byte keys, u16 count", f_set(keys)),
+        ("threshold", "u8", f_uint(threshold, 1)),
+    ]
+    block = params_block(1, [enc for _, _, enc in fields])
+    return [{"name": n, "type": ty, "encoded": enc.hex()} for n, ty, enc in fields], block
+
+
+def spec_cases() -> dict:
+    """The specification hash, and two deployments that differ in nothing else."""
+    p = PARAMS["mainnet"]
+    fields, block = demo_params_block()
+    _, other = demo_params_block(threshold=3)
+    text = b"# OBIP-99: an example without parameters\n\nThe rule, in words.\n"
+    a = Deployment(18, "example-a", 4, 8, 1, spec_hash_params(block))
+    b = Deployment(18, "example-a", 4, 8, 1, spec_hash_params(other))
+    n, wt = window_blocks(p), 9_000_000
+    ta, tb = signal_tag(p, a), signal_tag(p, b)
+    none = tally_for(ta, 0, n, 0, wt)
+    decided = on_time(p, [none] * 4 + [tally_for(ta, n, n, wt, wt)] + [none] * 4)   # window 4 passes for a
+    act = activation_height(p, a, decision_height(p, 4))
+    halt = halt_height(p, [b], decided)
+    long_after = decision_height(p, 9)
+
+    def twin(d):
+        return {"deployment": _dep_json(d), "id": deployment_id(p, d).hex(), "tag": signal_tag(p, d).hex(),
+                "rules_id_when_active": rules_id(p, [d]).hex()}
+
+    def pins_json(table):
+        names, moved = pinned_opt_ins(p, table, [("example-a", ta)])
+        return {"signals_for": names, "moved": [[name, tag.hex()] for name, tag in moved],
+                "signal_in_window_4": signal_for(p, table, [], window_first_height(p, 4), names).hex()}
+
+    return {
+        "tags": {"params": TAG_SPEC_PARAMS.decode(), "text": TAG_SPEC_TEXT.decode()},
+        "params_example": {"note": "an illustration of the framing rules, not a proposal", "version": 1,
+                           "fields": fields, "block": block.hex(), "spec_hash": spec_hash_params(block).hex()},
+        "text_example": {"bytes": text.hex(), "spec_hash": spec_hash_text(text).hex()},
+        "same_bytes_two_kinds": {"bytes": block.hex(), "as_params": spec_hash_params(block).hex(),
+                                 "as_text": spec_hash_text(block).hex()},
+        "twins": {
+            "note": "two deployments that differ only in spec_hash: the example block with threshold 2 (a) and 3 (b)",
+            "params": "mainnet",
+            "a": twin(a), "b": twin(b),
+            "window_4": "every blue block and every unit of witness weight names the tag of a",
+            "state_long_after": {"node with a": state_at(p, a, decided, long_after).name,
+                                 "node with b": state_at(p, b, decided, long_after).name},
+            "node_with_a": {"activation_height": act, "halt_height": halt_height(p, [a], decided),
+                            "rules_id_at_activation": rules_id_at(p, [a], decided, act).hex()},
+            "node_with_b": {"unknown_passes": [{"window": w, "tag": tag.hex(), "halt_height": h}
+                                               for w, tag, h in unknown_passes(p, [b], decided)],
+                            "halt_height": halt,
+                            "accepts_below_the_halt": accepts_height(p, [b], decided, halt - 1),
+                            "accepts_at_the_halt": accepts_height(p, [b], decided, halt),
+                            "accepts_at_the_halt_after_acknowledging": accepts_height(p, [b], decided, halt, [ta]),
+                            "rules_id_at_activation": rules_id_at(p, [b], decided, act).hex()},
+            "opt_in_recorded_for_a": {"pin": ["example-a", ta.hex()], "node with a": pins_json([a]),
+                                      "node with b": pins_json([b])},
+        },
+    }
+
+
+def tag_cases() -> dict:
+    """The tag is the whole id: what a prefix match is worth, the opt-in
+    string, the word for the eye, and the sizes that follow."""
+    p = PARAMS["mainnet"]
+    a = Deployment(18, "example-a", 4, 8, 1, DEMO_SPEC)
+    ta = signal_tag(p, a)
+    near16 = ta[:16] + tagged(TAG_TEST, b"another second half")[:16]
+    near31 = ta[:31] + bytes([ta[31] ^ 1])
+    n, wt = window_blocks(p), 9_000_000
+    long_after = decision_height(p, 9)
+
+    def everything_names(tag):
+        none = tally_for(tag, 0, n, 0, wt)
+        decided = on_time(p, [none] * 4 + [tally_for(tag, n, n, wt, wt)] + [none] * 4)
+        return {"tag": tag.hex(), "state_of_the_deployment_long_after": state_at(p, a, decided, long_after).name,
+                "unknown_passes": [{"window": w, "tag": x.hex(), "halt_height": h}
+                                   for w, x, h in unknown_passes(p, [a], decided)],
+                "halt_height": halt_height(p, [a], decided),
+                "opt_in_with_this_tag_signals_for": pinned_opt_ins(p, [a], [(a.name, tag)])[0]}
+
+    good = opt_in_string(p, a)
+    refused = []
+    for label, text in (("a bare name", a.name), ("the first 16 bytes of the tag", a.name + ":" + ta.hex()[:32]),
+                        ("63 characters", good[:-1]), ("65 characters", good + "0"),
+                        ("upper case", a.name + ":" + ta.hex().upper()),
+                        ("the word for the eye in place of the tag", a.name + ":" + eye_word(ta)),
+                        ("no name", ":" + ta.hex()), ("two separators", good + ":"),
+                        ("the empty slot", a.name + ":" + EMPTY_SLOT.hex())):
+        try:
+            parse_opt_in(text)
+            got = None
+        except ActivationError as e:
+            got = e.args[0]
+        refused.append({"label": label, "text": text, "error": got})
+    return {
+        "note": "a tag is the whole deployment id: two definitions share one only if the tagged SHA-256 collides",
+        "params": "mainnet", "deployment": _dep_json(a), "message": deployment_message(p, a).hex(),
+        "id": deployment_id(p, a).hex(), "tag": ta.hex(), "opt_in": good, "eye_word": eye_word(ta),
+        "eye_word_note": "for the eye only: 32 bits, never an input, never matched on",
+        "proquint_check": {"bytes": "7f000001", "words": proquint(bytes.fromhex("7f000001"))},
+        "everything_names_the_tag": everything_names(ta),
+        "everything_names_a_tag_with_the_same_first_16_bytes": everything_names(near16),
+        "everything_names_a_tag_with_the_same_first_31_bytes": everything_names(near31),
+        "opt_in_refused": refused,
+        "sizes": {"note": "the layout is the confirmations design's and the limits are the node's; restated, "
+                          "not ruled here",
+                  "with_the_4_byte_signal_of_the_first_version": sizes(4),
+                  "at_99f91b2_two_16_byte_tags": sizes(32),
+                  "now_two_32_byte_tags": sizes(SIGNAL_BYTES),
+                  "with_the_80_byte_commitment_of_the_code_today": {
+                      "max_miner_bytes": max_miner_bytes(COINBASE_BASE_BYTES),
+                      "header_job_coinb1_bytes": 4 + 1 + 32 + 4 + 1 + COINBASE_BASE_BYTES + 5},
+                  "max_script_sig_bytes": MAX_SCRIPT_SIG_BYTES, "coinbase_reserve_bytes": COINBASE_RESERVE_BYTES},
+    }
+
+
 def generate() -> dict:
     return {
-        "format": "obb-activation-vectors-v3",
+        "format": "obb-activation-vectors-v5",
         "description": "ObenBlock activation of consensus changes (docs/DESIGN-obenblock-activation.md; "
                        "reference/obb_activation.py)",
         "constants": {"signal_slots": SIGNAL_SLOTS, "signal_tag_bytes": SIGNAL_TAG_BYTES, "signal_bytes": SIGNAL_BYTES,
                       "miner_num": MINER_NUM, "miner_den": MINER_DEN, "witness_num": WITNESS_NUM,
                       "witness_den": WITNESS_DEN, "tag_deployment": TAG_DEPLOYMENT.decode(),
                       "tag_rules": TAG_RULES.decode(), "tag_vote_config": TAG_VOTE_CONFIG.decode(),
-                      "tag_test": TAG_TEST.decode(), "params": PARAMS},
+                      "tag_test": TAG_TEST.decode(), "tag_spec_params": TAG_SPEC_PARAMS.decode(),
+                      "tag_spec_text": TAG_SPEC_TEXT.decode(), "spec_hash_bytes": SPEC_HASH_BYTES,
+                      "tag_eye": TAG_EYE.decode(), "params": PARAMS},
         "notes": ["witness weights and sums are decimal strings: a weight and the total of one configuration fit "
                   "u128, the sums over a window and the threshold products need 256-bit integers",
                   "tags and signal fields are hex; a tag absent from a tally counts 0",
                   "timeline marks: P both pass, m miners only, w witnesses only, . neither",
-                  "a checkpoint is a slot: slot c names the selected-chain block at height c - 1"],
+                  "a checkpoint is a slot: slot c names the selected-chain block at height c - 1",
+                  "every deployment carries spec_hash (hex); the example deployments use the text form over a "
+                  "demo label",
+                  "a tag is a whole deployment id, 32 bytes; a signal field is two tags, 64 bytes"],
         "heights": height_cases(),
         "fields": field_cases(),
         "thresholds": threshold_cases(),
@@ -1288,6 +1741,8 @@ def generate() -> dict:
         "signals": signal_cases(),
         "votes": vote_cases(),
         "halt": halt_cases(),
+        "spec": spec_cases(),
+        "tags": tag_cases(),
     }
 
 
@@ -1309,7 +1764,7 @@ def main() -> None:
     print(f"{len(doc['thresholds'])} thresholds, {len(doc['windows'])} windows, "
           f"{len(doc['configurations'])} configurations, "
           f"{len(doc['deployments']['valid']) + len(doc['deployments']['invalid'])} deployments, "
-          f"{len(doc['decisions'])} decisions, {len(doc['timelines'])} timelines, {len(doc['votes']['votes'])} votes, {len(doc['halt'])} halts; sha256={hashlib.sha256(contents).hexdigest()}")
+          f"{len(doc['decisions'])} decisions, {len(doc['timelines'])} timelines, {len(doc['votes']['votes'])} votes, {len(doc['halt'])} halts, {len(doc['spec'])} spec sections, {len(doc['tags'])} tag sections; sha256={hashlib.sha256(contents).hexdigest()}")
 
 
 if __name__ == "__main__":

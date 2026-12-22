@@ -108,11 +108,14 @@ update, and no address that receives a protocol fee. Checked at commit
    for a change only after its operator has asked for it by the change's
    name. Installing a release, for a security fix or for any other reason,
    is not a vote.
-3. A signal names the change it is for: a short fingerprint of the change's
-   definition (its proposal number, name, dates and delay), written in the
-   coinbase of a block or in the statement a witness signs every epoch. A
-   signal given for one definition is never counted for another, and a
-   definition written later cannot claim signals given before it.
+3. A signal names the change it is for: the fingerprint of the change's
+   definition (its proposal number, name, dates, delay, and the hash of its
+   parameters, or of its text when it has none), written in the coinbase of
+   a block or in the statement a witness signs every epoch. A signal given
+   for one definition is never counted for another, and a definition
+   written later cannot claim signals given before it. The operator opts in
+   to that fingerprint, not only to a name: if a later release carries the
+   same name with other parameters, the node stops signalling and says so.
 4. A window passes when more than half of its blocks **and** witnesses with
    more than two thirds of the witness weight signalled for the change.
 5. A window is counted once everything in it is final. If finality is slow
@@ -136,9 +139,13 @@ node on a network of its own if the change did take effect. A node never
 follows rules it cannot check, and never leaves the network without its
 operator saying so.
 
-What this does not do. The fingerprint names the definition of a change, not
-the text or the code of its rule: what a change does is what the software
-that operators install does. A party that holds more than half of the blocks
+What this does not do. The fingerprint names the definition of a change,
+with its parameters, not the code of its rule: what a change does is what
+the software that operators install does. An operator who wants to be sure
+builds the node from the published source at the release's tagged revision
+and compares the list of changes that node reports with the proposals. A
+party that holds more than half
+of the blocks
 and more than two thirds of the witness weight for 14 days is, by these
 rules, the network; it can also make every node stop and ask its operator,
 by passing a signal for a change that nobody has. How fast a newcomer with a

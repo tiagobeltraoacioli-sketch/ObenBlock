@@ -20,6 +20,7 @@ import random
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -31,7 +32,8 @@ SP = r.PARAMS["small"]
 N = r.window_blocks(P)
 L = P["epoch_len"]
 WT = 9_000_000
-A = r.Deployment(18, "example-a", 4, 8, 1)
+SPEC = r.DEMO_SPEC         # every deployment names what it specifies; the examples share one demo text
+A = r.Deployment(18, "example-a", 4, 8, 1, SPEC)
 TA = r.signal_tag(P, A)
 ONE, THREE, NINE = r.demo_tag("one"), r.demo_tag("three"), r.demo_tag("nine")
 YES, NO = r.sig(ONE), r.NO_SIGNAL
@@ -158,12 +160,13 @@ class Thresholds(unittest.TestCase):
         self.assertEqual(tl.passing_tags(), [ONE])
         self.assertFalse(tl.passes(THREE))            # witnesses only
         self.assertFalse(tl.passes(NINE))             # never named
-        for bad in (b"", bytes(16), bytes(15) + b"\x01" * 2, "one"):
+        for bad in (b"", bytes(32), bytes(31) + b"\x01" * 2, bytes(16), ONE[:16], ONE[:31], "one"):
             self.assertEqual(err(tl.passes, bad), "tag-shape")
 
     def test_malformed_tallies_are_refused(self):
         for bad in (r.Tally({ONE: N + 1}, N, {}, WT), r.Tally({}, N, {ONE: WT + 1}, WT),
-                    r.Tally({}, -1, {}, WT), r.Tally({}, N, {}, -1), r.Tally({bytes(16): 0}, N, {}, WT),
+                    r.Tally({}, -1, {}, WT), r.Tally({}, N, {}, -1), r.Tally({bytes(32): 0}, N, {}, WT),
+                    r.Tally({bytes(16): 0}, N, {}, WT), r.Tally({ONE[:16]: 0}, N, {}, WT),
                     r.Tally({}, N, {b"short": 0}, WT), r.Tally({ONE: True}, N, {}, WT),
                     r.Tally({}, 1 << 64, {}, WT)):
             with self.assertRaises(r.ActivationError):
@@ -175,10 +178,11 @@ class SignalField(unittest.TestCase):
 
     def test_every_value_of_the_field_is_valid(self):
         rng = random.Random(7)
-        for field in [bytes(32), b"\xff" * 32] + [bytes(rng.randrange(256) for _ in range(32)) for _ in range(200)]:
+        for field in [bytes(64), b"\xff" * 64] + [bytes(rng.randrange(256) for _ in range(64)) for _ in range(200)]:
             self.assertEqual(r.check_signal(field), field)
             self.assertLessEqual(len(r.signal_tags(field)), r.SIGNAL_SLOTS)
-        for bad in (bytes(31), bytes(33), bytes(4), 0, 1, "00" * 32, None):
+        for bad in (bytes(63), bytes(65), bytes(32), b"\xff" * 32, bytes(31), bytes(33), bytes(4), 0, 1, "00" * 64,
+                    "00" * 32, None):
             self.assertEqual(err(r.check_signal, bad), "signal-width")
 
     def test_what_a_field_names(self):
@@ -188,7 +192,7 @@ class SignalField(unittest.TestCase):
         self.assertEqual(r.signal_tags(hi + lo), {ONE, THREE})                 # order means nothing
         self.assertEqual(r.signal_tags(ONE + ONE), {ONE})                      # a repeated slot names once
         self.assertEqual(r.signal_tags(r.EMPTY_SLOT + ONE), {ONE})
-        self.assertEqual(r.signal_tags(b"\xff" * 32), {b"\xff" * 16})          # all ones names ONE tag, not everything
+        self.assertEqual(r.signal_tags(b"\xff" * 64), {b"\xff" * 32})          # all ones names ONE tag, not everything
 
     def test_what_a_node_writes(self):
         lo, hi = sorted((ONE, THREE))
@@ -198,17 +202,18 @@ class SignalField(unittest.TestCase):
         self.assertEqual(r.encode_signal([ONE, ONE]), ONE + r.EMPTY_SLOT)
         self.assertEqual(err(r.encode_signal, [ONE, THREE, NINE]), "signal-slots")
         self.assertEqual(err(r.encode_signal, [r.EMPTY_SLOT]), "tag-shape")
-        self.assertEqual((r.SIGNAL_SLOTS, r.SIGNAL_TAG_BYTES, r.SIGNAL_BYTES), (2, 16, 32))
+        self.assertEqual((r.SIGNAL_SLOTS, r.SIGNAL_TAG_BYTES, r.SIGNAL_BYTES), (2, 32, 64))
 
-    def test_a_tag_is_the_first_sixteen_bytes_of_the_deployment_id(self):
-        self.assertEqual(TA, r.deployment_id(P, A)[:16])
-        self.assertEqual(len(TA), 16)
+    def test_a_tag_is_the_whole_deployment_id(self):
+        self.assertEqual(TA, r.deployment_id(P, A))
+        self.assertEqual(len(TA), 32)
         # Every field of the definition moves the tag, and so does the chain.
-        tags = {TA, r.signal_tag(P, r.Deployment(19, "example-a", 4, 8, 1)), r.signal_tag(P, r.Deployment(18, "example-b", 4, 8, 1)),
-                r.signal_tag(P, r.Deployment(18, "example-a", 5, 9, 1)), r.signal_tag(P, r.Deployment(18, "example-a", 4, 9, 1)),
-                r.signal_tag(P, r.Deployment(18, "example-a", 4, 8, 2)),
+        tags = {TA, r.signal_tag(P, r.Deployment(19, "example-a", 4, 8, 1, SPEC)), r.signal_tag(P, r.Deployment(18, "example-b", 4, 8, 1, SPEC)),
+                r.signal_tag(P, r.Deployment(18, "example-a", 5, 9, 1, SPEC)), r.signal_tag(P, r.Deployment(18, "example-a", 4, 9, 1, SPEC)),
+                r.signal_tag(P, r.Deployment(18, "example-a", 4, 8, 2, SPEC)),
+                r.signal_tag(P, r.Deployment(18, "example-a", 4, 8, 1, r.demo_spec("another text"))),
                 r.signal_tag(dict(P, chain_id=r.CHAIN_OBB_REGTEST), A)}
-        self.assertEqual(len(tags), 7)
+        self.assertEqual(len(tags), 8)
         self.assertEqual(err(r.check_tags_distinct, [ONE, THREE, ONE]), "table-tag")
         r.check_tags_distinct([ONE, THREE, NINE])
 
@@ -268,7 +273,7 @@ class WitnessSignals(unittest.TestCase):
     def test_bad_inputs(self):
         for cfg in ({"a": 0}, {"a": -1}, {"a": True}, {"a": 1.5}):
             self.assertEqual(err(self.yes, [], config=cfg), "config-weight")
-        for bad in (-1, 1, True, 1.0, bytes(4), bytes(33)):
+        for bad in (-1, 1, True, 1.0, bytes(4), bytes(33), bytes(32), bytes(63), bytes(65)):
             self.assertEqual(err(self.yes, [self.s("a", bad)]), "signal-width")
 
     def test_window_tally_from_blocks_and_statements(self):
@@ -280,7 +285,7 @@ class WitnessSignals(unittest.TestCase):
             self.assertEqual(tl.witness_total, sum(sum(c.values()) for c, _ in epochs), case)
             # Recount by hand, a different way: per tag, per epoch, per key.
             for tag in (ONE, THREE):
-                names = lambda field: any(field[i:i + 16] == tag for i in (0, 16))   # noqa: E731
+                names = lambda field: any(field[i:i + 32] == tag for i in (0, 32))   # noqa: E731
                 self.assertEqual(tl.miner_yes.get(tag, 0), sum(1 for b in blocks if names(b)), case)
                 want = 0
                 for e, (cfg, sts) in zip(r.window_epochs(p, w), epochs):
@@ -477,7 +482,7 @@ class StateMachine(unittest.TestCase):
 
     def test_the_delay(self):
         for delay in (1, 2, 3, 26):
-            d = r.Deployment(18, "example-a", 4, 8, delay)
+            d = r.Deployment(18, "example-a", 4, 8, delay, SPEC)
             sts, _ = self.run_marks(d, "....P" + "." * 30)
             first_active = next(w for w, s in enumerate(sts) if s.name == "active")
             self.assertEqual(first_active, 4 + delay)
@@ -505,19 +510,19 @@ class StateMachine(unittest.TestCase):
 
     def test_started_is_announced_before_the_first_counting_window_begins(self):
         for start in range(4, 12):
-            d = r.Deployment(18, "example-a", start, start + 4, 1)
+            d = r.Deployment(18, "example-a", start, start + 4, 1, SPEC)
             sts, _ = self.run_marks(d, "." * (start + 6))
             first_started = next(w for w, s in enumerate(sts) if s.name == "started")
             self.assertEqual(first_started, start - 2)
             self.assertLess(D(first_started), r.window_first_height(P, start))
         # On the short clocks a deployment may count from window 1: it is started from genesis.
-        d = r.Deployment(18, "example-a", 1, 5, 1)
+        d = r.Deployment(18, "example-a", 1, 5, 1, SPEC)
         self.assertEqual(r.initial_state(d).name, "started")
 
     def test_against_the_second_implementation_exhaustively(self):
         # Every pass/fail pattern over 9 windows, for several deployments.
-        for d in (r.Deployment(18, "x", 4, 8, 1), r.Deployment(18, "x", 4, 8, 2), r.Deployment(18, "x", 5, 9, 1),
-                  r.Deployment(18, "x", 4, 9, 3)):
+        for d in (r.Deployment(18, "x", 4, 8, 1, SPEC), r.Deployment(18, "x", 4, 8, 2, SPEC), r.Deployment(18, "x", 5, 9, 1, SPEC),
+                  r.Deployment(18, "x", 4, 9, 3, SPEC)):
             tag = r.signal_tag(P, d)
             yes, no = t(tag, N, WT), t(tag, 0, 0)
             for bits in itertools.product((False, True), repeat=9):
@@ -528,7 +533,7 @@ class StateMachine(unittest.TestCase):
         rng = random.Random(20261222)
         for _ in range(3_000):
             start = rng.randrange(4, 12)
-            d = r.Deployment(18, "x", start, start + rng.randrange(4, 10), rng.randrange(1, 5))
+            d = r.Deployment(18, "x", start, start + rng.randrange(4, 10), rng.randrange(1, 5), SPEC)
             tag = r.signal_tag(P, d)
             kinds = [t(tag, N, WT), t(tag, N, 0), t(tag, 0, WT), t(tag, 0, 0)]
             tallies = [rng.choice(kinds) for _ in range(rng.randrange(1, 30))]
@@ -668,7 +673,7 @@ class LateDecisions(unittest.TestCase):
 
     def test_the_activation_height_of_a_late_lock_in(self):
         for delay in (1, 2, 26):
-            d = r.Deployment(18, "example-a", 4, 8, delay)
+            d = r.Deployment(18, "example-a", 4, 8, delay, SPEC)
             base = D(4)
             for late, epochs_later in ((0, 0), (1, 1), (L - 1, 1), (L, 1), (L + 1, 2), (N, 56), (N + 1, 57)):
                 h = r.activation_height(P, d, base + late)
@@ -685,7 +690,7 @@ class LateDecisions(unittest.TestCase):
         rng = random.Random(1222)
         for _ in range(2_000):
             start = rng.randrange(4, 10)
-            d = r.Deployment(18, "x", start, start + rng.randrange(4, 8), rng.randrange(1, 4))
+            d = r.Deployment(18, "x", start, start + rng.randrange(4, 8), rng.randrange(1, 4), SPEC)
             tag = r.signal_tag(P, d)
             yes, no = t(tag, N, WT), t(tag, 0, 0)
             passes = [rng.random() < 0.25 for _ in range(rng.randrange(1, 22))]
@@ -763,11 +768,11 @@ class LateDecisions(unittest.TestCase):
 class Deployments(unittest.TestCase):
     def test_bounds(self):
         r.check_deployment(P, A)
-        for d, want in ((r.Deployment(1, "x", 4, 8, 1), "deployment-obip"), (r.Deployment(18, "x", 3, 8, 1), "deployment-quiet"),
-                        (r.Deployment(18, "x", 4, 7, 1), "deployment-life"), (r.Deployment(18, "x", 4, 57, 1), "deployment-life"),
-                        (r.Deployment(18, "x", 4, 8, 0), "deployment-delay"), (r.Deployment(18, "x", 4, 8, 27), "deployment-delay"),
-                        (r.Deployment(18, "X", 4, 8, 1), "deployment-name"), (r.Deployment(18, "é", 4, 8, 1), "deployment-name"),
-                        (r.Deployment(18, 7, 4, 8, 1), "deployment-name"), (r.Deployment(18, "x", True, 8, 1), "deployment-type")):
+        for d, want in ((r.Deployment(1, "x", 4, 8, 1, SPEC), "deployment-obip"), (r.Deployment(18, "x", 3, 8, 1, SPEC), "deployment-quiet"),
+                        (r.Deployment(18, "x", 4, 7, 1, SPEC), "deployment-life"), (r.Deployment(18, "x", 4, 57, 1, SPEC), "deployment-life"),
+                        (r.Deployment(18, "x", 4, 8, 0, SPEC), "deployment-delay"), (r.Deployment(18, "x", 4, 8, 27, SPEC), "deployment-delay"),
+                        (r.Deployment(18, "X", 4, 8, 1, SPEC), "deployment-name"), (r.Deployment(18, "é", 4, 8, 1, SPEC), "deployment-name"),
+                        (r.Deployment(18, 7, 4, 8, 1, SPEC), "deployment-name"), (r.Deployment(18, "x", True, 8, 1, SPEC), "deployment-type")):
             self.assertEqual(err(r.check_deployment, P, d), want, d)
 
     def test_the_quiet_time_is_two_share_windows(self):
@@ -775,7 +780,7 @@ class Deployments(unittest.TestCase):
         self.assertEqual(P["quiet_periods"] * P["period_epochs"], 2 * g.PARAMS["obenblock"]["window_epochs"])
 
     def test_the_earliest_possible_activation(self):
-        first = r.Deployment(18, "x", P["quiet_periods"], P["quiet_periods"] + 4, 1)
+        first = r.Deployment(18, "x", P["quiet_periods"], P["quiet_periods"] + 4, 1, SPEC)
         h = r.activation_height(P, first, D(first.start))
         self.assertEqual(h, (6 * 56 + 2) * 720)                 # epoch 338
         self.assertEqual(h * 30 / 86_400, 84.5)                 # days after genesis at 30 s blocks
@@ -783,27 +788,28 @@ class Deployments(unittest.TestCase):
 
     def test_every_field_changes_the_id(self):
         base = r.deployment_id(P, A)
-        for other in (r.Deployment(19, "example-a", 4, 8, 1), r.Deployment(18, "example-b", 4, 8, 1),
-                      r.Deployment(18, "example-a", 5, 9, 1), r.Deployment(18, "example-a", 4, 9, 1),
-                      r.Deployment(18, "example-a", 4, 8, 2)):
+        for other in (r.Deployment(19, "example-a", 4, 8, 1, SPEC), r.Deployment(18, "example-b", 4, 8, 1, SPEC),
+                      r.Deployment(18, "example-a", 5, 9, 1, SPEC), r.Deployment(18, "example-a", 4, 9, 1, SPEC),
+                      r.Deployment(18, "example-a", 4, 8, 2, SPEC),
+                      r.Deployment(18, "example-a", 4, 8, 1, r.demo_spec("another text"))):
             self.assertNotEqual(r.deployment_id(P, other), base, other)
         self.assertNotEqual(r.deployment_id(dict(P, chain_id=r.CHAIN_OBB_REGTEST), A), base)
         self.assertEqual(len(base), 32)
 
     def test_table(self):
-        b = r.Deployment(19, "example-b", 4, 8, 1)
+        b = r.Deployment(19, "example-b", 4, 8, 1, SPEC)
         r.check_table(P, [A, b])                                            # two may count together
-        for tab, want in (([A, b, r.Deployment(20, "example-c", 7, 11, 1)], "table-slots"),
-                          ([A, b, r.Deployment(20, "example-c", 4, 8, 1)], "table-slots"),
-                          ([A, r.Deployment(19, "example-a", 9, 13, 1)], "table-name"),
-                          ([A, r.Deployment(18, "x", 3, 8, 1)], "deployment-quiet")):
+        for tab, want in (([A, b, r.Deployment(20, "example-c", 7, 11, 1, SPEC)], "table-slots"),
+                          ([A, b, r.Deployment(20, "example-c", 4, 8, 1, SPEC)], "table-slots"),
+                          ([A, r.Deployment(19, "example-a", 9, 13, 1, SPEC)], "table-name"),
+                          ([A, r.Deployment(18, "x", 3, 8, 1, SPEC)], "deployment-quiet")):
             self.assertEqual(err(r.check_table, P, tab), want)
-        r.check_table(P, [A, b, r.Deployment(20, "example-c", 8, 12, 1)])   # [start, timeout) is half open
-        r.check_table(P, [A, b, r.Deployment(20, "example-c", 8, 12, 1), r.Deployment(21, "example-d", 8, 12, 1)])
+        r.check_table(P, [A, b, r.Deployment(20, "example-c", 8, 12, 1, SPEC)])   # [start, timeout) is half open
+        r.check_table(P, [A, b, r.Deployment(20, "example-c", 8, 12, 1, SPEC), r.Deployment(21, "example-d", 8, 12, 1, SPEC)])
         r.check_table(P, [])
 
     def test_rules_id(self):
-        b = r.Deployment(19, "example-b", 5, 9, 1)
+        b = r.Deployment(19, "example-b", 5, 9, 1, SPEC)
         self.assertEqual(r.rules_id(P, [A, b]), r.rules_id(P, [b, A]))
         ids = {r.rules_id(P, []), r.rules_id(P, [A]), r.rules_id(P, [b]), r.rules_id(P, [A, b]),
                r.rules_id(r.PARAMS["regtest"], [])}
@@ -823,7 +829,7 @@ class Deployments(unittest.TestCase):
         self.assertEqual(r.rules_id_at(P, [], decided, act), empty)
 
     def test_signals_are_opt_in_and_unknown_tags_are_seen(self):
-        b = r.Deployment(19, "example-b", 5, 9, 1)
+        b = r.Deployment(19, "example-b", 5, 9, 1, SPEC)
         tb = r.signal_tag(P, b)
         decided = r.on_time(P, [NOTHING] * 5 + [PASS] + [NOTHING] * 4)
         sig = lambda h, names=(): r.signal_for(P, [A, b], decided, h, names)   # noqa: E731
@@ -937,7 +943,7 @@ class RuleSetAndVotes(unittest.TestCase):
 class Halt(unittest.TestCase):
     """The node rule for a change it cannot read (review finding A-2)."""
 
-    X = r.Deployment(30, "unknown-to-the-node", 4, 8, 1)
+    X = r.Deployment(30, "unknown-to-the-node", 4, 8, 1, SPEC)
     TX = r.signal_tag(P, X)
 
     def at(self, w, tally, late=0, length=8):
@@ -962,7 +968,7 @@ class Halt(unittest.TestCase):
         for delay in range(1, 27):
             for _ in range(20):
                 start = rng.randrange(4, 9)
-                x = r.Deployment(30, "x", start, start + rng.randrange(4, 9), delay)
+                x = r.Deployment(30, "x", start, start + rng.randrange(4, 9), delay, SPEC)
                 tx = r.signal_tag(P, x)
                 k = rng.randrange(x.start, x.timeout)
                 late = rng.choice((0, 1, L - 1, L, rng.randrange(0, 2 * N)))
@@ -989,7 +995,7 @@ class Halt(unittest.TestCase):
         self.assertEqual(r.halt_height(P, [], self.at(5, both)), D(5) + N)
         # A known tag that passes outside its own life is read by its definition (it does not count) and
         # is not a reason to stop.
-        late_def = r.Deployment(31, "starts-later", 9, 13, 1)
+        late_def = r.Deployment(31, "starts-later", 9, 13, 1, SPEC)
         self.assertIsNone(r.halt_height(P, [late_def], self.at(5, t(r.signal_tag(P, late_def), N, WT))))
         # Below the quiet time no definition can count a window: no halt.
         self.assertIsNone(r.halt_height(P, [], self.at(3, both)))
@@ -1013,6 +1019,8 @@ class Halt(unittest.TestCase):
         again = decided + [r.Decided(D(8), t(THREE, N, WT))]
         self.assertEqual(r.halt_height(P, [A], again, [NINE, self.TX]), D(8) + N)
         self.assertEqual(err(r.halt_height, P, [A], decided, [bytes(16)]), "tag-shape")
+        for bad in (bytes(32), NINE[:16], NINE[:31], NINE + b"\x00"):     # the empty slot; a prefix is not a tag
+            self.assertEqual(err(r.halt_height, P, [A], decided, [bad]), "tag-shape", bad)
 
     def test_the_first_unknown_pass_sets_the_height(self):
         decided = [r.Decided(D(w), t(self.TX, N, WT) if w in (5, 7) else NOTHING) for w in range(9)]
@@ -1091,19 +1099,528 @@ class Capture(unittest.TestCase):
         self.assertEqual((58 + P["min_delay_periods"] * P["period_epochs"]) * 6 / 24, 28.5)   # days to an activation
 
 
+class SpecHash(unittest.TestCase):
+    """The id of a deployment binds what it specifies (coordinator's decision of 2026-12-22, on the point the
+    revision had left open): a mandatory 32-byte `spec_hash` in the id."""
+
+    @classmethod
+    def setUpClass(cls):
+        _, cls.block2 = r.demo_params_block()
+        _, cls.block3 = r.demo_params_block(threshold=3)
+        cls.a = r.Deployment(18, "example-a", 4, 8, 1, r.spec_hash_params(cls.block2))
+        cls.b = r.Deployment(18, "example-a", 4, 8, 1, r.spec_hash_params(cls.block3))
+        cls.ta, cls.tb = r.signal_tag(P, cls.a), r.signal_tag(P, cls.b)
+
+    def small_twins(self):
+        a = r.Deployment(18, "example-a", 2, 6, 1, r.spec_hash_params(self.block2))
+        b = r.Deployment(18, "example-a", 2, 6, 1, r.spec_hash_params(self.block3))
+        return a, b, r.signal_tag(SP, a), r.signal_tag(SP, b)
+
+    def window(self, block_signals, statement_signals, w=2):
+        """A window of the small clock: 18 selected-chain blocks; three witnesses (40, 30, 30) with one
+        statement each in every epoch."""
+        cfg = {"a": 40, "b": 30, "c": 30}
+        epochs = [(cfg, [r.Statement(k, s, r.opening(SP, e) + 1) for k, s in zip(cfg, statement_signals)])
+                  for e in r.window_epochs(SP, w)]
+        return r.tally_window(SP, w, block_signals, epochs)
+
+    def test_the_spec_hash_is_mandatory(self):
+        with self.assertRaises(TypeError):
+            r.Deployment(18, "example-a", 4, 8, 1)              # no default: a definition cannot be written without it
+        self.assertEqual(r.SPEC_HASH_BYTES, 32)
+        for bad in (None, "", "00" * 32, 7, b"", SPEC[:31], SPEC + b"\x00", bytes(32)):
+            d = r.Deployment(18, "example-a", 4, 8, 1, bad)
+            for fn in (r.check_deployment, r.deployment_id, r.signal_tag):
+                self.assertEqual(err(fn, P, d), "deployment-spec", (bad, fn))
+            self.assertEqual(err(r.check_table, P, [d]), "deployment-spec", bad)
+            self.assertEqual(err(r.rules_id, P, [d]), "deployment-spec", bad)
+            self.assertEqual(err(r.unknown_passes, P, [d], []), "deployment-spec", bad)
+        self.assertIsNone(err(r.check_deployment, P, self.a))
+
+    def test_the_id_is_the_stated_message(self):
+        name = b"example-a"
+        msg = (r.u32(P["chain_id"]) + r.u32(18) + r.u64(4) + r.u64(8) + r.u64(1) + r.u8(len(name)) + name
+               + self.a.spec_hash)
+        self.assertEqual(len(msg), 4 + 4 + 8 + 8 + 8 + 1 + len(name) + 32)
+        tag = hashlib.sha256(b"OBB/activation/deployment").digest()
+        self.assertEqual(r.deployment_id(P, self.a), hashlib.sha256(tag + tag + msg).digest())
+        self.assertEqual(self.ta, r.deployment_id(P, self.a))
+        # The widths: the id did not move; the tag and the field did, by the later decision (class FullTag).
+        self.assertEqual((len(r.deployment_id(P, self.a)), len(self.ta), r.SIGNAL_SLOTS, r.SIGNAL_BYTES), (32, 32, 2, 64))
+        self.assertEqual(len(r.rules_id(P, [self.a])), 32)
+        # rules_id: the same message as before, over ids that now bind the specification.
+        self.assertEqual(r.rules_id(P, [self.a]),
+                         r.tagged(b"OBB/activation/rules", r.u32(P["chain_id"]) + r.u32(1) + r.deployment_id(P, self.a)))
+        cfg = r.demo_config_id("any")
+        self.assertEqual(r.vote_config_id(cfg, r.rules_id(P, [self.a])),
+                         r.tagged(b"OBB/activation/vote-config", cfg + r.rules_id(P, [self.a])))
+
+    def test_two_deployments_that_differ_only_in_spec_hash(self):
+        a, b = self.a, self.b
+        self.assertEqual((a.obip, a.name, a.start, a.timeout, a.delay), (b.obip, b.name, b.start, b.timeout, b.delay))
+        self.assertNotEqual(a.spec_hash, b.spec_hash)
+        self.assertNotEqual(r.deployment_id(P, a), r.deployment_id(P, b))
+        self.assertNotEqual(self.ta, self.tb)
+        self.assertEqual(len({r.rules_id(P, []), r.rules_id(P, [a]), r.rules_id(P, [b])}), 3)
+        cfg = r.demo_config_id("one configuration")
+        self.assertNotEqual(r.vote_config_id(cfg, r.rules_id(P, [a])), r.vote_config_id(cfg, r.rules_id(P, [b])))
+        # One bit of the specification is enough, wherever it is.
+        tags, rules = {self.ta}, {r.rules_id(P, [a])}
+        for i in range(256):
+            flipped = bytearray(a.spec_hash)
+            flipped[i // 8] ^= 1 << (i % 8)
+            d = r.Deployment(18, "example-a", 4, 8, 1, bytes(flipped))
+            tags.add(r.signal_tag(P, d))
+            rules.add(r.rules_id(P, [d]))
+        self.assertEqual((len(tags), len(rules)), (257, 257))
+        # A node enforces one definition of a name: a table cannot hold both.
+        self.assertEqual(err(r.check_table, P, [a, b]), "table-name")
+        self.assertEqual(err(r.rules_id_at, P, [a, b], [], 0), "table-name")
+
+    def test_signals_for_one_never_count_for_the_other(self):
+        a, b, ta, tb = self.small_twins()
+        sa, sb = r.sig(ta), r.sig(tb)
+        # Every block and every unit of weight names a: a passes, and b has counted nothing.
+        all_a = self.window([sa] * 18, [sa, sa, sa])
+        self.assertEqual(all_a.passing_tags(), [ta])
+        self.assertTrue(all_a.passes(ta))
+        self.assertFalse(all_a.passes(tb))
+        self.assertEqual((all_a.miner_yes.get(tb, 0), all_a.witness_yes.get(tb, 0)), (0, 0))
+        # Half of the network on each definition: together they are everyone, and neither passes.
+        split = self.window([sa] * 9 + [sb] * 9, [sa, sb, sb])
+        self.assertEqual((split.miner_yes[ta], split.miner_yes[tb], split.miner_total), (9, 9, 18))
+        self.assertEqual((split.witness_yes[ta], split.witness_yes[tb], split.witness_total), (120, 180, 300))
+        self.assertEqual(split.passing_tags(), [])
+        # Miners on one definition and witnesses on the other: both majorities, no pass.
+        crossed = self.window([sa] * 18, [sb, sb, sb])
+        self.assertEqual(crossed.passing_tags(), [])
+        # A block or a statement that names both counts for both: two tags, never a shared one.
+        both = self.window([r.sig(ta, tb)] * 18, [r.sig(ta, tb)] * 3)
+        self.assertEqual(both.passing_tags(), sorted([ta, tb]))
+        # The state machine reads only the tag of its own definition.
+        none = self.window([NO] * 18, [NO, NO, NO])
+        decided = r.on_time(SP, [none, none, all_a, none, none, none, none])
+        self.assertEqual([s.name for s in r.states(SP, a, decided)][2], r.LOCKED_IN)
+        self.assertNotIn(r.LOCKED_IN, [s.name for s in r.states(SP, b, decided)])
+        far = r.decision_height(SP, 6)
+        self.assertEqual((r.state_at(SP, a, decided, far).name, r.state_at(SP, b, decided, far).name),
+                         (r.ACTIVE, r.FAILED))
+        # And the other way round, with nothing else changed.
+        all_b = self.window([sb] * 18, [sb, sb, sb])
+        decided = r.on_time(SP, [none, none, all_b, none, none, none, none])
+        self.assertEqual((r.state_at(SP, a, decided, far).name, r.state_at(SP, b, decided, far).name),
+                         (r.FAILED, r.ACTIVE))
+
+    def test_a_node_that_has_it_under_another_spec_hash_treats_it_as_a_rule_it_does_not_know(self):
+        a, b, ta, tb = self.a, self.b, self.ta, self.tb
+        nothing = t(ta, 0, 0)
+        decided = r.on_time(P, [nothing] * 4 + [t(ta, N, WT)] + [nothing] * 4)      # window 4 passes for a
+        act = r.activation_height(P, a, D(4))
+        # The node that has definition a follows the change.
+        self.assertIsNone(r.halt_height(P, [a], decided))
+        self.assertEqual(r.rules_id_at(P, [a], decided, act), r.rules_id(P, [a]))
+        # The node that has definition b: the tag that passed is the tag of no entry of its table.
+        halt = r.earliest_activation_height(P, D(4))
+        self.assertEqual(r.unknown_passes(P, [b], decided), [(4, ta, halt)])
+        self.assertEqual(r.halt_height(P, [b], decided), halt)
+        self.assertLessEqual(halt, act)
+        self.assertTrue(r.accepts_height(P, [b], decided, halt - 1))
+        for h in (halt, halt + 1, act, act + N):
+            self.assertFalse(r.accepts_height(P, [b], decided, h), h)
+        # Exactly what a node with no definition of that name does.
+        self.assertEqual(r.unknown_passes(P, [], decided), r.unknown_passes(P, [b], decided))
+        self.assertEqual(r.halt_height(P, [], decided), halt)
+        # Its own definition counted nothing and is not locked in.
+        self.assertEqual(r.state_at(P, b, decided, act).name, r.STARTED)
+        # Acknowledging its own tag lifts nothing; acknowledging the tag that passed lets it go on, under ITS
+        # rule set, which is not the network's: the operator's stated choice, never a default.
+        self.assertFalse(r.accepts_height(P, [b], decided, halt, [tb]))
+        self.assertTrue(r.accepts_height(P, [b], decided, act + N, [ta]))
+        self.assertEqual(r.rules_id_at(P, [b], decided, act), r.rules_id(P, []))
+        self.assertNotEqual(r.rules_id_at(P, [b], decided, act), r.rules_id_at(P, [a], decided, act))
+        cfg = r.demo_config_id("in force at the activation")
+        self.assertEqual(r.vote_config_id_at(P, [a], decided, cfg, act), r.vote_config_id_at(P, [b], decided, cfg, act))
+        for slot in (act + 1, act + 10, act + 60):
+            self.assertNotEqual(r.vote_config_id_at(P, [a], decided, cfg, slot),
+                                r.vote_config_id_at(P, [b], decided, cfg, slot), slot)
+        # Installing the definition that passed is the other way out.
+        self.assertTrue(r.accepts_height(P, [a], decided, act + N))
+
+    def test_spec_hash_of_parameters_and_of_a_text(self):
+        block = self.block2
+
+        def tagged(tag, msg):
+            return hashlib.sha256(hashlib.sha256(tag).digest() * 2 + msg).digest()
+
+        self.assertEqual(r.spec_hash_params(block), tagged(b"OBB/activation/spec/params", block))
+        text = b"# OBIP-99: an example\n\nThe rule.\n"
+        self.assertEqual(r.spec_hash_text(text), tagged(b"OBB/activation/spec/text", text))
+        # The two kinds never meet: the same bytes give two hashes.
+        self.assertNotEqual(r.spec_hash_params(block), r.spec_hash_text(block))
+        # A parameters block starts with the version of its encoding, 1 to 255.
+        for bad in (b"", b"\x00", b"\x00" + block[1:], None, "01"):
+            self.assertEqual(err(r.spec_hash_params, bad), "spec-version", bad)
+        self.assertNotEqual(r.spec_hash_params(b"\x02" + block[1:]), r.spec_hash_params(block))
+        for bad in (b"", None, "text"):
+            self.assertEqual(err(r.spec_hash_text, bad), "spec-text", bad)
+        # The bytes as stored: a line ending, a final newline or a byte order mark is another text.
+        variants = {r.spec_hash_text(x) for x in (text, text + b"\n", text.replace(b"\n", b"\r\n"),
+                                                  b"\xef\xbb\xbf" + text, text.rstrip())}
+        self.assertEqual(len(variants), 5)
+        # One parameter moved (the threshold of the example: 2 and 3) is another specification.
+        self.assertNotEqual(r.spec_hash_params(self.block2), r.spec_hash_params(self.block3))
+        self.assertEqual((self.block2[:-1], self.block2[-1], self.block3[-1]), (self.block3[:-1], 2, 3))
+
+    def test_the_framing_has_one_encoding_for_one_value(self):
+        keys = [hashlib.sha256(b"k%d" % i).digest() for i in range(4)]
+        # A set does not depend on the order it is given in; an item twice is not a set.
+        for perm in itertools.permutations(keys):
+            self.assertEqual(r.f_set(list(perm)), r.f_set(keys))
+        self.assertEqual(r.f_set(keys), b"\x04\x00" + b"".join(sorted(keys)))
+        self.assertEqual(err(r.f_set, keys + keys[:1]), "spec-duplicate")
+        # A list keeps its order, and the order is part of the value.
+        self.assertNotEqual(r.f_list(keys), r.f_list(keys[::-1]))
+        self.assertEqual(r.f_list([]), b"\x00\x00")
+        # Lengths: two splits of the same bytes are two values.
+        self.assertNotEqual(r.f_var(b"ab") + r.f_var(b"c"), r.f_var(b"a") + r.f_var(b"bc"))
+        self.assertEqual((r.f_var(b""), r.f_var(b"abc"), r.f_var(b"abc", 4)),
+                         (b"\x00\x00", b"\x03\x00abc", b"\x03\x00\x00\x00abc"))
+        # Integers: the stated width, little-endian, in range.
+        self.assertEqual(r.f_uint(1_000_000, 8), bytes.fromhex("40420f0000000000"))
+        self.assertEqual(r.f_uint(2**128 - 1, 16), b"\xff" * 16)
+        for v, width in ((-1, 1), (256, 1), (2**64, 8), (1, 3), (True, 1), (1.0, 8), (None, 4)):
+            self.assertEqual(err(r.f_uint, v, width), "spec-field", (v, width))
+        self.assertEqual(err(r.f_fixed, b"abc", 4), "spec-field")
+        self.assertEqual(err(r.f_var, "abc"), "spec-field")
+        self.assertEqual(err(r.f_var, b"x" * 65536), "spec-field")
+        # The block: the version first, 1 to 255, then every field in the stated order.
+        fields = [r.f_uint(7, 8), r.f_var(b"script"), r.f_set(keys), r.f_uint(2, 1)]
+        block = r.params_block(1, fields)
+        self.assertEqual(block, b"\x01" + b"".join(fields))
+        for bad in (0, 256, -1, True, None):
+            self.assertEqual(err(r.params_block, bad, fields), "spec-version", bad)
+        # Another value, one item less, another order, one field less, another version: another hash.
+        others = [r.params_block(1, [r.f_uint(8, 8)] + fields[1:]),
+                  r.params_block(1, fields[:1] + [r.f_var(b"scripT")] + fields[2:]),
+                  r.params_block(1, fields[:2] + [r.f_set(keys[:3])] + fields[3:]),
+                  r.params_block(1, fields[:3] + [r.f_uint(3, 1)]),
+                  r.params_block(1, fields[:3]), r.params_block(1, fields[::-1]), r.params_block(2, fields)]
+        self.assertEqual(len({r.spec_hash_params(x) for x in [block] + others}), 8)
+        # The worked example of the vectors is that framing.
+        rows, example = r.demo_params_block()
+        self.assertEqual(example, b"\x01" + b"".join(bytes.fromhex(x["encoded"]) for x in rows))
+        self.assertEqual([x["name"] for x in rows], ["limit", "vault_script", "attestor_keys", "threshold"])
+
+    def test_an_opt_in_does_not_move_to_another_definition(self):
+        a, b, ta, tb = self.a, self.b, self.ta, self.tb
+        h = r.window_first_height(P, 4)
+        pins = [("example-a", ta)]                                # the operator opted in to definition a
+        self.assertEqual(r.pinned_opt_ins(P, [a], pins), (["example-a"], []))
+        self.assertEqual(r.signal_for(P, [a], [], h, ["example-a"]), r.sig(ta))
+        # The software now carries the same name with another parameter: no signal, and the pin is reported.
+        names, moved = r.pinned_opt_ins(P, [b], pins)
+        self.assertEqual((names, moved), ([], [("example-a", ta)]))
+        self.assertEqual(r.signal_for(P, [b], [], h, names), NO)
+        # By name alone the signal would have moved to the new definition: what the pin exists to prevent.
+        self.assertEqual(r.signal_for(P, [b], [], h, ["example-a"]), r.sig(tb))
+        # The same for a changed date, and for a name the software no longer has.
+        later = r.Deployment(18, "example-a", 5, 9, 1, a.spec_hash)
+        self.assertEqual(r.pinned_opt_ins(P, [later], pins), ([], [("example-a", ta)]))
+        self.assertEqual(r.pinned_opt_ins(P, [], pins), ([], [("example-a", ta)]))
+        # Two pins, one of them still good; a pin twice counts once.
+        c = r.Deployment(19, "example-c", 4, 8, 1, SPEC)
+        tc = r.signal_tag(P, c)
+        self.assertEqual(r.pinned_opt_ins(P, [b, c], [("example-a", ta), ("example-c", tc), ("example-c", tc)]),
+                         (["example-c"], [("example-a", ta)]))
+        self.assertEqual(r.pinned_opt_ins(P, [a], []), ([], []))
+        for bad in (ta[:15], ta[:16], ta[:31], ta + b"\x00", r.EMPTY_SLOT, None):
+            self.assertEqual(err(r.pinned_opt_ins, P, [a], [("example-a", bad)]), "tag-shape", bad)
+
+
+class FullTag(unittest.TestCase):
+    """The tag of a deployment is its whole id (coordinator's decision of 2026-12-22): a 16-byte tag left about
+    2^64 tries to whoever writes both definitions of a pair. The signal field is two 32-byte tags."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.near16 = TA[:16] + r.tagged(r.TAG_TEST, b"another second half")[:16]
+        cls.near31 = TA[:31] + bytes([TA[31] ^ 1])
+
+    @staticmethod
+    def random_definition(rng, p):
+        name = "".join(rng.choice("abcdefghijklmnopqrstuvwxyz0123456789-") for _ in range(rng.randint(1, 32)))
+        start = rng.randint(p["quiet_periods"], 10_000)
+        timeout = start + rng.randint(p["min_life_periods"], p["max_life_periods"])
+        delay = rng.randint(p["min_delay_periods"], p["max_delay_periods"])
+        spec = bytes(rng.randrange(256) for _ in range(32)) or b"\x01" * 32
+        return r.Deployment(rng.randint(2, 2**32 - 1), name, start, timeout, delay, spec)
+
+    @staticmethod
+    def small_tally(block_signals, statement_signals, w=2):
+        cfg = {"a": 40, "b": 30, "c": 30}
+        epochs = [(cfg, [r.Statement(k, s, r.opening(SP, e) + 1) for k, s in zip(cfg, statement_signals)])
+                  for e in r.window_epochs(SP, w)]
+        return r.tally_window(SP, w, block_signals, epochs)
+
+    def test_a_tag_is_the_whole_id_and_a_field_is_two_tags(self):
+        self.assertEqual((r.SIGNAL_SLOTS, r.SIGNAL_TAG_BYTES, r.SIGNAL_BYTES), (2, 32, 64))
+        self.assertEqual((len(r.EMPTY_SLOT), len(r.NO_SIGNAL), len(TA), len(ONE)), (32, 64, 32, 32))
+        self.assertEqual(TA, r.deployment_id(P, A))
+        self.assertEqual(r.sig(TA), TA + bytes(32))
+        self.assertEqual(len(r.sig(TA, ONE)), 64)
+        self.assertEqual(r.signal_tags(r.sig(TA, ONE)), {TA, ONE})
+        # Still two deployments at most in a field, and so in a window of a table.
+        self.assertEqual(err(r.encode_signal, [ONE, THREE, NINE]), "signal-slots")
+        three = [r.Deployment(30 + i, "change-%d" % i, 4, 8, 1, SPEC) for i in range(3)]
+        self.assertIsNone(err(r.check_table, P, three[:2]))
+        self.assertEqual(err(r.check_table, P, three), "table-slots")
+
+    def test_two_definitions_share_a_tag_only_if_the_hash_collides(self):
+        # BY CONSTRUCTION, in three steps that the loop checks on 400 random definitions on two chains:
+        # (1) the tag is the id, with no truncation; (2) the id is the tagged SHA-256 of the message;
+        # (3) the message can be read back, so it decides the chain and the definition: two different
+        # definitions, or one definition on two chains, have two different messages. Their tags are then equal
+        # only if SHA-256 gives one digest for two inputs. Nothing shorter than the digest is compared anywhere.
+        rng = random.Random(43)
+        prefix = hashlib.sha256(b"OBB/activation/deployment").digest() * 2
+        by_message = {}
+        for i in range(400):
+            p = P if i % 2 else dict(P, chain_id=r.CHAIN_OBB_REGTEST)
+            d = self.random_definition(rng, p)
+            msg = r.deployment_message(p, d)
+            self.assertEqual(r.parse_deployment_message(msg), (p["chain_id"], d))                    # (3)
+            self.assertEqual(r.deployment_id(p, d), hashlib.sha256(prefix + msg).digest())           # (2)
+            self.assertEqual(r.signal_tag(p, d), r.deployment_id(p, d))                              # (1)
+            self.assertEqual(by_message.setdefault(msg, (p["chain_id"], d)), (p["chain_id"], d))
+        self.assertEqual(len(by_message), 400)
+        self.assertEqual(len({r.tagged(r.TAG_DEPLOYMENT, m) for m in by_message}), 400)
+        # A byte cannot move between the name and the field after it: the name carries its length.
+        d1 = r.Deployment(18, "ab", 4, 8, 1, b"c" + SPEC[:31])
+        d2 = r.Deployment(18, "abc", 4, 8, 1, SPEC[:31] + b"c")
+        m1, m2 = r.deployment_message(P, d1), r.deployment_message(P, d2)
+        self.assertNotEqual(m1, m2)
+        self.assertEqual((r.parse_deployment_message(m1)[1], r.parse_deployment_message(m2)[1]), (d1, d2))
+        # The message has no second reading: cut, extended, or with another name length, it is no message.
+        msg = r.deployment_message(P, A)
+        self.assertEqual(len(msg), 33 + len(A.name) + 32)
+        for bad in (msg[:-1], msg + b"\x00", msg[:32], b"", None, "00" * len(msg),
+                    msg[:32] + bytes([msg[32] + 1]) + msg[33:], msg[:32] + bytes([msg[32] - 1]) + msg[33:]):
+            self.assertEqual(err(r.parse_deployment_message, bad), "deployment-message")
+
+    def test_a_prefix_match_counts_for_nothing(self):
+        halt = r.earliest_activation_height(P, D(4))
+        for near in (self.near16, self.near31, TA[:16] + bytes(16), bytes(16) + TA[16:]):
+            self.assertNotEqual(near, TA)
+            nothing = t(near, 0, 0)
+            decided = r.on_time(P, [nothing] * 4 + [t(near, N, WT)] + [nothing] * 4)
+            # The window passes for that tag and not for the deployment's.
+            self.assertTrue(decided[4].tally.passes(near))
+            self.assertFalse(decided[4].tally.passes(TA))
+            # The deployment never locks in on it, and fails when its windows are over.
+            self.assertNotIn(r.LOCKED_IN, [s.name for s in r.states(P, A, decided)])
+            self.assertEqual(r.state_at(P, A, decided, D(9)).name, r.FAILED)
+            # To a node that has the deployment it is a tag of no entry of its table: the halt rule.
+            self.assertEqual(r.unknown_passes(P, [A], decided), [(4, near, halt)])
+            self.assertTrue(r.accepts_height(P, [A], decided, halt - 1))
+            self.assertFalse(r.accepts_height(P, [A], decided, halt))
+            # Acknowledging the deployment's own tag lifts nothing, and a prefix is not a tag at all.
+            self.assertFalse(r.accepts_height(P, [A], decided, halt, [TA]))
+            self.assertEqual(err(r.accepts_height, P, [A], decided, halt, [near[:16]]), "tag-shape")
+            self.assertTrue(r.accepts_height(P, [A], decided, halt, [near]))
+            # An opt-in recorded with it is an opt-in to nothing this node has.
+            self.assertEqual(r.pinned_opt_ins(P, [A], [("example-a", near)]), ([], [("example-a", near)]))
+            # Two tags with a common prefix are two tags.
+            self.assertIsNone(err(r.check_tags_distinct, [TA, near]))
+            self.assertEqual(r.signal_tags(r.sig(TA, near)), {TA, near})
+        # The same on real windows of blocks and statements (the small clock).
+        a = r.Deployment(18, "example-a", 2, 6, 1, SPEC)
+        ta = r.signal_tag(SP, a)
+        for near in (ta[:16] + self.near16[16:], ta[:31] + bytes([ta[31] ^ 0x80])):
+            tl = self.small_tally([r.sig(near)] * 18, [r.sig(near)] * 3)
+            self.assertEqual(tl.passing_tags(), [near])
+            self.assertFalse(tl.passes(ta))
+            self.assertEqual((tl.miner_yes.get(ta, 0), tl.witness_yes.get(ta, 0)), (0, 0))
+            none = self.small_tally([NO] * 18, [NO] * 3)
+            decided = r.on_time(SP, [none, none, tl, none, none, none, none])
+            self.assertNotIn(r.LOCKED_IN, [s.name for s in r.states(SP, a, decided)])
+        # A field in the layout before (two 16-byte tags) is not a field; padded to 64 bytes, its slots are read
+        # as what they are, 32-byte tags, and name neither deployment.
+        other = r.signal_tag(SP, r.Deployment(19, "example-b", 2, 6, 1, SPEC))
+        old_field = ta[:16] + other[:16]
+        self.assertEqual(err(r.check_signal, old_field), "signal-width")
+        self.assertEqual(err(r.encode_signal, [ta[:16]]), "tag-shape")
+        padded = old_field + bytes(32)
+        self.assertEqual(r.signal_tags(padded), {old_field})
+        tl = self.small_tally([padded] * 18, [padded] * 3)
+        self.assertEqual(tl.passing_tags(), [old_field])
+        self.assertFalse(tl.passes(ta) or tl.passes(other))
+
+    def test_two_definitions_whose_ids_share_a_prefix_are_two_deployments(self):
+        # What the 16-byte tag left open: one author prepares two definitions whose ids agree in the first 16
+        # bytes (about 2^64 tries), publishes one, and ships software with the other. Such a pair cannot be
+        # computed here, so the id function is replaced by one that gives the pair a common prefix; everything
+        # else is the reference as it is. With the whole id as the tag the pair is two deployments.
+        _, block2 = r.demo_params_block()
+        _, block3 = r.demo_params_block(threshold=3)
+        a = r.Deployment(18, "example-a", 4, 8, 1, r.spec_hash_params(block2))
+        b = r.Deployment(18, "example-a", 4, 8, 1, r.spec_hash_params(block3))
+        real = r.deployment_id
+        self.assertNotEqual(real(P, a)[31], real(P, b)[31])
+        for shared in (16, 31):
+            prefix = real(P, a)[:shared]
+
+            def forged(p, d, shared=shared, prefix=prefix):
+                h = real(p, d)
+                return prefix + h[shared:] if d.name == "example-a" else h
+
+            with mock.patch.object(r, "deployment_id", forged):
+                ia, ib = r.deployment_id(P, a), r.deployment_id(P, b)
+                self.assertEqual(ia[:shared], ib[:shared])           # the premise: a tag of 16 bytes would be one tag
+                self.assertNotEqual(ia, ib)
+                ta, tb = r.signal_tag(P, a), r.signal_tag(P, b)
+                self.assertEqual((ta, tb), (ia, ib))
+                self.assertIsNone(err(r.check_tags_distinct, [ta, tb]))
+                nothing = t(ta, 0, 0)
+                decided = r.on_time(P, [nothing] * 4 + [t(ta, N, WT)] + [nothing] * 4)   # the network locks a in
+                act = r.activation_height(P, a, D(4))
+                halt = r.earliest_activation_height(P, D(4))
+                self.assertTrue(r.is_active(P, a, decided, act))
+                # The node that carries the twin does not read the lock-in as its own.
+                self.assertEqual(r.state_at(P, b, decided, act).name, r.STARTED)
+                self.assertFalse(r.is_active(P, b, decided, act))
+                # It sees a tag of no entry of its table, and stops before the change can be in force.
+                self.assertEqual(r.unknown_passes(P, [b], decided), [(4, ta, halt)])
+                self.assertLessEqual(halt, act)
+                self.assertTrue(r.accepts_height(P, [b], decided, halt - 1))
+                for h in (halt, act, act + N):
+                    self.assertFalse(r.accepts_height(P, [b], decided, h), h)
+                self.assertFalse(r.accepts_height(P, [b], decided, halt, [tb]))
+                self.assertNotEqual(r.rules_id(P, [a]), r.rules_id(P, [b]))
+                # And an opt-in given for the published definition gives the twin no signal.
+                names, moved = r.pinned_opt_ins(P, [b], [("example-a", ta)])
+                self.assertEqual((names, moved), ([], [("example-a", ta)]))
+                self.assertEqual(r.signal_for(P, [b], [], r.window_first_height(P, 4), names), NO)
+        self.assertIs(r.deployment_id, real)
+
+    def test_the_opt_in_names_the_whole_tag(self):
+        s = r.opt_in_string(P, A)
+        self.assertEqual(s, "example-a:" + TA.hex())
+        self.assertEqual(len(s), len("example-a:") + 64)
+        self.assertEqual(r.parse_opt_in(s), ("example-a", TA))
+        names, moved = r.pinned_opt_ins(P, [A], [r.parse_opt_in(s)])
+        self.assertEqual((names, moved), (["example-a"], []))
+        self.assertEqual(r.signal_for(P, [A], [], r.window_first_height(P, 4), names), r.sig(TA))
+        h = TA.hex()
+        for bad in ("example-a", "example-a:", "example-a:" + h[:32], "example-a:" + h[:63], "example-a:" + h + "0",
+                    "example-a:" + h.upper(), "example-a:" + "g" * 64, "example-a:" + r.eye_word(TA),
+                    "example-a:0x" + h[2:], "example-a: " + h[1:], ":" + h, s + ":", "example-a:" + "00" * 32,
+                    " " + s, "Example-a:" + h, "x" * 33 + ":" + h, h, "", None, 7, s.encode()):
+            self.assertEqual(err(r.parse_opt_in, bad), "opt-in-form", bad)
+        # A well-formed string whose tag agrees with the node's in the first 16 bytes, or in 31: it parses, and
+        # it is an opt-in to nothing this node has. The node compares 32 bytes.
+        for near in (self.near16, self.near31):
+            pin = r.parse_opt_in("example-a:" + near.hex())
+            self.assertEqual(pin, ("example-a", near))
+            self.assertEqual(r.pinned_opt_ins(P, [A], [pin]), ([], [("example-a", near)]))
+        # Every definition has one string, and the string gives back its tag.
+        rng = random.Random(47)
+        for _ in range(100):
+            d = self.random_definition(rng, P)
+            self.assertEqual(r.parse_opt_in(r.opt_in_string(P, d)), (d.name, r.signal_tag(P, d)))
+
+    def test_the_word_for_the_eye_is_never_a_matcher(self):
+        self.assertEqual(r.proquint(bytes.fromhex("7f000001")), "lusab-babad")   # the encoding's published example
+        self.assertEqual((r.proquint(b"\x00\x00"), r.proquint(b"\xff\xff")), ("babab", "zuzuz"))
+        for bad in (b"", b"\x00", b"\x00" * 3, "ab", None):
+            self.assertEqual(err(r.proquint, bad), "proquint-width")
+        word = r.eye_word(TA)
+        self.assertEqual(word, r.proquint(r.tagged(b"OBB/activation/eye", TA)[:4]))
+        cvcvc = "[bdfghjklmnprstvz][aiou][bdfghjklmnprstvz][aiou][bdfghjklmnprstvz]"
+        self.assertRegex(word, "^%s-%s$" % (cvcvc, cvcvc))
+        self.assertNotEqual(word, r.proquint(TA[:4]))                            # no part of the tag itself
+        # For the eye: a tag with one bit wrong does not show the right word.
+        words = {word}
+        for i in range(256):
+            wrong = bytearray(TA)
+            wrong[i // 8] ^= 1 << (i % 8)
+            words.add(r.eye_word(bytes(wrong)))
+        self.assertEqual(len(words), 257)
+        # Not a security value: two different tags with one word are found in a moment (32 bits).
+        seen, pair = {}, None
+        for i in range(400_000):
+            tag = r.demo_tag("eye %d" % i)
+            w = r.eye_word(tag)
+            if w in seen:
+                pair = (seen[w], tag)
+                break
+            seen[w] = tag
+        self.assertIsNotNone(pair)
+        x, y = pair
+        self.assertNotEqual(x, y)
+        self.assertEqual(r.eye_word(x), r.eye_word(y))
+        # The reference never confuses them: they are two tags wherever tags are compared.
+        self.assertIsNone(err(r.check_tags_distinct, [x, y]))
+        self.assertEqual(r.signal_tags(r.sig(x, y)), {x, y})
+        tl = t(x, N, WT)
+        self.assertTrue(tl.passes(x))
+        self.assertFalse(tl.passes(y))
+        decided = r.on_time(P, [t(x, 0, 0)] * 4 + [tl])
+        self.assertFalse(r.accepts_height(P, [], decided, r.earliest_activation_height(P, D(4)), [y]))
+        self.assertTrue(r.accepts_height(P, [], decided, r.earliest_activation_height(P, D(4)), [x]))
+        # No function takes the word: as a tag it has the wrong shape, as an opt-in the wrong form.
+        self.assertEqual(err(r.check_tag, word.encode()), "tag-shape")
+        self.assertEqual(err(r.eye_word, TA[:16]), "tag-shape")
+        self.assertEqual(err(r.parse_opt_in, "example-a:" + word), "opt-in-form")
+        self.assertEqual(err(r.pinned_opt_ins, P, [A], [("example-a", word.encode())]), "tag-shape")
+        self.assertEqual(err(r.halt_height, P, [A], decided, [word.encode()]), "tag-shape")
+
+    def test_the_sizes_that_follow(self):
+        self.assertEqual(r.sizes(), {
+            "signal_bytes": 64, "signal_offset": 192, "coinbase_commitment_bytes": 256,
+            "ledger_extension_bytes": 176, "miner_bytes_offset": 256, "min_script_sig_bytes": 256,
+            "max_miner_bytes": 618, "header_job_script_sig_bytes": 269,
+            "header_job_script_sig_length_prefix_bytes": 3, "header_job_coinb1_bytes": 305,
+            "statement_signal_bytes": 64})
+        before, now = r.sizes(32), r.sizes(64)
+        self.assertEqual({k: now[k] - before[k] for k in now}, {
+            "signal_bytes": 32, "signal_offset": 0, "coinbase_commitment_bytes": 32, "ledger_extension_bytes": 32,
+            "miner_bytes_offset": 32, "min_script_sig_bytes": 32, "max_miner_bytes": -32,
+            "header_job_script_sig_bytes": 32, "header_job_script_sig_length_prefix_bytes": 2,
+            "header_job_coinb1_bytes": 34, "statement_signal_bytes": 32})
+        self.assertEqual((before["coinbase_commitment_bytes"], r.sizes(4)["coinbase_commitment_bytes"]), (224, 196))
+        # The arithmetic is the node's: its own test pins 794 miner bytes after the 80-byte commitment of the
+        # code today, and 874 with no commitment (node/src/template.rs on obenblock/relaunch-20261222,
+        # external_coinbase_max_extra_is_tight_against_the_reserve).
+        self.assertEqual((r.max_miner_bytes(80), r.max_miner_bytes(0)), (794, 874))
+        for commitment in (0, 80, 196, 224, 256):
+            e = r.max_miner_bytes(commitment)
+            self.assertLessEqual(r.widest_coinbase_bytes(commitment + e), r.COINBASE_RESERVE_BYTES)
+            self.assertGreater(r.widest_coinbase_bytes(commitment + e + 1), r.COINBASE_RESERVE_BYTES)
+        self.assertEqual(r.max_miner_bytes(950), 0)
+        self.assertEqual(r.max_miner_bytes(80, 1_000_000), r.MAX_SCRIPT_SIG_BYTES - 80)
+        # What the node's own header job appends fits many times over, and so does the node's own miner tag.
+        self.assertLess(r.HEADER_JOB_EXTRA_BYTES, now["max_miner_bytes"])
+        self.assertLess(len("gnb:h%d:%016x" % (2**64 - 1, 2**64 - 1)), now["max_miner_bytes"])
+        # The cap of a script_sig, and the genesis coinbase (the commitment and its 417-byte text).
+        self.assertEqual(r.MAX_SCRIPT_SIG_BYTES, 114_834)
+        self.assertLess(256 + 417, r.MAX_SCRIPT_SIG_BYTES)
+        # The length prefix: 269 bytes need the three-byte form, which 237 did not.
+        self.assertEqual([r.compact_size_len(n) for n in (0, 237, 252, 253, 269, 65535, 65536)], [1, 1, 1, 3, 3, 3, 5])
+
+
 class Vectors(unittest.TestCase):
     def test_file_is_what_the_reference_generates(self):
         self.assertEqual(r.VECTOR_FILE.read_bytes(), r.serialized())
 
     def test_vectors_hold_what_the_tests_expect(self):
         doc = json.loads(r.VECTOR_FILE.read_text())
-        self.assertEqual(doc["format"], "obb-activation-vectors-v3")
+        self.assertEqual(doc["format"], "obb-activation-vectors-v5")
         by = {c["label"]: c["passes"] for c in doc["thresholds"]}
         self.assertEqual(sum(by.values()), 4)
         self.assertTrue(by["both one above the edge"] and by["both everything"])
         for c in doc["timelines"]:
             p = r.PARAMS[c["params"]]
-            d = r.Deployment(**c["deployment"])
+            d = r.dep_from_json(c["deployment"])
             tag = bytes.fromhex(c["tag"])
             self.assertEqual(tag, r.signal_tag(p, d))
             decided = [r.Decided(x["decided_height"], r.tally_for(tag, x["miner_yes"], x["miner_total"],
@@ -1125,7 +1642,8 @@ class Vectors(unittest.TestCase):
         for f in doc["fields"]["fields"]:
             self.assertEqual(sorted(x.hex() for x in r.signal_tags(bytes.fromhex(f["field"]))), f["names"], f["label"])
         for d in doc["deployments"]["valid"]:
-            self.assertEqual(d["tag"], d["id"][:32])
+            self.assertEqual(d["tag"], d["id"])
+            self.assertEqual(len(d["tag"]), 64)
 
     def test_late_decisions_in_the_vectors(self):
         doc = json.loads(r.VECTOR_FILE.read_text())
@@ -1159,12 +1677,127 @@ class Vectors(unittest.TestCase):
         held = late["finality stalls after the lock-in: the activation height does not move"]
         self.assertEqual((held["activation_height"], held["state_long_after"]), (on_time["activation_height"], "active"))
 
+    def test_the_spec_section(self):
+        whole = json.loads(r.VECTOR_FILE.read_text())
+        doc = whole["spec"]
+        ex = doc["params_example"]
+        block = bytes.fromhex(ex["block"])
+        self.assertEqual(block, bytes([ex["version"]]) + b"".join(bytes.fromhex(f["encoded"]) for f in ex["fields"]))
+        self.assertEqual(r.spec_hash_params(block).hex(), ex["spec_hash"])
+        self.assertEqual(r.spec_hash_text(bytes.fromhex(doc["text_example"]["bytes"])).hex(), doc["text_example"]["spec_hash"])
+        self.assertNotEqual(doc["same_bytes_two_kinds"]["as_params"], doc["same_bytes_two_kinds"]["as_text"])
+        tw = doc["twins"]
+        p = r.PARAMS[tw["params"]]
+        a, b = r.dep_from_json(tw["a"]["deployment"]), r.dep_from_json(tw["b"]["deployment"])
+        rest = lambda j: {k: v for k, v in j.items() if k != "spec_hash"}   # noqa: E731
+        self.assertEqual(rest(tw["a"]["deployment"]), rest(tw["b"]["deployment"]))
+        for d, row in ((a, tw["a"]), (b, tw["b"])):
+            self.assertEqual((r.deployment_id(p, d).hex(), r.signal_tag(p, d).hex(), r.rules_id(p, [d]).hex()),
+                             (row["id"], row["tag"], row["rules_id_when_active"]))
+        for key in ("id", "tag", "rules_id_when_active"):
+            self.assertNotEqual(tw["a"][key], tw["b"][key], key)
+        self.assertEqual(tw["state_long_after"], {"node with a": "active", "node with b": "failed"})
+        na, nb = tw["node_with_a"], tw["node_with_b"]
+        self.assertEqual(nb["unknown_passes"], [{"window": 4, "tag": tw["a"]["tag"], "halt_height": nb["halt_height"]}])
+        self.assertEqual((nb["accepts_below_the_halt"], nb["accepts_at_the_halt"],
+                          nb["accepts_at_the_halt_after_acknowledging"]), (True, False, True))
+        self.assertIsNone(na["halt_height"])
+        self.assertLessEqual(nb["halt_height"], na["activation_height"])
+        self.assertEqual((na["rules_id_at_activation"], nb["rules_id_at_activation"]),
+                         (tw["a"]["rules_id_when_active"], r.rules_id(p, []).hex()))
+        pin = tw["opt_in_recorded_for_a"]
+        self.assertEqual(pin["node with a"], {"signals_for": ["example-a"], "moved": [],
+                                              "signal_in_window_4": r.sig(bytes.fromhex(tw["a"]["tag"])).hex()})
+        self.assertEqual(pin["node with b"], {"signals_for": [], "moved": [pin["pin"]],
+                                              "signal_in_window_4": r.NO_SIGNAL.hex()})
+        # Every deployment written anywhere in the file carries its specification.
+        found = []
+
+        def walk(x):
+            if isinstance(x, dict):
+                if {"obip", "name", "start", "timeout", "delay"} <= set(x):
+                    found.append(x)
+                for v in x.values():
+                    walk(v)
+            elif isinstance(x, list):
+                for v in x:
+                    walk(v)
+
+        walk(whole)
+        self.assertGreater(len(found), 40)
+        for j in found:
+            self.assertIn("spec_hash", j)
+            self.assertEqual(len(j["spec_hash"]) % 2, 0)
+        self.assertEqual(sum(1 for j in found if len(j["spec_hash"]) != 64 or j["spec_hash"] == "00" * 32), 3)
+
+    def test_the_tags_section(self):
+        whole = json.loads(r.VECTOR_FILE.read_text())
+        doc = whole["tags"]
+        p = r.PARAMS[doc["params"]]
+        d = r.dep_from_json(doc["deployment"])
+        self.assertEqual(r.deployment_message(p, d).hex(), doc["message"])
+        self.assertEqual((r.deployment_id(p, d).hex(), r.signal_tag(p, d).hex()), (doc["id"], doc["tag"]))
+        self.assertEqual((doc["id"], len(doc["tag"])), (doc["tag"], 64))
+        self.assertEqual(doc["opt_in"], d.name + ":" + doc["tag"])
+        self.assertEqual(r.parse_opt_in(doc["opt_in"]), (d.name, bytes.fromhex(doc["tag"])))
+        self.assertEqual(r.eye_word(bytes.fromhex(doc["tag"])), doc["eye_word"])
+        self.assertEqual(doc["proquint_check"], {"bytes": "7f000001", "words": "lusab-babad"})
+        own = doc["everything_names_the_tag"]
+        self.assertEqual((own["tag"], own["state_of_the_deployment_long_after"], own["unknown_passes"],
+                          own["halt_height"], own["opt_in_with_this_tag_signals_for"]),
+                         (doc["tag"], "active", [], None, [d.name]))
+        for key, shared in (("everything_names_a_tag_with_the_same_first_16_bytes", 32),
+                            ("everything_names_a_tag_with_the_same_first_31_bytes", 62)):
+            c = doc[key]
+            self.assertEqual(c["tag"][:shared], doc["tag"][:shared], key)
+            self.assertNotEqual(c["tag"], doc["tag"], key)
+            self.assertEqual(c["state_of_the_deployment_long_after"], "failed", key)
+            self.assertIsNotNone(c["halt_height"], key)
+            self.assertEqual(c["unknown_passes"], [{"window": 4, "tag": c["tag"], "halt_height": c["halt_height"]}], key)
+            self.assertEqual(c["opt_in_with_this_tag_signals_for"], [], key)
+        self.assertEqual(len(doc["opt_in_refused"]), 9)
+        for c in doc["opt_in_refused"]:
+            self.assertEqual((c["error"], err(r.parse_opt_in, c["text"])), ("opt-in-form", "opt-in-form"), c["label"])
+        sz = doc["sizes"]
+        self.assertEqual((sz["now_two_32_byte_tags"], sz["at_99f91b2_two_16_byte_tags"],
+                          sz["with_the_4_byte_signal_of_the_first_version"]), (r.sizes(64), r.sizes(32), r.sizes(4)))
+        self.assertEqual(sz["now_two_32_byte_tags"], r.sizes())
+        self.assertEqual(whole["constants"]["signal_tag_bytes"], 32)
+        self.assertEqual(whole["constants"]["signal_bytes"], 64)
+        # Everywhere in the file: a value under "tag" is 32 bytes, a signal field 64, and no value of the
+        # former widths is left where a tag or a field is meant.
+        tags, fields, sixteen = [], [], []
+
+        def walk(x, key=""):
+            if isinstance(x, dict):
+                for k, v in x.items():
+                    if key in ("miner_yes", "witness_yes"):      # a tally is keyed by tag
+                        tags.append(k)
+                    walk(v, k)
+            elif isinstance(x, list):
+                for v in x:
+                    walk(v, key)
+            elif isinstance(x, str):
+                if key in ("tag", "tags", "names", "passing_tags", "acknowledged"):
+                    tags.append(x)
+                elif key in ("field", "signal", "block_signals") or key.startswith("signal_"):
+                    fields.append(x)
+                if len(x) == 32 and all(c in "0123456789abcdef" for c in x):
+                    sixteen.append(x)
+
+        walk(whole)
+        self.assertGreater(len(tags), 100)
+        self.assertGreater(len(fields), 400)
+        self.assertEqual({len(x) for x in tags}, {64})
+        self.assertEqual({len(x) for x in fields}, {128})
+        self.assertEqual(sixteen, [])
+
 
 class ReviewB(unittest.TestCase):
     """`REVIEW-B-work/activation_boundaries.py`, part by part."""
 
     M, S = P, SP
-    dep = r.Deployment(18, "example-a", 4, 8, 1)
+    dep = r.Deployment(18, "example-a", 4, 8, 1, SPEC)
     tag = r.signal_tag(P, dep)
     none = r.tally_for(tag, 0, N, 0, WT)
     yes = r.tally_for(tag, N, N, WT, WT)
@@ -1221,17 +1854,17 @@ class ReviewB(unittest.TestCase):
 
     def test_part_04_every_field_value(self):
         S = self.S
-        self.assertEqual((r.check_signal(bytes(32)), r.check_signal(b"\xff" * 32)), (bytes(32), b"\xff" * 32))
-        self.assertEqual([err(r.check_signal, x) for x in (2**32, -1, True, bytes(4))], ["signal-width"] * 4)
+        self.assertEqual((r.check_signal(bytes(64)), r.check_signal(b"\xff" * 64)), (bytes(64), b"\xff" * 64))
+        self.assertEqual([err(r.check_signal, x) for x in (2**32, -1, True, bytes(4), bytes(32))], ["signal-width"] * 5)
         e0, e1, e2 = list(r.window_epochs(S, 2))
-        ones = b"\xff" * 32
+        ones = b"\xff" * 64
         tl = r.tally_window(S, 2, [ones] * r.window_blocks(S),
                             [({"a": 5}, [r.Statement("a", ones, r.opening(S, e))]) for e in (e0, e1, e2)])
         # The finding: all ones locked in every deployment at once. A field now names at most two
         # deployments, and all ones names one tag that no definition has.
-        self.assertEqual(tl.passing_tags(), [b"\xff" * 16])
+        self.assertEqual(tl.passing_tags(), [b"\xff" * 32])
         self.assertFalse(tl.passes(self.tag))
-        self.assertNotIn(b"\xff" * 16, {r.signal_tag(P, d) for d in (self.dep, A)})
+        self.assertNotIn(b"\xff" * 32, {r.signal_tag(P, d) for d in (self.dep, A)})
 
     def test_part_05_configuration_change_in_a_window(self):
         # The finding: the text did not say which configuration. It does now (the derived one), and the
@@ -1300,13 +1933,13 @@ class ReviewB(unittest.TestCase):
         self.assertEqual([(w, x) for w, x, _ in r.unknown_passes(M, [dep], hist)], [(5, NINE)])
         # The finding: a table that later gained a definition on the same bit read the old signals as
         # its own lock-in. A definition now answers only to its own tag, and its tag is a hash of it.
-        late = r.Deployment(40, "written-later", 4, 8, 1)
+        late = r.Deployment(40, "written-later", 4, 8, 1, SPEC)
         self.assertNotEqual(r.signal_tag(M, late), NINE)
         self.assertEqual([s.name for s in r.states(M, late, hist)][4:8], ["started", "started", "started", "failed"])
         self.assertEqual(r.rules_id_at(M, [dep, late], hist, r.decision_height(M, 9)), r.rules_id(M, []))
         # No choice of the free fields reaches a given tag short of a second preimage of 128 bits.
         for i in range(2_000):
-            self.assertNotEqual(r.signal_tag(M, r.Deployment(40 + i % 7, "written-later-%d" % i, 4 + i % 3, 8 + i % 3 + i % 5, 1)), NINE)
+            self.assertNotEqual(r.signal_tag(M, r.Deployment(40 + i % 7, "written-later-%d" % i, 4 + i % 3, 8 + i % 3 + i % 5, 1, SPEC)), NINE)
         # The finding also said: "every node warns, nothing changes". Every node now stops, by rule, one
         # window after the decision, until its operator has answered for the tag.
         self.assertEqual(r.halt_height(M, [dep], hist), r.decision_height(M, 5) + N)
@@ -1315,7 +1948,7 @@ class ReviewB(unittest.TestCase):
 
     def test_part_10_two_definitions_never_share_a_signal(self):
         M = self.M
-        d1, d2 = r.Deployment(30, "change-x", 4, 8, 1), r.Deployment(31, "change-y", 4, 8, 1)
+        d1, d2 = r.Deployment(30, "change-x", 4, 8, 1, SPEC), r.Deployment(31, "change-y", 4, 8, 1, SPEC)
         t1, t2 = r.signal_tag(M, d1), r.signal_tag(M, d2)
         self.assertNotEqual(t1, t2)
         for_x = r.tally_for(t1, N, N, WT, WT)                   # everyone signals for change-x
@@ -1326,7 +1959,7 @@ class ReviewB(unittest.TestCase):
         h = r.activation_height(M, d1, r.decision_height(M, 4))
         self.assertEqual(r.rules_id_at(M, [d1, d2], tl, h), r.rules_id(M, [d1]))
         r.check_table(M, [d1, d2])                              # they may sit in one table: each has its own tag
-        self.assertEqual(err(r.check_table, M, [d1, d2, r.Deployment(32, "change-z", 4, 8, 1)]), "table-slots")
+        self.assertEqual(err(r.check_table, M, [d1, d2, r.Deployment(32, "change-z", 4, 8, 1, SPEC)]), "table-slots")
         # A node whose table has change-y in place of change-x does not follow the lock-in of change-x
         # in silence: the tag is unknown to it and it stops.
         self.assertEqual(r.halt_height(M, [d2], tl), r.decision_height(M, 4) + N)
@@ -1352,9 +1985,9 @@ class ReviewB(unittest.TestCase):
         p, w, blocks, ep = r._small_window("passes")
         self.assertEqual(err(r.tally_window, S, 2, blocks[:-1], ep), "window-blocks")
         self.assertEqual(r.tally_window(S, 2, blocks + [NO] * 10_000, ep).miner_total, 10_018)
-        self.assertEqual([err(r.check_deployment, P, r.Deployment(18, "x", 4, 7, 1)),
-                          err(r.check_deployment, P, r.Deployment(18, "x", 4, 57, 1))], ["deployment-life"] * 2)
-        self.assertIsNone(err(r.check_deployment, P, r.Deployment(18, "x", 4, 8, 1)))
+        self.assertEqual([err(r.check_deployment, P, r.Deployment(18, "x", 4, 7, 1, SPEC)),
+                          err(r.check_deployment, P, r.Deployment(18, "x", 4, 57, 1, SPEC))], ["deployment-life"] * 2)
+        self.assertIsNone(err(r.check_deployment, P, r.Deployment(18, "x", 4, 8, 1, SPEC)))
 
 
 if __name__ == "__main__":
