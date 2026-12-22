@@ -27,7 +27,7 @@ edition = "2021"
 # ed25519-dalek 3), keccak 0.2.3 needs 1.89 (under the test oracle slh-dsa).
 # The repository's toolchain is pinned in /rust-toolchain.toml (1.94.1).
 rust-version = "1.89"
-license = "MIT OR Apache-2.0"
+license = "AGPL-3.0-or-later"
 publish = false
 description = "Release co-signatures: Ed25519 (minisign) AND k-of-n SLH-DSA-SHAKE-256s over a canonical manifest"
 

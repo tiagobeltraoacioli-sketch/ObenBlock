@@ -63,6 +63,13 @@ allow = [
     "Unicode-3.0",
 ]
 
+# relsig itself is AGPL-3.0-or-later since 2026-12-22 (NOTICE), and
+# cargo-deny applies the license policy to the crate it checks. The exception
+# is scoped to this crate: a copyleft dependency still fails.
+[[licenses.exceptions]]
+name = "relsig"
+allow = ["AGPL-3.0-or-later"]
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"

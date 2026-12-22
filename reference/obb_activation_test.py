@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests of the ObenBlock activation reference (reference/obb_activation.py):
 the rules of docs/DESIGN-obenblock-activation.md, independently of any Rust
 implementation.
