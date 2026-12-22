@@ -7,10 +7,16 @@ the first independent review** (`REVIEW-B-design-surface.md`, verdict
 (section 14). It is base code: it must exist at the genesis, because a later
 OBIP can only use a mechanism that every node already has.
 
+Also on 2026-12-22 the coordinator ruled on the point the revision had left
+open: the id of a deployment binds what the deployment specifies, through a
+mandatory `spec_hash` (section 5.1). That change is in the reference and is
+not reviewed either.
+
 Reference: `reference/obb_activation.py`, vectors
-`reference/obb_activation_vectors.json` (format v3), tests
-`reference/obb_activation_test.py` (91 tests; class `ReviewB` holds the
-reviewer's twelve boundary checks). Process: `docs/obip/obip-0001.md`.
+`reference/obb_activation_vectors.json` (format v4), tests
+`reference/obb_activation_test.py` (100 tests; class `ReviewB` holds the
+reviewer's twelve boundary checks, class `SpecHash` the eight on the
+specification hash). Process: `docs/obip/obip-0001.md`.
 Plain summary for everyone: `docs/GOVERNANCE.md`.
 
 ## 1. What is decided
@@ -25,10 +31,10 @@ witness set or finality alone.
 | Topic | Decision |
 | --- | --- |
 | Who activates | miners **and** witnesses, over the same windows; neither side alone |
-| What a signal says | it names deployments, each by a 16-byte tag of its definition; never a free bit |
+| What a signal says | it names deployments, each by a 16-byte tag of its definition (its dates and the hash of what it specifies); never a free bit |
 | Miner signal | a fixed 32-byte field in the coinbase commitment (two tags); the 80-byte header is not touched |
 | Witness signal | the same 32-byte field in the statement each witness signs once per epoch with the key that holds its weight |
-| Default | **no signal.** An operator opts in to a deployment by name. Installing software signals nothing |
+| Default | **no signal.** An operator opts in to a definition, by its name and its tag. Installing software signals nothing, and an opt-in never moves to another definition |
 | Miner threshold | strictly more than 1/2 of the window's blue blocks |
 | Witness threshold | strictly more than 2/3 of the witness weight, summed over the window's epochs (the PoCI quorum), with the weights of the configuration PoCI derives for each epoch |
 | Finality | a window is decided only when everything its tally reads is below a finalized checkpoint; a stalled window waits, it is not dropped |
@@ -90,8 +96,15 @@ invalid.
   refused unknown values would need a rule change to be used, which is the
   problem this mechanism exists to solve.
 - **The default is no signal.** A node writes 32 zero bytes in its templates
-  and in its statements unless its operator has opted in to a deployment by
-  name (`--signal <name>`, once per deployment). Installing a release, for a
+  and in its statements unless its operator has opted in to a definition:
+  the name of a deployment together with the tag it had when the operator
+  read it (`--signal <name>:<tag>`, once per deployment; `getdeployments`
+  prints the string, and a bare name is refused). If the software later
+  carries that name under another tag, because a date or the specification
+  changed, the node signals nothing for it and says so: an opt-in never
+  moves to another definition (reference `pinned_opt_ins`). By name alone, a
+  release that redefined a deployment would collect the signals of every
+  operator who had opted in to the old one. Installing a release, for a
   security fix or for any other reason, signals nothing: a release can carry
   a definition, it cannot cast the votes of the people who install it
   (review A-5). A tag in a field means: the operator of the software that
@@ -219,6 +232,16 @@ name different `vote_config_id` and are therefore not evidence under the
 "same id" rule (a witness that signs for both sides of a rule split); and
 review finding C-7 (statement slots can be flooded), which is also a cheap
 veto here (section 14).
+
+**Checked after `spec_hash` entered the deployment id (section 5.1): nothing
+in this list moved.** The ids that `rules_id` is taken over have other
+values; they are still 32 bytes, the message of `rules_id`, of
+`vote_config_id` and of `conf_commitment` is the one written above, a tag is
+still the first 16 bytes of an id, `activation_signal` is still 32 bytes at
+offset 192 and the commitment 224 bytes (test
+`SpecHash.test_the_id_is_the_stated_message`). The confirmations design
+reads `rules_id` as 32 opaque bytes and has nothing to change on this
+account.
 
 ## 3. Windows and heights
 
@@ -380,18 +403,118 @@ table:
 | `start` | first window that counts | at least `quiet_periods` = 4 (epoch 224) |
 | `timeout` | first window that no longer counts | `start + 4` to `start + 52` (56 days to 2 years) |
 | `delay` | windows between the lock-in decision and activation | 1 to 26 (14 days to 1 year) |
+| `spec_hash` | the hash of what the deployment specifies (5.1) | 32 bytes, mandatory, never all zero |
 
 ```text
 deployment_id = tagged("OBB/activation/deployment", u32(chain_id) ‖ u32(obip) ‖ u64(start)
-                       ‖ u64(timeout) ‖ u64(delay) ‖ u8(len(name)) ‖ name)
+                       ‖ u64(timeout) ‖ u64(delay) ‖ u8(len(name)) ‖ name ‖ spec_hash[32])
 tag           = deployment_id[0:16]         what a signal carries; never 16 zero bytes
 ```
 
 Every field is in the id, so every field moves the tag, and so does the
 chain. A definition answers only to its own tag: one written after signals
 were given cannot read them, and two definitions that differ in any field
-never share a signal (tests `ReviewB`, parts 9 and 10). What the id does
-**not** bind is the text of the rule (section 14).
+never share a signal (tests `ReviewB`, parts 9 and 10; class `SpecHash`).
+
+### 5.1 `spec_hash`: what a deployment specifies
+
+Coordinator's decision of 2026-12-22. Without it, two releases could carry a
+deployment with the same number, name and dates and different parameters
+(another vault script, other attestor keys). They would have one id and
+count the same signals, and then either separate at the activation or leave
+the choice of the keys to whichever release most operators had installed.
+
+There are two kinds, under two domain tags, so that one can never be taken
+for the other:
+
+```text
+a proposal WITH deployment parameters
+    spec_hash = tagged("OBB/activation/spec/params", block)
+    block     = u8(version) ‖ field_1 ‖ ... ‖ field_n     the canonical encoding of the
+                                                          proposal's "Deployment parameters"
+a proposal WITHOUT parameters
+    spec_hash = tagged("OBB/activation/spec/text", the bytes of docs/obip/obip-NNNN.md
+                       at the revision that the deployment table names)
+```
+
+**Parameters.** Every value that a rule of the deployment reads and that the
+base rules do not already fix is a parameter: a key, a script, an address, a
+limit, a table, a constant. The proposal lists them in its "Deployment
+parameters" section and defines their encoding; the rule reads them from
+that block and from nowhere else (OBIP-1). The framing is the same for every
+proposal:
+
+- the first byte is the version of the encoding, 1 to 255; another encoding
+  is another version, and so another hash;
+- the fields come in the order the proposal lists them, and every one is
+  always present. There is no optional field: "no value" is a value that
+  the proposal spells out (a zero, an empty string, an empty list);
+- an integer has the width the proposal states, little-endian;
+- a byte string of fixed width is its bytes; one of variable length is its
+  length (`u16` unless the proposal states `u32`) and then its bytes;
+- a list is its count and then its items, in the order the proposal gives a
+  meaning to; a set is its count and then its items in ascending byte
+  order, with no item twice;
+- nothing else: no padding, no trailing byte, no text outside ASCII. One
+  value has one encoding, and a decoder refuses every other.
+
+The proposal carries a test vector: the values, the bytes of the block and
+the `spec_hash`. The block encodes values, not the file, so such a proposal
+can print its own `spec_hash`, `deployment_id` and tag. The vectors hold a
+worked block (section `spec`, "an illustration of the framing rules, not a
+proposal": a limit, a script, a set of three keys, a threshold).
+
+**Text.** For a proposal with nothing to parameterise, the hash is taken over
+the bytes of the proposal file as they are stored, with no normalisation (a
+line ending, a final newline or a byte order mark makes another text), at
+one revision of this repository. The deployment table names that revision
+by its full commit id. The commit id is a pointer for whoever recomputes;
+what binds is the hash of the bytes. A file cannot contain its own hash, so
+such a proposal lists the other fields and the words "spec: text", and its
+`spec_hash`, id and tag are read in the deployment table and in
+`getdeployments`. Later edits of the file (its status line, a typo) change
+nothing: the table names the revision that was frozen.
+
+**Where the software carries it.** The deployment table is one constant list
+in the consensus crate (package ACT-1 of section 12, not written yet:
+`crates/gnb-crypto/src/core/activation_obip.rs`), one entry per deployment:
+`obip`, `name`, `start`, `timeout`, `delay`, `spec_hash`, and, outside the
+id, `spec_kind` (parameters or text) and `spec_source` (the path of the
+proposal and the revision). For the parameters kind the entry holds no
+literal hash: `spec_hash` is `spec_hash_params(encode(PARAMS))`, where
+`PARAMS` is the one constant that the rule's own code reads, so the
+software cannot enforce parameters other than the ones its id names. For
+the text kind the entry holds the 32 bytes, and a CI step recomputes them
+from `git show <revision>:<path>`.
+
+**How a node shows it to its operator.** `getdeployments` lists, for every
+entry: the name, the OBIP, the three dates as windows and as heights,
+`spec_kind`, `spec_hash`, `spec_source`, `deployment_id`, the tag, the
+state, the tallies, and the string to opt in with (`<name>:<tag>`).
+`getdeployment <name>` adds, for the parameters kind, every parameter
+decoded from the block the node enforces, field by field, and the block in
+hex. The node logs one line per entry when it starts (name, tag,
+`spec_hash`). When it reports a tag that passed and that it does not know
+(7.2), it lists the entries of its own table that counted in that window
+with their tags, so that an operator sees at once that the software has a
+proposal under another specification than the one the network locked in.
+
+**What follows** (reference, class `SpecHash`; vectors, section `spec`):
+
+- two deployments that differ only in `spec_hash` have different ids,
+  different tags and different `rules_id`; one bit of the hash is enough;
+- signals for one never count for the other. Half of the network on each
+  is no pass for either, and neither is miners on one with witnesses on the
+  other;
+- a node whose table has the deployment under another `spec_hash` sees a tag
+  of no entry of its table pass, and halts by the rule of 7.2, exactly as a
+  node that has no such deployment. Its own definition counted nothing;
+- a table never holds one name under two specifications.
+
+**What it does not bind.** The code: what a rule does is what the installed
+software does. For the parameters kind, the prose of the proposal: two texts
+around one parameter block are one definition. And a tag is 16 bytes
+(section 14).
 
 A table holds distinct names and distinct tags, and **never more than two
 entries counting in one window** (`table-slots`): a signal names at most two
@@ -542,6 +665,11 @@ own table is read by its definition, in whatever window it passes.
   words (section 10), never a default. An acknowledgement covers the tag it
   names and nothing else; installing the definition later restores the
   normal reading.
+- **The same deployment under another specification is a rule the node does
+  not know.** A node whose table has the proposal with other parameters, or
+  frozen at another text, has another tag for it (5.1). The tag that passed
+  is then the tag of no entry of its table: the node halts as above, and
+  its report shows its own entry beside the unknown tag.
 - **The halt can come early.** The node cannot know the delay of a
   definition it does not have, so it stops at the earliest possible
   activation, up to 25 windows before the real one when the delay is long.
@@ -721,9 +849,9 @@ party's hands after that, 9.2 applies to that party, founder or not.
 
 | Package | Files | Tests |
 | --- | --- | --- |
-| ACT-1 core | new `crates/gnb-crypto/src/core/activation_obip.rs`: parameters, `Deployment`, tags, table checks, the tally with 256-bit sums, decided heights, the state machine, `rules_id`, `vote_config_id`, the halt height; pure functions | `crates/gnb-crypto/tests/obb_activation_vectors.rs` reproduces `reference/obb_activation_vectors.json` byte for byte; the exhaustive pattern test, the random timelines (on time and late) and the walk over every block of the reference, ported |
+| ACT-1 core | new `crates/gnb-crypto/src/core/activation_obip.rs`: parameters, `Deployment` with `spec_hash` (both kinds, the framing, `spec_kind` and `spec_source` beside it), tags, table checks, the tally with 256-bit sums, decided heights, the state machine, `rules_id`, `vote_config_id`, the halt height; pure functions. For the parameters kind the entry's hash is computed from the constant the rule reads; a CI step recomputes the text kind from the named revision | `crates/gnb-crypto/tests/obb_activation_vectors.rs` reproduces `reference/obb_activation_vectors.json` byte for byte; the exhaustive pattern test, the random timelines (on time and late) and the walk over every block of the reference, ported |
 | ACT-2 formats | the interface of 2.4: the two 32-byte `activation_signal` fields, every value valid (coinbase commitment of 224 bytes: `core/pow_scheme.rs`, `core/block_rules.rs`, `node/src/template.rs`, built-in Stratum V1/V2 job builders, `tools/obenblock-stratum`; epoch statement: the confirmations implementation); `config_id` without `rules_id`; `vote_config_id` in the firm vote, the confirmation vote and the certificate; `rules_id` in `conf_commitment`; `reference/obb_confirm_reference.py`, `reference/poci_reference.py` and their vectors | every value of the signal is valid in both places; a statement with an altered signal fails its signature; a block whose commitment is shorter than 224 bytes is invalid; the Stratum end-to-end tests still pass with a non-zero signal; `vote_config_id` differs exactly when the rule set of the target's block differs; a block that commits another rule set is refused |
-| ACT-3 node | per-window tallies for every tag, decided heights and per-deployment state stored with the chain and rebuilt on a reorganisation; RPC `getdeployments` (states, tallies, unknown passes, the halt height); `--signal <name>`; `--acknowledge-unknown <tag>`; witness duty and templates write `signal_for`; the halt | **a node started without `--signal` writes the all-zero field in every template and every statement**; reorganisation across a decided height; restart inside every state; a node without the deployment halts at `H_halt` with the stated reason, and each of the operator's two actions lifts it; a tally read from blocks equals the stored one |
+| ACT-3 node | per-window tallies for every tag, decided heights and per-deployment state stored with the chain and rebuilt on a reorganisation; RPC `getdeployments` (states, tallies, `spec_kind`, `spec_hash`, `spec_source`, id, tag, unknown passes, the halt height) and `getdeployment <name>` (the decoded parameters); `--signal <name>:<tag>`; `--acknowledge-unknown <tag>`; witness duty and templates write `signal_for`; the halt | **a node started without `--signal` writes the all-zero field in every template and every statement**; an opt-in given for one tag writes nothing once the table has the name under another tag, and a bare name is refused; a node whose table has the deployment under another `spec_hash` halts at `H_halt` and its report shows both; reorganisation across a decided height; restart inside every state; a node without the deployment halts at `H_halt` with the stated reason, and each of the operator's two actions lifts it; a tally read from blocks equals the stored one |
 | ACT-4 gates | `core/activation_suite4.rs`, `core/address256_activation.rs`, `core/activation_kes_hash.rs`: the ObenBlock height becomes "genesis" or "the activation height of deployment X"; the combined rule in `validate_tx_inputs` reads the same source | one test lists every gate of the tree and fails when an ObenBlock gate is neither 0 nor driven by a deployment (the gate table owed since the December integration); the cross-package test of the December merge |
 | ACT-5 rehearsal | regtest scenario on the 4-epoch window; partition simulator (`reference/sim/`) with signals | miners only: no lock-in; witnesses only: no lock-in; both: locked in, then active at the computed height; finality stalled at the decision point: the window is decided late and then counts; two rule sets across an activation with the handoff delayed: votes do not add up from `H`; a node without the deployment halts at `H_halt`; a split of witnesses across two rule sets finalizes on neither side below 2/3 |
 
@@ -734,7 +862,8 @@ party's hands after that, 9.2 applies to that party, founder or not.
    and in the statement (2.3). The coordinator asked to keep four bytes
    unless they cannot carry the commitment safely: they cannot, and a hash
    of the list fails for a second reason (the counterexample of 2.3).
-3. No signal by default; opt-in by name (2.3).
+3. No signal by default; opt-in to a definition, by name and tag, which
+   never moves to another definition (2.3).
 4. Blue blocks instead of the selected chain only (section 4); counted by
    number, not by work.
 5. Witness weight summed over the window instead of a quorum in every epoch,
@@ -763,16 +892,13 @@ party's hands after that, 9.2 applies to that party, founder or not.
     only carrier; never the fast confirmation vote. With the statement
     included inside its own epoch the cutoff has one epoch of slack, and the
     settling time could be one epoch instead of two. Kept at two here.
-14. **Open, for the coordinator: the id does not bind the text of the
-    rule.** Two releases can each carry a deployment with the same five
-    fields and different code; they have the same id and the same tag, and
-    signals given for one are read by the other. A hash of the OBIP's
-    specification in the id's preimage (no byte on the wire) would make the
-    tag name the text; it cannot bind the code, which is whatever operators
-    install. It needs a rule in OBIP-1 for which bytes of the proposal are
-    frozen and hashed. With it, a 16-byte tag would give 64 bits against the
-    author of a text preparing a twin; one slot with a full 32-byte id costs
-    the same bytes as two tags.
+14. The id binds what the deployment specifies (`spec_hash`, 5.1):
+    coordinator's decision of 2026-12-22 on the point this list had left
+    open. Two kinds under two domain tags. The parameters kind binds every
+    value a rule reads and not the prose around them; the text kind binds
+    the bytes of the proposal file, which therefore cannot print its own id.
+    The tag stays 16 bytes and the signal field 32: what that leaves open is
+    in section 14.
 
 ## 14. Not done / not proven
 
@@ -804,7 +930,31 @@ party's hands after that, 9.2 applies to that party, founder or not.
   hashrate, and with more than 8,640 equal honest keys no deployment could
   ever pass. The fix is a rule of the confirmations design (the review
   suggests a weight floor for statements).
-- **The id does not bind the text of the rule** (section 13, item 14).
+- **`spec_hash` is in the reference and in this document only**, written
+  and tested by one author on the day it was decided, and not reviewed. No
+  proposal has a "Deployment parameters" block yet, so the framing rules of
+  5.1 have been applied to one made-up example.
+- **A 16-byte tag gives 64 bits against whoever writes both definitions.**
+  Before `spec_hash`, two releases with the same dates and other parameters
+  shared a tag at no cost. Now, finding a second definition for a tag that
+  someone else fixed takes about 2^128 tries; but whoever writes a proposal
+  chooses free bytes in it (a key, a script) and can look for two
+  definitions with one tag in about 2^64 tries. No cost figure is given
+  here; it is a search a funded party can make. With such a pair, the
+  party publishes one definition, lets the network signal for it, and later
+  ships software with the twin: that software reads the lock-in as its own,
+  does not halt, and separates from the network at the activation under
+  other parameters. The full ids differ, so the two sides have different
+  `rules_id` and cannot finalize each other's blocks, but neither side is
+  warned beforehand. Three ways to close it, none adopted here because
+  each moves something that this decision said must not move, or that
+  another design reads: one slot holding a full 32-byte id (the same 32
+  bytes; two proposals could then never pass in one window); two full ids
+  (a 256-byte commitment); or a tag derived from the id by an iterated
+  hash, which leaves every width alone and multiplies the cost of every
+  try by the number of iterations. Coordinator's decision.
+- **What the id still does not bind**: the code, and for the parameters
+  kind the prose of the proposal (5.1).
 - **A definition prepared in private** can be signalled by a party with both
   majorities and published afterwards (9.2). Tags prove that a definition
   was fixed before the signals, not that it was public.
