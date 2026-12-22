@@ -108,7 +108,12 @@ step_preflight() {
   kit_log "founder key in source: $(python3 -I "$KIT_DIR/lib/apply_founder_key.py" status "$SRC_DIR")"
   [ -f "$SRC_DIR/tools/obenblock-stratum/Cargo.toml" ] || kit_die "$SRC_DIR has no tools/obenblock-stratum (the CPU miner)"
   grep -q 'stratum_v2' "$SRC_DIR/node/src/main.rs" || kit_die "$SRC_DIR has no built-in stratum servers (obenblock/stratum-node)"
-  kit_check_address "$OWNER_ADDRESS" mainnet
+  kit_check_address "$OWNER_ADDRESS" "$NETWORK"
+  kit_log "network: $NETWORK (chain id $KIT_CHAIN_ID, P2P $KIT_P2P_PORT, RPC $KIT_RPC_PORT, coin $KIT_TICKER)"
+  if [ "$NETWORK" = testnet ]; then
+    kit_log "test network genesis in source: $(kit_testnet_genesis "$SRC_DIR")"
+  fi
+  kit_log "roles: Stratum open on [${STRATUM_PUBLIC_HOSTS:-none}]; CPU miner off on [${MINER_OFF_HOSTS:-none}]; explorer on [${EXPLORER_HOSTS:-none}]"
   kit_log "owner: $OWNER_ADDRESS${OWNER_ADDRESS_GNB:+ (GnB form $OWNER_ADDRESS_GNB)}"
   [ -f "$SSH_KEY" ] || kit_die "SSH key $SSH_KEY not found"
   for h in $HOSTS; do
@@ -120,7 +125,7 @@ echo "gnb-node=$(systemctl is-active gnb-node 2>/dev/null) enabled=$(systemctl i
 echo "bloch-active-units=$(systemctl list-units --type=service --state=active --no-legend "bloch-*" 2>/dev/null | wc -l)"
 echo "obenblock-node=$(systemctl is-active obenblock-node 2>/dev/null)"
 echo "gnb-processes=$(pgrep -c -x gnb || true) obenblock-processes=$(pgrep -c -x obenblock || true)"
-for p in 80 18110 18210 18310 3333 3334 3335 2087; do o=$(sudo ss -ltnpH "sport = :$p" | head -1); [ -n "$o" ] && echo "port $p in use: $o"; done
+for p in 80 '"$KIT_P2P_PORT $KIT_RPC_PORT $KIT_METRICS_PORT"' 3333 3334 3335 2087; do o=$(sudo ss -ltnpH "sport = :$p" | head -1); [ -n "$o" ] && echo "port $p in use: $o"; done
 echo "ufw: $(sudo ufw status | head -1)"
 command -v python3 >/dev/null && echo "python3=$(python3 --version 2>&1)" || echo "python3=MISSING"
 ls -d /opt/obenblock /var/lib/obenblock /etc/obenblock 2>/dev/null | sed "s/^/existing: /" || true' | tr -d '\r'
@@ -148,6 +153,10 @@ step_genesis() {
     case $a in --yes) yes=1 ;; --full-tests) full=--full-tests ;; --rehearsal) rehearsal=1 ;; *) kit_die "genesis: unknown option $a" ;; esac
   done
   kit_src_check
+  # This step mines the MAINNET genesis (or rehearses that search). The
+  # genesis of the public test network is not mined by this kit yet: its
+  # launch bits wait for a bench on a host.
+  [ "$NETWORK" = mainnet ] || kit_die "the genesis step is mainnet's: with NETWORK=$NETWORK nothing is mined (the test network genesis is still the launch placeholder and this kit has no step for it yet)"
   local src=$SRC_DIR ts bdir=$BUILD_DIR tag=mainnet
   if [ $rehearsal -eq 1 ]; then
     ts=$REHEARSAL_TS; tag=rehearsal
@@ -249,7 +258,17 @@ step_build() {
   git -C "$SRC_DIR" show HEAD:crates/gnb-crypto/src/core/genesis.rs > "$tmpd/crates/gnb-crypto/src/core/genesis.rs"
   head_st=$(python3 -I "$KIT_DIR/lib/apply_genesis.py" status "$tmpd"); rm -rf "$tmpd"
   [ "$st" = "$head_st" ] || [ $dirty_ok -eq 1 ] || kit_die "the genesis in the tree ($st) is not the committed one ($head_st)"
-  case $st in launched*) ;; *) [ -n "$allow" ] || kit_die "SRC_DIR has the LAUNCH PLACEHOLDER: run the genesis step and commit it (or --allow-placeholder for a test build)" ;; esac
+  if [ "$NETWORK" = testnet ]; then
+    # The same refusal as mainnet's, on the test network's own genesis. A
+    # mined one is refused too for now: release-build.sh does not record it
+    # (genesis_testnet= in RELEASE), so no host could install the release.
+    case $(kit_testnet_genesis "$SRC_DIR") in
+      placeholder) [ -n "$allow" ] || kit_die "SRC_DIR has the TEST NETWORK GENESIS PLACEHOLDER: its genesis is not mined, no release is built for NETWORK=testnet (or --allow-placeholder for a test build, which no host installs on testnet)" ;;
+      *) kit_die "SRC_DIR has a mined test network genesis, which this kit cannot label in a release yet (genesis_testnet= in RELEASE)" ;;
+    esac
+  else
+    case $st in launched*) ;; *) [ -n "$allow" ] || kit_die "SRC_DIR has the LAUNCH PLACEHOLDER: run the genesis step and commit it (or --allow-placeholder for a test build)" ;; esac
+  fi
   case $(python3 -I "$KIT_DIR/lib/apply_founder_key.py" status "$SRC_DIR") in
     set\ *) ;;
     *) [ -n "$allow" ] || kit_die "the founder public key of the genesis ledger is not set in SRC_DIR: run 'obb-launch.sh founder-key <file>' and commit it (or --allow-placeholder for a test build)" ;;
@@ -334,7 +353,7 @@ explorer_key() {
 }
 
 step_deploy() {
-  kit_check_address "$OWNER_ADDRESS" mainnet
+  kit_check_address "$OWNER_ADDRESS" "$NETWORK"
   local tarball name key h precheck=""
   tarball=$(latest_release) || exit 2
   name=$(basename "$tarball" .tar.gz)
@@ -355,7 +374,7 @@ step_deploy() {
     kit_run "$h" "rm -rf /tmp/obenblock-kit && mkdir -m 700 /tmp/obenblock-kit"
     kit_put "$h" "$tarball" "/tmp/obenblock-kit/"
     kit_put "$h" "$key" "/tmp/obenblock-kit/explorer-api.key"
-    kit_run "$h" "cd /tmp/obenblock-kit && ${precheck}tar -xzf $name.tar.gz && sudo bash $name/host/install.sh --release /tmp/obenblock-kit/$name --owner $OWNER_ADDRESS --peers '$(kit_peers_for "$h")' --miner-label $(kit_miner_label "$h") --miner-threads $MINER_THREADS --stratum-v1-port $STRATUM_V1_PORT --stratum-v2-port $STRATUM_V2_PORT --witness $WITNESS --share-threads $WITNESS_SHARE_THREADS --node-mine $NODE_MINE --stratum-proxy $STRATUM_PROXY --stratum-proxy-port $STRATUM_PROXY_PORT --explorer $EXPLORER_TLS --explorer-port $EXPLORER_PORT --explorer-key /tmp/obenblock-kit/explorer-api.key --explorer-auth ${EXPLORER_AUTH:-hmac+static} --dns-seed $DNS_SEED; rc=\$?; rm -f /tmp/obenblock-kit/explorer-api.key; exit \$rc" | tr -d '\r'
+    kit_run "$h" "cd /tmp/obenblock-kit && ${precheck}tar -xzf $name.tar.gz && sudo bash $name/host/install.sh --release /tmp/obenblock-kit/$name --owner $OWNER_ADDRESS --peers '$(kit_peers_for "$h")' --miner-label $(kit_miner_label "$h") --miner-threads $MINER_THREADS --stratum-v1-port $STRATUM_V1_PORT --stratum-v2-port $STRATUM_V2_PORT --witness $WITNESS --share-threads $WITNESS_SHARE_THREADS --node-mine $NODE_MINE --stratum-proxy $STRATUM_PROXY --stratum-proxy-port $STRATUM_PROXY_PORT --network $NETWORK --stratum-public $(kit_stratum_public "$h") --miner $(kit_miner "$h") --explorer $(kit_explorer_for "$h") --explorer-port $EXPLORER_PORT --explorer-key /tmp/obenblock-kit/explorer-api.key --explorer-auth ${EXPLORER_AUTH:-hmac+static} --dns-seed $DNS_SEED; rc=\$?; rm -f /tmp/obenblock-kit/explorer-api.key; exit \$rc" | tr -d '\r'
     # An upgrade or a new env file takes effect only on a restart: the units
     # that run are restarted on the new release, node first (one host at a
     # time, so the other two keep the network up). Before the launch nothing
@@ -363,7 +382,7 @@ step_deploy() {
     kit_run "$h" 'set -e
 if systemctl is-active --quiet obenblock-node; then
   sudo systemctl restart obenblock-node
-  for i in $(seq 1 60); do curl -s -m 2 -H content-type:application/json -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getblockcount\",\"params\":[]}" http://127.0.0.1:18210/ >/dev/null && break; sleep 2; done
+  for i in $(seq 1 60); do curl -s -m 2 -H content-type:application/json -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getblockcount\",\"params\":[]}" http://127.0.0.1:'"$KIT_RPC_PORT"'/ >/dev/null && break; sleep 2; done
   for u in obenblock-cpu-miner obenblock-explorer-api obenblock-stratum; do
     if systemctl is-active --quiet $u || systemctl is-failed --quiet $u; then sudo systemctl restart $u; fi
   done
@@ -376,7 +395,7 @@ fi' | tr -d '\r'
 
 print_dns_records() {
   local h n any=0
-  for h in $HOSTS; do
+  for h in $EXPLORER_HOSTS; do
     n=$(kit_explorer_name "$h")
     case $n in *.sslip.io) continue ;; esac
     [ $any -eq 0 ] && { echo "DNS records to create in the Cloudflare dashboard (zone of the names; proxy status: DNS only, grey cloud):"; any=1; }
@@ -394,6 +413,7 @@ step_explorer_tls() {
   kit_select_hosts "$@"
   print_dns_records
   for h in $SEL; do
+    kit_in_list "$h" "$EXPLORER_HOSTS" || { kit_log "== $h is not an explorer host (EXPLORER_HOSTS): no certificate"; continue; }
     kit_log "== explorer TLS on $h: https://$(kit_explorer_name "$h"):$EXPLORER_PORT"
     local second=""
     case $(kit_explorer_name "$h") in *.sslip.io) ;; *) [ "${EXPLORER_SSLIP_SAN:-on}" = on ] && second="$(kit_dashed "$h").sslip.io" ;; esac
@@ -411,7 +431,7 @@ step_start() {
 n=$(pgrep -c -x obenblock || true)
 if [ "$n" -gt 0 ] && ! systemctl is-active --quiet obenblock-node; then echo "refusing: $n obenblock process(es) run outside the unit"; exit 3; fi
 sudo systemctl start obenblock-node
-for i in $(seq 1 60); do curl -s -m 2 -H content-type:application/json -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getblockcount\",\"params\":[]}" http://127.0.0.1:18210/ >/dev/null && break; sleep 2; done
+for i in $(seq 1 60); do curl -s -m 2 -H content-type:application/json -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getblockcount\",\"params\":[]}" http://127.0.0.1:'"$KIT_RPC_PORT"'/ >/dev/null && break; sleep 2; done
 echo "obenblock-node $(systemctl is-active obenblock-node)"
 for i in $(seq 1 30); do sudo test -s /var/lib/obenblock/stratum-v2-authority.json && break; sleep 1; done
 sudo python3 -I -c "import json; k = json.load(open(\"/var/lib/obenblock/stratum-v2-authority.json\")); print(\"STRATUM_V2_KEY\", k[\"public_b58\"], k[\"fingerprint_hex\"])" || echo "STRATUM_V2_KEY missing"
@@ -439,11 +459,16 @@ step_verify() {
   for h in $SEL; do
     out="$STATE_DIR/logs/status-$h.txt"
     kit_log "== status $h"
-    kit_run "$h" 'sudo -n true 2>/dev/null || sudo -v; sudo python3 -I /opt/obenblock/current/host/status.py' 2>&1 | tr -d '\r' > "$out" || true
+    kit_run "$h" "sudo -n true 2>/dev/null || sudo -v; sudo python3 -I /opt/obenblock/current/host/status.py --rpc-port $KIT_RPC_PORT --metrics-port $KIT_METRICS_PORT" 2>&1 | tr -d '\r' > "$out" || true
     grep -v '^OBB-STATUS ' "$out" || true
     files+=("$h=$out")
   done
-  python3 -I "$KIT_DIR/lib/verify_summary.py" --network mainnet ${genesis_raw:+--genesis "$genesis_raw"} \
+  # With a host whose CPU miner is off, the summary is told which hosts
+  # run one (the others must run none).
+  local miner_hosts=""
+  [ -z "$MINER_OFF_HOSTS" ] || miner_hosts=$(kit_miner_hosts)
+  python3 -I "$KIT_DIR/lib/verify_summary.py" --network "$NETWORK" ${genesis_raw:+--genesis "$genesis_raw"} \
+    ${miner_hosts:+--miner-hosts "$miner_hosts"} \
     --miner-threads "$MINER_THREADS" --node-mine "$NODE_MINE" --witness "$WITNESS" "${files[@]}" \
     > "$STATE_DIR/logs/verify-last.txt" || rc=$?
   cat "$STATE_DIR/logs/verify-last.txt"
@@ -465,7 +490,10 @@ step_site() {
     grep -q '^RESULT OK' "$STATE_DIR/logs/verify-last.txt" 2>/dev/null \
       || kit_die "the last verify was not RESULT OK: run ./obb-launch.sh verify first"
   fi
-  for h in $HOSTS; do
+  # Only the hosts whose Stratum is open to outside miners are published
+  # (STRATUM_PUBLIC_HOSTS; every host by default).
+  [ -n "$STRATUM_PUBLIC_HOSTS" ] || kit_die "STRATUM_PUBLIC_HOSTS is empty: the site has no Stratum endpoint to publish"
+  for h in $STRATUM_PUBLIC_HOSTS; do
     k=$(cat "$STATE_DIR/stratum-v2-$h.key" 2>/dev/null || true)
     if [ -z "$k" ] && [ $rehearsal -eq 1 ]; then
       k=9bRehearsa1KeyNotARea1KeyNotARea1KeyNotARea1Key111
@@ -485,15 +513,19 @@ step_site() {
   cp "$SRC_DIR/wrangler.toml" "$out/"
   cp "$SRC_DIR/scripts/site-launch-fill.mjs" "$out/scripts/"
   python3 -I "$KIT_DIR/lib/site_launch.py" --site "$out/site" --genesis-hash "$GENESIS_HASH" \
-    --launch-ts "$GENESIS_TIMESTAMP" --seeds "$HOSTS" --stratum "$stratum" \
+    --launch-ts "$GENESIS_TIMESTAMP" --seeds "$HOSTS" --p2p-port "$KIT_P2P_PORT" --stratum "$stratum" --stratum-hosts "$STRATUM_PUBLIC_HOSTS" \
     --v1-port "$STRATUM_V1_PORT" --v2-port "$STRATUM_V2_PORT" --release "$rel" --release-sha256 "$sha" \
     ${RELEASE_URL:+--release-url "$RELEASE_URL"} --dns-seed "$DNS_SEED" --out "$out/launch.json"
   cp "$out/launch.json" "$STATE_DIR/launch-$tag.json"
   # The Worker's variables in the copied wrangler.toml: the origins of this
   # kit, the sslip.io fallbacks, the chain id and the genesis (getblockhash 0,
   # raw order: what the origins sign). Secrets stay out of the file.
-  local fallback="" chain_id=0x4f420001
-  for h in $HOSTS; do
+  # Only the hosts that serve the public explorer API are origins
+  # (EXPLORER_HOSTS; every host by default).
+  local fallback="" chain_id=$KIT_CHAIN_ID
+  [ -n "$EXPLORER_HOSTS" ] || kit_die "EXPLORER_HOSTS is empty: the site needs at least one explorer origin"
+  [ "$NETWORK" = mainnet ] || kit_log "WARNING: NETWORK=$NETWORK: the site tree is the mainnet site (its pages say OBB and mainnet); the Worker variables below are the test network's, the pages are not for publication as they are"
+  for h in $EXPLORER_HOSTS; do
     # sslip.io names are only fallbacks (the Worker accepts OBB_ORIGINS in the
     # zone only); a host without a zone name is served through its fallback.
     case $(kit_explorer_name "$h") in

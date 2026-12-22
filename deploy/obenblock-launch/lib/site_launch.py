@@ -64,15 +64,20 @@ def build(a):
         if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{40,60}", key):
             raise SystemExit(f"--stratum: {ip}: {key!r} is not a Base58 authority key (the node writes it on first start)")
         v2[ip] = key
-    missing = [s for s in seeds if s not in v2]
+    # The hosts whose Stratum is published: every seed, or --stratum-hosts
+    # (hosts whose Stratum is closed to outside miners are seeds only).
+    miners = a.stratum_hosts.split() if a.stratum_hosts else seeds
+    if not miners or any(m not in seeds for m in miners):
+        raise SystemExit("--stratum-hosts must name at least one host, each one of the seeds")
+    missing = [s for s in miners if s not in v2]
     if missing:
         raise SystemExit("--stratum: no V2 authority key for " + ", ".join(missing))
     if not re.fullmatch(r"[0-9a-f]{64}", a.release_sha256):
         raise SystemExit("--release-sha256 must be 64 hex digits")
     when = utc(a.launch_ts)
     short = f"{a.genesis_hash[:8]}…{a.genesis_hash[-8:]}"
-    v1_list = ", ".join(f"stratum+tcp://{ip}:{a.v1_port}" for ip in seeds)
-    v2_list = ", ".join(f"stratum2+tcp://{ip}:{a.v2_port}/{v2[ip]}" for ip in seeds)
+    v1_list = ", ".join(f"stratum+tcp://{ip}:{a.v1_port}" for ip in miners)
+    v2_list = ", ".join(f"stratum2+tcp://{ip}:{a.v2_port}/{v2[ip]}" for ip in miners)
     release = f"{a.release} · tarball SHA-256 {a.release_sha256}" + (f" · {a.release_url}" if a.release_url else "")
     values = {
         "BANNER": f"OBENBLOCK · MAINNET LIVE SINCE {time.strftime('%d %b %Y', time.gmtime(a.launch_ts)).upper()} · GENESIS {short}",
@@ -142,6 +147,8 @@ def main(argv):
     ap.add_argument("--seeds", required=True)
     ap.add_argument("--p2p-port", type=int, default=18110)
     ap.add_argument("--stratum", required=True)
+    ap.add_argument("--stratum-hosts", default="",
+                    help="the seeds whose Stratum is published (default: every seed)")
     ap.add_argument("--v1-port", type=int, default=3333)
     ap.add_argument("--v2-port", type=int, default=3334)
     ap.add_argument("--release", required=True)

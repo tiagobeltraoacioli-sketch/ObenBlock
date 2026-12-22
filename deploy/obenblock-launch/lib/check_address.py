@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """Check an ObenBlock payout address with the repository's reference codec.
 
-    check_address.py <repo>/reference <address> mainnet|regtest
+    check_address.py <repo>/reference <address> mainnet|regtest|testnet
 
 Exit 0 when the address is an ObenBlock single-key or policy address of the
 network (obb1q / obb1m / obb1z on mainnet, obb1t / obb1n / tobb1z on
-regtest); a GnB form is refused so the payout is never written in the old
+regtest and on the public test network, which share the test address
+family); a GnB form is refused so the payout is never written in the old
 family's notation. Python 3.9 or later, standard library only.
 """
 import sys
 
 
 def main(argv):
-    if len(argv) != 4 or argv[3] not in ("mainnet", "regtest"):
+    if len(argv) != 4 or argv[3] not in ("mainnet", "regtest", "testnet"):
         print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
         return 64
     ref, address, network = argv[1], argv[2].strip(), argv[3]

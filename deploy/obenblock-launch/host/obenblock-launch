@@ -10,7 +10,9 @@
 # OPS-3).
 #
 # /etc/obenblock/obenblock.env (install.sh writes it):
-#   OBB_NETWORK            mainnet | regtest
+#   OBB_NETWORK            mainnet | regtest | testnet (the public test
+#                          network: --chain obenblock --testnet, ports
+#                          18112 / 18212 / 18312)
 #   OBB_CARRYOVER          the uncompressed Bloch G3 snapshot
 #   OBB_PAYOUT_ADDRESS     the owner's obb1 address: --stratum-payout (and
 #                          --miner-address, the label fallback of the stratum
@@ -63,7 +65,8 @@ path OBB_DATA_DIR "$OBB_DATA_DIR"
 case $OBB_NETWORK in
   mainnet) p2p=18110; rpc=18210; metrics=18310; set -- --chain obenblock ;;
   regtest) p2p=18111; rpc=18211; metrics=18311; set -- --chain obenblock --regtest ;;
-  *) die "OBB_NETWORK must be mainnet or regtest" ;;
+  testnet) p2p=18112; rpc=18212; metrics=18312; set -- --chain obenblock --testnet ;;
+  *) die "OBB_NETWORK must be mainnet, regtest or testnet" ;;
 esac
 p2p=${OBB_P2P_PORT:-$p2p}; rpc=${OBB_RPC_PORT:-$rpc}; metrics=${OBB_METRICS_PORT:-$metrics}
 num OBB_P2P_PORT "$p2p"; num OBB_RPC_PORT "$rpc"; num OBB_METRICS_PORT "$metrics"

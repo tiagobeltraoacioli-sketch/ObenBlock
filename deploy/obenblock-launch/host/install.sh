@@ -9,7 +9,15 @@
 #              [--explorer letsencrypt|none] [--explorer-port 2087]
 #              [--explorer-key <file>] [--explorer-auth hmac|hmac+static]
 #              [--dns-seed none|default]
-#              [--network mainnet|regtest] [--root <dir>]
+#              [--network mainnet|regtest|testnet] [--root <dir>]
+#              [--stratum-public on|off] [--miner on|off]
+#
+# --network testnet is the public test network (ports 18112 / 18212; owner
+# address of the test family); like mainnet it needs a release with that
+# network's mined genesis (genesis_testnet= in RELEASE).
+# --stratum-public off keeps the built-in Stratum servers on 127.0.0.1 and
+# opens no Stratum port (a witness host: only its own CPU miner connects).
+# --miner off installs the CPU miner unit but leaves it disabled and stopped.
 #
 # Installs the release into /opt/obenblock/releases/<id> and points
 # /opt/obenblock/current at it (the previous target becomes
@@ -43,6 +51,7 @@ say() { echo "install.sh: $*"; }
 RELEASE="" OWNER="" PEERS="" MINER_LABEL="cpu" MINER_THREADS=auto V1_PORT=3333 V2_PORT=3334
 WITNESS=on SHARE_THREADS=1 NODE_MINE=off PROXY=off PROXY_PORT=3335
 EXPLORER=none EXPLORER_PORT=2087 EXPLORER_KEY="" EXPLORER_AUTH=hmac+static DNS_SEED=none NETWORK=mainnet ROOT=""
+STRATUM_PUBLIC=on MINER=on
 while [ $# -gt 0 ]; do
   case $1 in
     --release) RELEASE=$2; shift 2 ;;
@@ -63,6 +72,8 @@ while [ $# -gt 0 ]; do
     --explorer-auth) EXPLORER_AUTH=$2; shift 2 ;;
     --dns-seed) DNS_SEED=$2; shift 2 ;;
     --network) NETWORK=$2; shift 2 ;;
+    --stratum-public) STRATUM_PUBLIC=$2; shift 2 ;;
+    --miner) MINER=$2; shift 2 ;;
     --root) ROOT=$2; shift 2 ;;
     *) die "unknown argument $1" ;;
   esac
@@ -79,7 +90,8 @@ esac
 case $NETWORK in
   mainnet) case $OWNER in obb1t*|obb1n*|tobb1*|obb1[!qmz]*) die "--owner is not a mainnet address" ;; obb1*) ;; *) die "--owner must start with obb1" ;; esac ;;
   regtest) case $OWNER in obb1t*|obb1n*|tobb1*) ;; *) die "--owner must be a regtest address (obb1t, obb1n, tobb1)" ;; esac ;;
-  *) die "--network must be mainnet or regtest" ;;
+  testnet) case $OWNER in obb1t*|obb1n*|tobb1*) ;; *) die "--owner must be a test network address (obb1t, obb1n, tobb1)" ;; esac ;;
+  *) die "--network must be mainnet, regtest or testnet" ;;
 esac
 case $MINER_LABEL in
   ''|*[!A-Za-z0-9_-]*) die "--miner-label must be [A-Za-z0-9_-]" ;;
@@ -93,6 +105,8 @@ isnum --stratum-v1-port "$V1_PORT"; isnum --stratum-v2-port "$V2_PORT"; isnum --
 isnum --share-threads "$SHARE_THREADS"
 [ "$V1_PORT" != "$V2_PORT" ] || die "Stratum V1 and V2 need different ports"
 isonoff --witness "$WITNESS"; isonoff --node-mine "$NODE_MINE"; isonoff --stratum-proxy "$PROXY"
+isonoff --stratum-public "$STRATUM_PUBLIC"; isonoff --miner "$MINER"
+[ "$STRATUM_PUBLIC" = on ] || [ "$PROXY" = off ] || die "--stratum-proxy on needs --stratum-public on (the proxy is for outside miners)"
 for p in $PEERS; do
   case $p in /*) ;; *) die "peer '$p' is not a multiaddr" ;; esac
   case $p in *[!A-Za-z0-9./:_-]*) die "peer '$p' has characters outside a multiaddr" ;; esac
@@ -112,12 +126,24 @@ if [ "$NETWORK" = mainnet ]; then
     *) die "release $ID has no mainnet genesis (built from the launch placeholder)" ;;
   esac
 fi
+# The public test network: the same refusal as mainnet, on its own genesis.
+if [ "$NETWORK" = testnet ]; then
+  GENESIS=$(sed -n 's/^genesis_testnet=//p' "$RELEASE/RELEASE")
+  case $GENESIS in
+    [0-9a-f]*) [ ${#GENESIS} -eq 64 ] || die "release testnet genesis '$GENESIS' is not a block id" ;;
+    *) die "release $ID has no testnet genesis (built from the test network launch placeholder)" ;;
+  esac
+fi
 [ -x "$RELEASE/obenblock-cpu-miner" ] || die "release $ID has no obenblock-cpu-miner (built without tools/obenblock-stratum)"
 if [ "$PROXY" = on ]; then
   [ -x "$RELEASE/obenblock-stratum" ] || die "release $ID has no obenblock-stratum for --stratum-proxy on"
   [ "$PROXY_PORT" != "$V1_PORT" ] && [ "$PROXY_PORT" != "$V2_PORT" ] || die "--stratum-proxy-port collides with the built-in servers"
 fi
-if [ "$NETWORK" = mainnet ]; then P2P=18110; RPC=18210; else P2P=18111; RPC=18211; fi
+case $NETWORK in
+  mainnet) P2P=18110; RPC=18210 ;;
+  testnet) P2P=18112; RPC=18212 ;;
+  *) P2P=18111; RPC=18211 ;;
+esac
 
 STAGE=0
 if [ -n "$ROOT" ]; then
@@ -260,6 +286,9 @@ fi
   printf 'OBB_PEERS="%s"\n' "$PEERS"
   printf 'OBB_RPC_KEY_FILE=/etc/obenblock/rpc.key\n'
   printf 'OBB_DNS_SEED=%s\n' "$DNS_SEED"
+  # Closed Stratum: the servers listen on the loopback only (the host's own
+  # CPU miner connects there); the firewall below opens no Stratum port.
+  [ "$STRATUM_PUBLIC" = on ] || printf 'OBB_STRATUM_IP=127.0.0.1\n'
   printf 'OBB_STRATUM=on\nOBB_STRATUM_V1_PORT=%s\n' "$V1_PORT"
   printf 'OBB_STRATUM_V2=on\nOBB_STRATUM_V2_PORT=%s\n' "$V2_PORT"
   printf 'OBB_STRATUM_V2_KEY=/var/lib/obenblock/stratum-v2-authority.json\n'
@@ -336,6 +365,14 @@ for u in obenblock-node obenblock-cpu-miner obenblock-explorer-api; do
 done
 [ "$PROXY" = on ] && install -m 644 "$RELEASE/units/obenblock-stratum.service" "$R/etc/systemd/system/obenblock-stratum.service"
 
+# What this install decided, for the status script and the operator.
+{
+  printf 'network=%s\n' "$NETWORK"
+  printf 'stratum_public=%s\n' "$STRATUM_PUBLIC"
+  printf 'miner=%s\n' "$MINER"
+} > "$R/etc/obenblock/roles"
+chmod 644 "$R/etc/obenblock/roles"
+
 if [ $STAGE -eq 1 ]; then
   say "staged release $ID under $ROOT (no users, ufw or systemctl)"
   exit 0
@@ -344,8 +381,15 @@ fi
 # ── Firewall: P2P and stratum public, explorer to Cloudflare only ──
 if command -v ufw >/dev/null; then
   ufw allow "$P2P/tcp" comment 'ObenBlock P2P' >/dev/null
-  ufw allow "$V1_PORT/tcp" comment 'ObenBlock stratum V1' >/dev/null
-  ufw allow "$V2_PORT/tcp" comment 'ObenBlock stratum V2' >/dev/null
+  if [ "$STRATUM_PUBLIC" = on ]; then
+    ufw allow "$V1_PORT/tcp" comment 'ObenBlock stratum V1' >/dev/null
+    ufw allow "$V2_PORT/tcp" comment 'ObenBlock stratum V2' >/dev/null
+  else
+    # A host that had them open (an earlier install) is closed again.
+    ufw delete allow "$V1_PORT/tcp" >/dev/null 2>&1 || true
+    ufw delete allow "$V2_PORT/tcp" >/dev/null 2>&1 || true
+    say "Stratum closed on this host: $V1_PORT and $V2_PORT listen on 127.0.0.1 only, no firewall rule"
+  fi
   [ "$PROXY" = on ] && ufw allow "$PROXY_PORT/tcp" comment 'ObenBlock stratum proxy' >/dev/null
   if [ "$EXPLORER" = letsencrypt ]; then
     while read -r cidr; do
@@ -354,7 +398,11 @@ if command -v ufw >/dev/null; then
   fi
   ufw status | grep -q '^Status: active' || say "WARNING: ufw is inactive on this host; the rules are recorded but not enforced"
 else
-  say "WARNING: ufw not installed; open $P2P/tcp, $V1_PORT/tcp and $V2_PORT/tcp by hand"
+  if [ "$STRATUM_PUBLIC" = on ]; then
+    say "WARNING: ufw not installed; open $P2P/tcp, $V1_PORT/tcp and $V2_PORT/tcp by hand"
+  else
+    say "WARNING: ufw not installed; open $P2P/tcp by hand (Stratum stays on 127.0.0.1)"
+  fi
 fi
 
 # The explorer API refuses requests more than 60 s off: keep the clock on NTP.
@@ -363,7 +411,14 @@ if command -v timedatectl >/dev/null && [ "$(timedatectl show -p NTP --value 2>/
 fi
 
 systemctl daemon-reload
-systemctl enable obenblock-node.service obenblock-cpu-miner.service >/dev/null 2>&1
+systemctl enable obenblock-node.service >/dev/null 2>&1
+if [ "$MINER" = on ]; then
+  systemctl enable obenblock-cpu-miner.service >/dev/null 2>&1
+else
+  # The unit stays installed (one command turns it on); it does not run.
+  systemctl disable --now obenblock-cpu-miner.service >/dev/null 2>&1 || true
+  say "CPU miner off on this host: obenblock-cpu-miner is installed, disabled and stopped"
+fi
 if [ "$EXPLORER" = letsencrypt ]; then
   command -v nft >/dev/null || die "nft (nftables) is not installed: apt-get install nftables, then run deploy again"
   systemctl enable --now obenblock-explorer-firewall.service obenblock-explorer-firewall-reapply.timer >/dev/null 2>&1 \

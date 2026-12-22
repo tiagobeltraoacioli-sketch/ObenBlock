@@ -491,6 +491,31 @@ class Launchers(unittest.TestCase):
         env.update(over)
         return env
 
+    def test_testnet_arguments(self):
+        # The public test network: its own flag and ports; everything else
+        # as mainnet. A closed Stratum binds the loopback.
+        peers = "/ip4/45.77.67.52/tcp/18112 /ip4/80.240.16.185/tcp/18112"
+        p = self.launch(**self.mainnet_env(OBB_NETWORK="testnet", OBB_PAYOUT_ADDRESS=REG_OWNER, OBB_WITNESS_PAYOUT=REG_OWNER,
+                                           OBB_PEERS=peers, OBB_STRATUM_IP="127.0.0.1"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        args = p.stdout.split()
+        self.assertEqual(args[1:4], ["--chain", "obenblock", "--testnet"])
+        self.assertNotIn("--regtest", args)
+        opt = {a: args[i + 1] for i, a in enumerate(args[:-1]) if a.startswith("--")}
+        self.assertEqual(opt["--listen"], "/ip4/0.0.0.0/tcp/18112")
+        self.assertEqual(opt["--rpc-port"], "18212")
+        self.assertEqual(opt["--stratum-addr"], "127.0.0.1:3333")
+        self.assertEqual(opt["--stratum-v2-addr"], "127.0.0.1:3334")
+        self.assertIn("18312", " ".join(args), "the metrics port of the test network")
+        for peer in peers.split():
+            self.assertIn(peer, args)
+        m = self.launch(**self.mainnet_env()).stdout.split()
+        self.assertNotIn("--testnet", m)
+        self.assertNotIn("18112", " ".join(m))
+        bad = self.launch(**self.mainnet_env(OBB_NETWORK="signet"))
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("mainnet, regtest or testnet", bad.stderr)
+
     def test_mainnet_arguments(self):
         p = self.launch(**self.mainnet_env())
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -537,7 +562,7 @@ class Launchers(unittest.TestCase):
                     {"OBB_STRATUM": "on", "OBB_PAYOUT_ADDRESS": ""}, {"OBB_STRATUM_IP": "0.0.0.0 --rpc-public"}, {"OBB_STRATUM": "on", "OBB_STRATUM_MAX_PER_IP": "9 --rpc-public"},
                     {"OBB_WITNESS": "on"}, {"OBB_WITNESS": "on", "OBB_WITNESS_KEY": "/nonexistent/k.json",
                                             "OBB_WITNESS_PASSWORD_FILE": "/etc/pw"},
-                    {"OBB_NETWORK": "testnet"}, {"OBB_DNS_SEED": "evil.example"}):
+                    {"OBB_NETWORK": "signet"}, {"OBB_DNS_SEED": "evil.example"}):
             with self.subTest(env=env):
                 base = {"OBB_PAYOUT_ADDRESS": OWNER}
                 base.update(env)
@@ -627,6 +652,102 @@ class InstallStaged(unittest.TestCase):
                                "--peers", "/ip4/209.250.236.240/tcp/18110 /ip4/152.236.5.112/tcp/18110",
                                "--miner-label", "cpu-136-244-93-186", "--root", stage, *extra],
                               capture_output=True, text=True)
+
+    def test_testnet_needs_its_own_genesis_and_a_test_address(self):
+        # The public test network has the refusals mainnet has: a release
+        # without that network's mined genesis is not installed.
+        tmp = tempfile.mkdtemp()
+        try:
+            stage = os.path.join(tmp, "stage")
+            rel = self.make_release(tmp, "aaa-g1-c1")           # a mainnet genesis only
+            p = self.install(rel, stage, "--network", "testnet", owner=REG_OWNER)
+            self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+            self.assertIn("has no testnet genesis (built from the test network launch placeholder)", p.stderr)
+            self.assertFalse(os.path.exists(os.path.join(stage, "etc/obenblock/obenblock.env")))
+            # A mainnet address is refused on the test network, and the reverse.
+            p = self.install(rel, stage, "--network", "testnet")
+            self.assertEqual(p.returncode, 2)
+            self.assertIn("--owner must be a test network address", p.stderr)
+            p = self.install(rel, stage, owner=REG_OWNER)
+            self.assertEqual(p.returncode, 2)
+            self.assertIn("not a mainnet address", p.stderr)
+            p = self.install(rel, stage, "--network", "signet")
+            self.assertIn("--network must be mainnet, regtest or testnet", p.stderr)
+            # With that network's genesis in RELEASE it is staged as testnet.
+            with open(os.path.join(rel, "RELEASE"), "a") as fh:
+                fh.write("genesis_testnet=" + "cd" * 32 + "\n")
+            subprocess.run("find . -type f ! -name SHA256SUMS | sed 's|^./||' | sort | xargs sha256sum > SHA256SUMS",
+                           shell=True, cwd=rel, check=True)
+            p = self.install(rel, stage, "--network", "testnet", owner=REG_OWNER)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            env = rd(os.path.join(stage, "etc/obenblock/obenblock.env"))
+            self.assertIn("OBB_NETWORK=testnet\n", env)
+            self.assertIn(f"OBB_PAYOUT_ADDRESS={REG_OWNER}\n", env)
+            self.assertIn("network=testnet\n", rd(os.path.join(stage, "etc/obenblock/roles")))
+            with open(os.path.join(rel, "RELEASE"), "a") as fh:
+                fh.write("")
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_stratum_closed_and_miner_off_on_a_host(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            rel = self.make_release(tmp, "aaa-g1-c1")
+            # Default: as before, Stratum on every interface, miner on.
+            open_stage = os.path.join(tmp, "open")
+            p = self.install(rel, open_stage)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            env = rd(os.path.join(open_stage, "etc/obenblock/obenblock.env"))
+            self.assertNotIn("OBB_STRATUM_IP", env)
+            self.assertEqual(rd(os.path.join(open_stage, "etc/obenblock/roles")),
+                             "network=mainnet\nstratum_public=on\nminer=on\n")
+            # A witness host: Stratum on the loopback only; the miner still
+            # reaches it there.
+            closed = os.path.join(tmp, "closed")
+            p = self.install(rel, closed, "--stratum-public", "off")
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            env = rd(os.path.join(closed, "etc/obenblock/obenblock.env"))
+            self.assertIn("OBB_STRATUM_IP=127.0.0.1\n", env)
+            self.assertIn("OBB_STRATUM=on\n", env)
+            self.assertIn("OBB_MINER_URL=stratum+tcp://127.0.0.1:3333\n", rd(os.path.join(closed, "etc/obenblock/miner.env")))
+            self.assertIn("stratum_public=off\n", rd(os.path.join(closed, "etc/obenblock/roles")))
+            # The launcher turns that environment into loopback binds.
+            lenv = {"PATH": os.environ["PATH"], "OBB_LAUNCH_PRINT": "1", "OBB_CARRYOVER": __file__}
+            for line in env.splitlines():
+                k, _, v = line.partition("=")
+                if k in ("OBB_STRATUM_IP", "OBB_STRATUM", "OBB_STRATUM_V2", "OBB_STRATUM_V1_PORT", "OBB_STRATUM_V2_PORT",
+                         "OBB_PAYOUT_ADDRESS", "OBB_NETWORK"):
+                    lenv[k] = v.strip('"')
+            args = subprocess.run(["sh", os.path.join(KIT, "host/obenblock-launch")], env=lenv, capture_output=True,
+                                  text=True).stdout.split()
+            self.assertIn("127.0.0.1:3333", args)
+            self.assertIn("127.0.0.1:3334", args)
+            self.assertNotIn("0.0.0.0:3333", args)
+            # The proxy for outside miners makes no sense on a closed host.
+            p = self.install(rel, os.path.join(tmp, "x"), "--stratum-public", "off", "--stratum-proxy", "on")
+            self.assertEqual(p.returncode, 2)
+            self.assertIn("--stratum-proxy on needs --stratum-public on", p.stderr)
+            # The front host: miner unit installed, switched off.
+            front = os.path.join(tmp, "front")
+            p = self.install(rel, front, "--miner", "off")
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertIn("miner=off\n", rd(os.path.join(front, "etc/obenblock/roles")))
+            self.assertTrue(os.path.exists(os.path.join(front, "etc/systemd/system/obenblock-cpu-miner.service")))
+            for bad in (("--miner", "maybe"), ("--stratum-public", "yes")):
+                p = self.install(rel, os.path.join(tmp, "y"), *bad)
+                self.assertEqual(p.returncode, 2, bad)
+            # What the live install does with the two switches (ufw and
+            # systemctl do not run in a staged install): read from the script.
+            sh = rd(os.path.join(KIT, "host/install.sh"))
+            self.assertRegex(sh, r'if \[ "\$STRATUM_PUBLIC" = on \]; then\n    ufw allow "\$V1_PORT/tcp"[^\n]*\n    ufw allow "\$V2_PORT/tcp"')
+            self.assertIn('ufw delete allow "$V1_PORT/tcp"', sh)
+            self.assertIn('ufw delete allow "$V2_PORT/tcp"', sh)
+            self.assertEqual(sh.count('ufw allow "$V1_PORT/tcp"'), 1)
+            self.assertIn("systemctl disable --now obenblock-cpu-miner.service", sh)
+            self.assertRegex(sh, r'if \[ "\$MINER" = on \]; then\n  systemctl enable obenblock-cpu-miner.service')
+            self.assertEqual(sh.count("systemctl enable obenblock-node.service obenblock-cpu-miner.service"), 0)
+        finally:
+            shutil.rmtree(tmp)
 
     def test_staged_install_and_upgrade(self):
         tmp = tempfile.mkdtemp()
@@ -1099,7 +1220,11 @@ class ReleaseSignatures(unittest.TestCase):
                 f"--release /tmp/obenblock-kit/{n} --owner {OWNER} --peers '{peers}' "
                 f"--miner-label cpu-{host.replace('.', '-')} --miner-threads auto --stratum-v1-port 3333 "
                 "--stratum-v2-port 3334 --witness on --share-threads 1 --node-mine off --stratum-proxy off "
-                "--stratum-proxy-port 3335 --explorer letsencrypt --explorer-port 2087 "
+                # Since the network value and the roles per host: three
+                # arguments more, at their defaults (mainnet, every host
+                # does everything), which change nothing on the host.
+                "--stratum-proxy-port 3335 --network mainnet --stratum-public on --miner on "
+                "--explorer letsencrypt --explorer-port 2087 "
                 "--explorer-key /tmp/obenblock-kit/explorer-api.key --explorer-auth hmac+static --dns-seed none; "
                 "rc=$?; rm -f /tmp/obenblock-kit/explorer-api.key; exit $rc")
 
@@ -1282,6 +1407,172 @@ class ReleaseSignatures(unittest.TestCase):
         usage = rd(os.path.join(KIT, "obb-launch.sh"))
         self.assertIn("obb-launch.sh release-manifest", usage)
         self.assertIn("obb-launch.sh release-verify", usage)
+
+
+class HostRoles(unittest.TestCase):
+    """The network value and the roles per host, through the real
+    obb-launch.sh: ssh and scp are stand-ins that record their arguments, so
+    nothing leaves this machine. The layout is the six-host one: five
+    witness hosts and one front host."""
+    HOSTS = ["10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5", "10.0.0.6"]
+    FRONT = "10.0.0.6"
+    ID = "0123456789ab-g065ff1bb-c1a2b3c4d"
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.bin = os.path.join(self.tmp, "bin")
+        os.mkdir(self.bin)
+        for tool in ("ssh", "scp"):
+            wr(os.path.join(self.bin, tool), FAKE_REMOTE)
+            os.chmod(os.path.join(self.bin, tool), 0o755)
+        self.state = os.path.join(self.tmp, "state")
+        os.makedirs(os.path.join(self.state, "dist"))
+        self.tarball = os.path.join(self.state, "dist", "obenblock-release-" + self.ID + ".tar.gz")
+        with open(self.tarball, "wb") as fh:
+            fh.write(gzip.compress(b"kit test release", mtime=0))
+        wr(self.tarball + ".sha256", "cd" * 32 + "  " + os.path.basename(self.tarball) + "\n")
+        self.remote_log = os.path.join(self.tmp, "remote.log")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def conf(self, *lines, owner=OWNER):
+        path = os.path.join(self.tmp, "kit.conf")
+        wr(path, "\n".join([
+            f'OWNER_ADDRESS="{owner}"', f'HOSTS="{" ".join(self.HOSTS)}"', f'KEY_HOSTS="{" ".join(self.HOSTS)}"',
+            'PW_HOSTS=""', 'SSH_USER="ubuntu"', f'SSH_KEY="{self.tmp}/id_test"', f'SRC_DIR="{REPO}"',
+            f'STATE_DIR="{self.state}"', 'RELSIG_KEYSET=""', *lines, ""]))
+        return path
+
+    def kit(self, conf, *args):
+        # No node on the path: the site step then stops after writing its files.
+        env = {"PATH": self.bin + os.pathsep + "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": self.tmp, "KIT_CONF": conf,
+               "KIT_TEST_REMOTE_LOG": self.remote_log}
+        return subprocess.run(["bash", os.path.join(KIT, "obb-launch.sh"), *args], env=env, capture_output=True,
+                              text=True, timeout=120, stdin=subprocess.DEVNULL)
+
+    def installs(self):
+        """host -> the install.sh command line the deploy step sent to it."""
+        out = {}
+        for line in rd(self.remote_log).splitlines():
+            argv = json.loads(line)
+            if argv[0] == "ssh" and "host/install.sh" in argv[-1]:
+                host = argv[-2].split("@")[1]
+                cmd = argv[-1]
+                opts = dict(re.findall(r"(--[a-z0-9-]+) ('[^']*'|\S+)", cmd[cmd.index("host/install.sh"):]))
+                out[host] = {k: v.strip("'") for k, v in opts.items()}
+        return out
+
+    ROLES = ['STRATUM_PUBLIC_HOSTS="10.0.0.6"', 'MINER_OFF_HOSTS="10.0.0.6"', 'EXPLORER_HOSTS="10.0.0.6"']
+
+    def test_default_is_mainnet_and_every_host_does_everything(self):
+        p = self.kit(self.conf(), "deploy")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        got = self.installs()
+        self.assertEqual(sorted(got), self.HOSTS)
+        for h, o in got.items():
+            self.assertEqual((o["--network"], o["--stratum-public"], o["--miner"], o["--explorer"]),
+                             ("mainnet", "on", "on", "letsencrypt"), h)
+            peers = o["--peers"].split()
+            self.assertEqual(peers, [f"/ip4/{x}/tcp/18110" for x in self.HOSTS if x != h])
+
+    def test_the_six_host_layout_on_the_test_network(self):
+        conf = self.conf('NETWORK="testnet"', *self.ROLES, owner=REG_OWNER)
+        p = self.kit(conf, "deploy")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        got = self.installs()
+        self.assertEqual(sorted(got), self.HOSTS)
+        for h, o in got.items():
+            front = h == self.FRONT
+            self.assertEqual(o["--network"], "testnet", h)
+            # Stratum closed on the five witness hosts, open on the front.
+            self.assertEqual(o["--stratum-public"], "on" if front else "off", h)
+            # The miner unit off on one host: the front.
+            self.assertEqual(o["--miner"], "off" if front else "on", h)
+            # One explorer host.
+            self.assertEqual(o["--explorer"], "letsencrypt" if front else "none", h)
+            self.assertEqual(o["--owner"], REG_OWNER)
+            self.assertEqual(o["--peers"].split(), [f"/ip4/{x}/tcp/18112" for x in self.HOSTS if x != h])
+        # The readiness loop asks the test network's RPC port.
+        text = rd(self.remote_log)
+        self.assertIn("http://127.0.0.1:18212/", text)
+        self.assertNotIn("18210", text)
+        self.assertNotIn("18110", text)
+
+    def test_the_network_and_the_roles_are_checked(self):
+        for lines, owner, says in (
+                (['NETWORK="regtest"'], OWNER, "NETWORK in kit.conf must be mainnet or testnet"),
+                (['NETWORK="testnet"'], OWNER, "is not a valid ObenBlock testnet address"),
+                ([], REG_OWNER, "is not a valid ObenBlock mainnet address"),
+                (['MINER_OFF_HOSTS="10.9.9.9"'], OWNER, "is not in HOSTS"),
+                (['EXPLORER_HOSTS="10.0.0.6 10.9.9.9"'], OWNER, "is not in HOSTS"),
+                (['STRATUM_PUBLIC_HOSTS="example.org"'], OWNER, "is not in HOSTS")):
+            p = self.kit(self.conf(*lines, owner=owner), "deploy")
+            self.assertEqual(p.returncode, 2, (lines, p.stderr))
+            self.assertIn(says, p.stderr)
+            self.assertFalse(os.path.exists(self.remote_log), "no host is contacted")
+
+    def test_the_test_network_has_mainnets_refusals(self):
+        # Its genesis is the launch placeholder: nothing is mined by the kit,
+        # no release is built for it, and (InstallStaged) no host installs a
+        # release without that network's genesis.
+        conf = self.conf('NETWORK="testnet"', 'BUILD_HOST="10.0.0.1"', owner=REG_OWNER)
+        for args, says in ((("genesis",), "the genesis step is mainnet's"),
+                           (("genesis", "--rehearsal"), "the genesis step is mainnet's"),
+                           (("build", "--allow-dirty"), "TEST NETWORK GENESIS PLACEHOLDER")):
+            p = self.kit(conf, *args)
+            self.assertEqual(p.returncode, 2, (args, p.stderr))
+            self.assertIn(says, p.stderr)
+            self.assertFalse(os.path.exists(self.remote_log), "no host is contacted")
+        src = rd(os.path.join(REPO, "crates/gnb-crypto/src/core/genesis.rs"))
+        self.assertIn("pub const OBB_TESTNET_GENESIS_TIMESTAMP: u64 = 0;\n", src, "the test network genesis is not mined")
+
+    def site(self, *lines, owner=OWNER):
+        wr(os.path.join(self.state, "genesis-rehearsal.env"),
+           f'GENESIS_HASH={REHEARSAL["display"]}\nGENESIS_HASH_RAW={bytes.fromhex(REHEARSAL["display"])[::-1].hex()}\n'
+           f'GENESIS_TIMESTAMP={REHEARSAL["timestamp"]}\n')
+        p = self.kit(self.conf(*lines, owner=owner), "site", "--rehearsal")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = os.path.join(self.state, "site-rehearsal")
+        return rd(os.path.join(out, "wrangler.toml")), json.loads(rd(os.path.join(out, "launch.json"))), p
+
+    def var(self, toml, name):
+        m = re.search(r'^%s\s*=\s*"([^"]*)"' % name, toml, re.M)
+        self.assertIsNotNone(m, name)
+        return m.group(1)
+
+    def test_the_site_step_with_one_explorer_origin(self):
+        # Before: every host was written as an explorer origin and as a
+        # Stratum endpoint.
+        toml, values, _ = self.site()
+        self.assertEqual(self.var(toml, "OBB_FALLBACK_ORIGINS").count("https://"), 6)
+        self.assertEqual(self.var(toml, "OBB_CHAIN_ID"), "0x4f420001")
+        self.assertEqual(values["STRATUM_ENDPOINT"].count("stratum+tcp://"), 6)
+        self.assertIn("10.0.0.1:18110", values["SEED_NODES"])
+        # The layout: one explorer origin (the front host), one published
+        # Stratum host, every host still a seed node.
+        toml, values, p = self.site(*self.ROLES, 'EXPLORER_NAMES="10.0.0.6=api.obenblock.xyz"')
+        self.assertEqual(self.var(toml, "OBB_ORIGINS"), "https://api.obenblock.xyz:2087")
+        self.assertEqual(self.var(toml, "OBB_FALLBACK_ORIGINS"), "https://10-0-0-6.sslip.io:2087")
+        self.assertEqual(values["STRATUM_ENDPOINT"].count("stratum+tcp://"), 1)
+        self.assertIn("stratum+tcp://10.0.0.6:3333", values["STRATUM_ENDPOINT"])
+        for h in self.HOSTS:
+            self.assertIn(h + ":18110", values["SEED_NODES"])
+            if h != self.FRONT:
+                self.assertNotIn(h.replace(".", "-"), toml)
+                self.assertNotIn(h + ":3333", values["STRATUM_ENDPOINT"])
+        # On the test network: its chain id and its P2P port.
+        toml, values, p = self.site('NETWORK="testnet"', *self.ROLES, owner=REG_OWNER)
+        self.assertEqual(self.var(toml, "OBB_CHAIN_ID"), "0x4f420003")
+        self.assertEqual(self.var(toml, "OBB_FALLBACK_ORIGINS"), "https://10-0-0-6.sslip.io:2087")
+        self.assertIn("10.0.0.2:18112", values["SEED_NODES"])
+        self.assertNotIn("18110", values["SEED_NODES"])
+        self.assertIn("the site tree is the mainnet site", p.stderr)
+        # No explorer host or no open Stratum: nothing to publish.
+        for line, says in (('EXPLORER_HOSTS=""', "EXPLORER_HOSTS is empty"), ('STRATUM_PUBLIC_HOSTS=""', "STRATUM_PUBLIC_HOSTS is empty")):
+            q = self.kit(self.conf(line), "site", "--rehearsal")
+            self.assertEqual(q.returncode, 2, q.stderr)
+            self.assertIn(says, q.stderr)
 
 
 class TimingModel(unittest.TestCase):

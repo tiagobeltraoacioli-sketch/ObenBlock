@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the hosts' status lines (host/status.py) against the launch plan.
 
-    verify_summary.py [--network mainnet|regtest] [--genesis <raw hex>]
+    verify_summary.py [--network mainnet|regtest|testnet] [--genesis <raw hex>]
                       [--miner-threads auto|N] [--node-mine off|on]
                       [--witness on|off] [--no-units]
                       [--miner-hosts <label,...>] [--paced-miner]
@@ -38,7 +38,7 @@ import argparse
 import json
 import sys
 
-CHAIN_IDS = {"mainnet": "0x4f420001", "regtest": "0x4f420002"}
+CHAIN_IDS = {"mainnet": "0x4f420001", "regtest": "0x4f420002", "testnet": "0x4f420003"}
 
 
 def load(path):

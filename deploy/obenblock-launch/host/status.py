@@ -22,7 +22,7 @@ import urllib.request
 
 UNITS = ("obenblock-node", "obenblock-cpu-miner", "obenblock-explorer-api", "obenblock-explorer-firewall",
          "obenblock-explorer-firewall-reapply.timer", "obenblock-stratum")
-PORTS = {18110, 18210, 18310, 3333, 3334, 3335, 9333, 2086, 2087}
+PORTS = {18110, 18210, 18310, 18112, 18212, 18312, 3333, 3334, 3335, 9333, 2086, 2087}
 
 
 def sh(cmd, timeout=10):

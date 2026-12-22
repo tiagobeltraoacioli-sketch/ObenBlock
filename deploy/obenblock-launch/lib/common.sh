@@ -27,6 +27,28 @@ kit_load_conf() {
   EXPLORER_TLS=${EXPLORER_TLS:-letsencrypt}
   EXPLORER_PORT=${EXPLORER_PORT:-2087}
   DNS_SEED=${DNS_SEED:-none}
+  # The network this configuration installs: mainnet (default) or the public
+  # test network. Everything that differs follows from it here.
+  NETWORK=${NETWORK:-mainnet}
+  case $NETWORK in
+    mainnet) KIT_P2P_PORT=18110; KIT_RPC_PORT=18210; KIT_METRICS_PORT=18310; KIT_CHAIN_ID=0x4f420001; KIT_TICKER=OBB ;;
+    testnet) KIT_P2P_PORT=18112; KIT_RPC_PORT=18212; KIT_METRICS_PORT=18312; KIT_CHAIN_ID=0x4f420003; KIT_TICKER=tOBB ;;
+    *) kit_die "NETWORK in kit.conf must be mainnet or testnet (regtest is rehearse-regtest.sh), got '$NETWORK'" ;;
+  esac
+  # Roles per host (default: every host does everything, as before).
+  #   STRATUM_PUBLIC_HOSTS  hosts whose Stratum ports are open to outside
+  #                         miners; on the others the servers listen on
+  #                         127.0.0.1 and no Stratum port is opened
+  #   MINER_OFF_HOSTS       hosts whose CPU miner unit stays off
+  #   EXPLORER_HOSTS        hosts that serve the public explorer API (the
+  #                         origins the site step writes)
+  STRATUM_PUBLIC_HOSTS=${STRATUM_PUBLIC_HOSTS-$HOSTS}
+  MINER_OFF_HOSTS=${MINER_OFF_HOSTS:-}
+  EXPLORER_HOSTS=${EXPLORER_HOSTS-$HOSTS}
+  local role_host
+  for role_host in $STRATUM_PUBLIC_HOSTS $MINER_OFF_HOSTS $EXPLORER_HOSTS; do
+    kit_is_known_host "$role_host" || kit_die "$role_host is named in STRATUM_PUBLIC_HOSTS, MINER_OFF_HOSTS or EXPLORER_HOSTS but is not in HOSTS"
+  done
   if [ -z "${SRC_DIR:-}" ]; then
     SRC_DIR=$(cd "$KIT_DIR/../.." 2>/dev/null && pwd)
   fi
@@ -121,9 +143,38 @@ kit_peers_for() {
   local self=$1 out="" h
   for h in $HOSTS; do
     [ "$h" = "$self" ] && continue
-    out="${out:+$out }/ip4/$h/tcp/18110"
+    out="${out:+$out }/ip4/$h/tcp/$KIT_P2P_PORT"
   done
   printf '%s' "$out"
+}
+
+# Whether host $1 is in the space-separated list $2.
+kit_in_list() {
+  case " $2 " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+
+# The roles of host $1, as install.sh takes them.
+kit_stratum_public() { if kit_in_list "$1" "$STRATUM_PUBLIC_HOSTS"; then printf on; else printf off; fi; }
+kit_miner() { if kit_in_list "$1" "$MINER_OFF_HOSTS"; then printf off; else printf on; fi; }
+kit_explorer_for() { if kit_in_list "$1" "$EXPLORER_HOSTS"; then printf '%s' "$EXPLORER_TLS"; else printf none; fi; }
+
+# The hosts that run the CPU miner, comma separated (verify_summary.py).
+kit_miner_hosts() {
+  local h out=""
+  for h in $HOSTS; do
+    kit_in_list "$h" "$MINER_OFF_HOSTS" || out="${out:+$out,}$h"
+  done
+  printf '%s' "$out"
+}
+
+# "placeholder" while the genesis of the public test network is not mined in
+# the tree at $1, otherwise "launched". A tree without the test network is
+# refused.
+kit_testnet_genesis() {
+  local f="$1/crates/gnb-crypto/src/core/genesis.rs"
+  grep -q '^pub const OBB_TESTNET_GENESIS_TIMESTAMP: u64 = ' "$f" || kit_die "$1 has no public test network (OBB_TESTNET_GENESIS_TIMESTAMP)"
+  if grep -q '^pub const OBB_TESTNET_GENESIS_TIMESTAMP: u64 = 0;$' "$f"; then printf placeholder; else printf launched; fi
 }
 
 kit_dashed() { printf '%s' "$1" | tr . -; }

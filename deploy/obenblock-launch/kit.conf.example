@@ -57,6 +57,30 @@ STRATUM_V2_PORT="3334"
 MINER_THREADS="auto"
 MINER_LABEL_PREFIX="cpu"
 
+# The network these hosts run: "mainnet" (default) or "testnet", the public
+# test network (chain id 0x4f420003, P2P 18112, RPC 18212, coin tOBB, owner
+# address of the test family: obb1t...). Like mainnet's, its genesis is a
+# launch placeholder until it is mined: with "testnet" the genesis step does
+# nothing, the build step refuses, and no host installs a release without
+# that network's genesis.
+NETWORK="mainnet"
+
+# Roles per host. Left out, every host does everything (as before).
+#   STRATUM_PUBLIC_HOSTS  the hosts whose Stratum ports are open to outside
+#                         miners. On the others the servers listen on
+#                         127.0.0.1 for the host's own CPU miner and no
+#                         Stratum port is opened (a witness host).
+#   MINER_OFF_HOSTS       the hosts whose CPU miner unit is installed but
+#                         stays disabled and stopped.
+#   EXPLORER_HOSTS        the hosts that serve the public explorer API: the
+#                         only origins the site step writes, the only hosts
+#                         that get a certificate.
+# Example, six hosts with one front host (the last): five witness hosts with
+# Stratum closed, the front host with Stratum and the explorer and no miner:
+#   STRATUM_PUBLIC_HOSTS="45.77.67.251"
+#   MINER_OFF_HOSTS="45.77.67.251"
+#   EXPLORER_HOSTS="45.77.67.251"
+
 # The node's own --mine as well (off: the miner unit is ~8x faster per
 # thread, AVX-512/AVX2 kernels, and mines the same stratum path as the
 # ASICs; both on would only compete for the same cores).
