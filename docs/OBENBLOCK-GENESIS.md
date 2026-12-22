@@ -17,10 +17,16 @@ pin both.
 | chain id | `0x4F420001` | `0x4F420002` |
 | header bits | `0x1d00ffff` (pow limit, difficulty 1) | `0x207fffff` (pow limit) |
 | ASERT anchor | genesis height and time, launch bits `0x19009d69` (1 EH/s) | genesis height and time, `0x207fffff` |
-| timestamp | 1792968604 | 1,792,281,600 (2026-10-18 00:00 UTC) |
-| version | `0x20002000` | `0x20000000` |
-| nonce | 3658528418 | 0 |
-| block id (display order) | `000000004baf19fe8f8ece82d6d3bcd203aafd7afc4adb21acb21becbbb8437b` | `08d99125…65e8d4c6` |
+| timestamp | **set at launch** | 1,792,281,600 (2026-10-18 00:00 UTC) |
+| version | `0x20000000` + rolled BIP 320 bits, **set at launch** | `0x20000000` |
+| nonce | **set at launch** | 0 |
+| block id (display order) | **set at launch** | `08d99125…65e8d4c6` |
+
+A mainnet genesis was mined and launched on 2026-10-25 (timestamp
+1792968604, block id `000000004baf19fe…bbb8437b`). That chain was stopped on
+2026-10-26 at height 3. The relaunch decided on 2026-12-22 starts from a new
+genesis: the mainnet column is "set at launch" again and that block id
+belongs to no network.
 
 The header is the 80-byte SHA-256d header (§4.1). It has no parents, so the
 parent commitment is `SHA-256d("OBB-PARENTS-v1" ‖ 00000000)`. The Merkle
