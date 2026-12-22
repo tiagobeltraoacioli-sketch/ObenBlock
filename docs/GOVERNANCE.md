@@ -37,8 +37,14 @@ against it, propose a change, or publish a different version.
   alone.
 - **New files** carry an `SPDX-License-Identifier` line that matches the
   part of the tree they are in (`AGPL-3.0-or-later`, `MIT OR Apache-2.0`, or
-  `BSD-2-Clause` for an OBIP's supporting files). No holder line is needed
-  in a file. The existing files are not being edited in bulk for now.
+  `BSD-2-Clause` for an OBIP's supporting files). This applies to source
+  files: code, scripts and configuration that can hold a comment. Documents
+  and data are covered by the statement for their path. No holder line is
+  needed in a file. The existing files are not being edited in bulk for now.
+- **A check** runs in CI: `scripts/check-holder-line.py` fails when one of
+  the project's earlier holder names comes back outside the upstream paths,
+  and when the holder line or one of the upstream notices listed in it is
+  no longer in its file.
 
 This document changes no license of any existing part. What is still open is
 listed under "Not true yet" below.
