@@ -77,6 +77,16 @@ requests use base units. `--yes` skips only confirmation. Signing rewrites the
 file in its original format (legacy or PQ-PSBT JSON). A live keystore/TTY
 password journey was not exercised by the frontend test package.
 
+The node's network is read as the node names it (`getnetworkinfo` `network`:
+"mainnet" or "testnet" on GnB, "mainnet" or "regtest" on ObenBlock) and must be
+the network the spend is for; when the node reports its chain id, the number
+must be the spend's too. The wallet password is asked on the terminal, or taken
+from `GNB_WALLET_PASSWORD_FILE` or `GNB_WALLET_PASSWORD` when one of them is
+set, as `keycheck` and `pubkey` take it: a bridge signer
+(`tools/ponte/signatario_gnb.py`) co-signs with no terminal, after its own
+checks, and passes `--yes`. Without `--yes` and without a terminal nothing is
+signed.
+
 ## RPC and WASM
 
 To send the public review request above to a node with an API key configured:

@@ -190,6 +190,19 @@ pub const fn params(id: ChainId) -> &'static ChainParams {
     }
 }
 
+/// The network of `chain` that a node names `name` in `getnetworkinfo`
+/// ([`ChainParams::network_name`]), if `chain` has a network of that name.
+///
+/// The names are each chain's own: GnB has "mainnet" and "testnet",
+/// ObenBlock "mainnet" and "regtest". They are not the two names of the
+/// address networks ([`Network`]): an ObenBlock regtest node says "regtest"
+/// and its addresses are of the test family. A client that checks which
+/// network its node is on reads the node's answer through this table and
+/// compares chain ids; a name the chain does not have is `None`.
+pub fn network_named(chain: Chain, name: &str) -> Option<&'static ChainParams> {
+    ChainId::ALL.into_iter().map(params).find(|p| p.chain == chain && p.network_name == name)
+}
+
 /// The network of `chain` a binary's flags select: `test` is `--testnet`
 /// (GnB) or `--regtest` (ObenBlock), resolved by [`select_flags`].
 pub const fn select(chain: Chain, test: bool) -> &'static ChainParams {
@@ -317,6 +330,39 @@ pub fn node_params() -> &'static ChainParams {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_node_network_name_is_read_through_its_chain() {
+        // Every network is found under its own chain by the name its node reports.
+        for id in ChainId::ALL {
+            let p = params(id);
+            assert_eq!(network_named(p.chain, p.network_name), Some(p), "{id:?}");
+        }
+        // The name an ObenBlock regtest node reports is a network of the test
+        // address family: `gnb-cli policysign` refused it as "unknown network"
+        // while it read the name as an address network.
+        assert_eq!(
+            network_named(Chain::ObenBlock, "regtest").map(|p| (p.chain_id, p.network)),
+            Some((ChainId::ObenBlockRegtest, Network::Testnet))
+        );
+        assert_eq!(network_named(Chain::Gnb, "testnet").map(|p| p.chain_id), Some(ChainId::Testnet));
+        assert_eq!(network_named(Chain::Gnb, "mainnet").map(|p| p.chain_id), Some(ChainId::Mainnet));
+        assert_eq!(network_named(Chain::ObenBlock, "mainnet").map(|p| p.chain_id), Some(ChainId::ObenBlockMainnet));
+        // Names are per chain and exact.
+        assert_eq!(network_named(Chain::Gnb, "regtest"), None, "GnB has no regtest");
+        for chain in [Chain::Gnb, Chain::ObenBlock] {
+            for name in ["", "Mainnet", "REGTEST", "regtest ", " mainnet", "main", "signet", "obenblock", "gnb"] {
+                assert_eq!(network_named(chain, name), None, "{chain:?} {name:?}");
+            }
+        }
+        // No chain has two networks of one name, so the answer is one network.
+        for a in ChainId::ALL {
+            for b in ChainId::ALL {
+                let (pa, pb) = (params(a), params(b));
+                assert!(a == b || pa.chain != pb.chain || pa.network_name != pb.network_name, "{a:?} {b:?}");
+            }
+        }
+    }
 
     #[test]
     fn chain_ids_are_the_registered_values() {

@@ -220,7 +220,10 @@ def cmd_release():
     env = dict(os.environ)
     env['GNB_WALLET_PASSWORD'] = Path(option('--password-file')).read_text().splitlines()[0].strip()
     # policysign asks the node which network it is on: it takes the same node as the checks.
-    code, out, err = cli([gnb_cli, *cli_flags(vault), '--rpc-port', port, 'policysign', spend, option('--key')], env=env)
+    # --yes: this program has no terminal, and the checks above are its review; without it the
+    # command asks its question, reads end of input and signs nothing.
+    code, out, err = cli([gnb_cli, *cli_flags(vault), '--rpc-port', port, 'policysign', spend, option('--key'), '--yes'],
+                         env=env)
     if code:
         refuse('policysign failed', stderr=err[-800:])
     j.write_text(json.dumps({'tx': tx_hex, 'burn': burn, 'signed_at': int(time.time())}, indent=2))

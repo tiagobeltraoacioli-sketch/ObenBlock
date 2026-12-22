@@ -1803,9 +1803,21 @@ where F: FnOnce(&mut gnb::wallet::pqpsbt::PqPsbt, &gnb::wallet::pqpsbt::SignCont
     let network = document.spend.network;
     if stated.is_some_and(|n| n != network) { return Err("spend network differs from the command line".into()); }
     let info = public_rpc_result(rpc,"getnetworkinfo",&Value::Null)?;
-    let node_network = gnb::wallet::pqpsbt::parse_network(info.get("network").and_then(Value::as_str)
-        .ok_or("node did not report its network")?)?;
-    if node_network != network { return Err("node network differs from the spend network".into()); }
+    // The node names its network in its chain's own words ("regtest" on
+    // ObenBlock regtest), not as an address network: the answer is read
+    // through the chains' table and must be the network this spend is for.
+    let expected = gnb::core::chain::params(document.spend.chain_id());
+    let node = gnb::core::chain::network_named(expected.chain,
+        info.get("network").and_then(Value::as_str).ok_or("node did not report its network")?)
+        .ok_or("unknown network")?;
+    if node.chain_id != expected.chain_id { return Err("node network differs from the spend network".into()); }
+    // A node reports its chain id too (`network_identity_json`); when it
+    // does, the number must be this spend's.
+    if let Some(reported) = info.get("chain_id") {
+        let id = reported.as_str().and_then(|s| s.strip_prefix("0x")).and_then(|h| u32::from_str_radix(h,16).ok())
+            .ok_or("node reported a malformed chain id")?;
+        if id != expected.chain_id.to_u32() { return Err("node chain id differs from the spend's".into()); }
+    }
     let activation = gnb::core::activation::hardening_activation_height_for_signer(document.spend.chain_id());
     if info.get("hardening_activation_height").and_then(Value::as_u64) != Some(activation) {
         return Err("node hardening activation differs from this signer's network rules".into());
@@ -1920,7 +1932,12 @@ fn do_policy_sign(params: &[&str], target: &RpcTarget, stated: Option<gnb::addre
     let (document,legacy,index) = with_policy_preflight(&text,stated,max_fee,&|m,p| rpc_call(target,m,p),|doc,ctx,review| {
         for line in policy_review_lines(doc,ctx,review) { println!("{line}"); }
         if !yes && !gnb::wallet::send::confirm("Sign this policy spend?") { return Err("not signed".into()); }
-        let key = load_keypair(params[1],Some(ctx.network));
+        // The password comes from the prompt, or, as for `keycheck` and
+        // `pubkey`, from GNB_WALLET_PASSWORD_FILE / GNB_WALLET_PASSWORD: a
+        // bridge signer co-signs with no terminal, after its own checks
+        // (tools/ponte/signatario_gnb.py; node/tests/policysign_unattended_cli.rs).
+        // The key is opened only here, after the preflight and the answer.
+        let key = open_keypair(params[1],Some(ctx.network),unattended_wallet_password());
         doc.sign(ctx,&key.public_key,|digest,version| key.sign_tx_digest(digest,version))
     }).unwrap_or_else(|e| die(&e));
     let output = if legacy { document.spend.to_json() } else { document.to_json() }.unwrap_or_else(|e| die(&e));
