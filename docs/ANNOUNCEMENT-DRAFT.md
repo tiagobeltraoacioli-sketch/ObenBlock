@@ -41,9 +41,10 @@ repository (`docs/OBENBLOCK-GENESIS.md`, `reference/obb_genesis.py
 - Supply cap 1,000,000 OBB: 720k mined, 180k Bloch Genesis-3 carry-over
   (paid to the snapshot's own keys) and 100k founder, locked by consensus
   (a one-year cliff, then 36 monthly tranches). No team allocation.
-  The carry-over is not locked and its ownership is narrow: the snapshot
-  has 16 keys, and the founder key holds 93.94% of the carry-over
-  (169,093 OBB).
+  The carry-over is not locked, for any key, and its ownership is narrow:
+  the snapshot has 16 keys, the founder key holds 93.94% of the carry-over
+  (169,093 OBB, spendable from the first block; with the locked 100k that
+  is 26.9% of the cap on one key) and key `be7c81…65e6` holds 4.65%.
 - No balance from the GnB chain. GnB keeps running separately.
 - `obb1…` addresses. Existing `gnb1…` and `bloch1…` keys work, and a
   Bloch carry-over holder spends with the same keystore.

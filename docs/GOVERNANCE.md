@@ -128,8 +128,10 @@ independent attesters, not with one key.
   included.
 - The carry-over of the founder key, like any holder of the snapshot. The
   Bloch Genesis-3 snapshot has 16 keys and the founder key holds 93.94% of
-  the carry-over: 169,093.00249282 OBB. The carry-over is not locked: these
-  coins are spendable from the first block, as every carry-over output is.
+  the carry-over: 169,093.00249282 OBB; key `be7c81…65e6` holds 4.65%. The
+  carry-over is not locked, for any key (the owner's decision of
+  2026-12-22): these coins are spendable from the first block, as every
+  carry-over output is.
   With the locked allocation that is 26.9% of the cap on one key
   (`docs/MONETARY-POLICY.md`, "Who holds the carry-over").
 - Nothing in consensus: no key, no veto, no reserved seat, no fee, no

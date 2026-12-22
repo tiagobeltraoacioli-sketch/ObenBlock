@@ -77,10 +77,12 @@ checkpoints are anchored in **Bloch**.
   - the same fixed conversion rule
     (`floor(v × CARRYOVER_ALLOCATION_SAT / CARRYOVER_SOURCE_TOTAL_SAT)`);
   - the same outputs to the same 20-byte key hashes.
-  The snapshot has 16 keys and the carry-over is not locked: its outputs
-  are spendable from the first block. The founder key `obb1qe986…2073`
-  holds 93.94% of the carry-over (169,093 OBB), besides the locked founder
-  allocation (docs/MONETARY-POLICY.md, "Who holds the carry-over").
+  The snapshot has 16 keys and the carry-over is not locked, for any key
+  (the owner's decision of 2026-12-22): its outputs are spendable from the
+  first block. The founder key `obb1qe986…2073` holds 93.94% of the
+  carry-over (169,093 OBB) besides the locked founder allocation, together
+  26.9% of the cap on one key; key `be7c81…65e6` holds 4.65%
+  (docs/MONETARY-POLICY.md, "Who holds the carry-over").
   A holder opens the same JSON keystore they use for Bloch and GnB today
   (`bloch1…`/`gnb1…` addresses, normalized to `obb1…`, §2) and spends on
   ObenBlock with the same key.

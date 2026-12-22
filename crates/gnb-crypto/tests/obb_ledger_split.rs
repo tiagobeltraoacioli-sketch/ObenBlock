@@ -343,6 +343,18 @@ mod distribution {
         let share = percent(founder, total);
         let whole_obb = obb(founder);
         let whole_obb = whole_obb.split('.').next().unwrap();
+        // Decided 2026-12-22: the carry-over is locked for no key. Every text
+        // names the second key and its share, and what the founder key has
+        // of the cap with its locked allocation (tenths, rounded half up).
+        let second_share = percent(second, total);
+        let second_key = ranked[1].0.to_string();
+        assert_eq!(second_key.len(), 40, "a key hash in hex");
+        let second_short = format!("{}…{}", &second_key[..6], &second_key[36..]);
+        let both_tenths = {
+            let t = ((founder + tokenomics::FOUNDER_ALLOCATION_SAT) as u128 * 1000 + cap as u128 / 2) / cap as u128;
+            format!("{}.{}%", t / 10, t % 10)
+        };
+        assert_eq!((second_share.as_str(), second_short.as_str(), both_tenths.as_str()), ("4.65%", "be7c81…65e6", "26.9%"));
         for (path, exact) in [
             ("docs/MONETARY-POLICY.md", true), ("docs/OBENBLOCK-GENESIS.md", true),
             ("README.md", false), ("docs/DESIGN-obenblock.md", false), ("docs/LAUNCH.md", false),
@@ -355,6 +367,10 @@ mod distribution {
             assert!(flat.contains(&share), "{path}: the founder key's share ({share})");
             assert!(flat.contains(&format!("{whole_obb} OBB")) || flat.contains(&obb(founder)), "{path}: the founder key's carry-over in OBB");
             assert!(flat.to_lowercase().contains("not locked"), "{path}: that the carry-over is not locked");
+            assert!(flat.to_lowercase().contains("for any key"), "{path}: that no key's carry-over is locked");
+            assert!(flat.contains(&second_share), "{path}: the second key's share ({second_share})");
+            assert!(flat.contains(&second_key) || flat.contains(&second_short), "{path}: the second key by its key hash ({second_short})");
+            assert!(flat.contains(&format!("{both_tenths} of the cap")), "{path}: the founder key's carry-over with its locked allocation, of the cap ({both_tenths})");
             if exact {
                 assert!(flat.contains(&obb(founder)), "{path}: the exact figure");
             }

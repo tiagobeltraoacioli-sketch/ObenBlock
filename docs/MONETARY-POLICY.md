@@ -39,6 +39,11 @@ on 16 keys.
 | the next key | 4.65% | 8,363.57616989 |
 | the other 14 keys together | 1.41% | 2,543.41969122 |
 
+The next key is the key hash `be7c81e18f20e62e572caeb88139f8068e5265e6`.
+
+No carry-over output is locked, for any key, the founder key included: the
+owner's decision of 2026-12-22.
+
 The carry-over is not locked: its outputs have no timelock and no vesting,
 and are spendable from the first block. The founder key therefore holds
 169,093 OBB that it can spend at once (16.9% of the cap) and, apart from
