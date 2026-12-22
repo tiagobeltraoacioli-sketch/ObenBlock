@@ -291,3 +291,68 @@ founder key, so it has its own id). The test
 `node/tests/obb_regtest_genesis.rs` boots a fresh data directory through
 `genesis_init`, mines blocks on it with SHA-256d through the real template
 and acceptance code, and restarts the node.
+
+## Public test network
+
+A third ObenBlock network, added on 2026-12-22 for public tests before the
+mainnet genesis: `gnb --chain obenblock --testnet`. It is **not launched**:
+its genesis is a placeholder of its own (`TEST NETWORK GENESIS PLACEHOLDER`
+in `crates/gnb-crypto/src/core/genesis.rs`), so a node refuses to start on
+it and names the command that mines it, exactly as on mainnet.
+
+| | public test network |
+| --- | --- |
+| chain id | `0x4F420003` |
+| ports | 18112 (P2P), 18212 (RPC), 18312 (metrics) |
+| P2P protocol id | `/obenblock-testnet/pq/1.0.0` (handshake 3: `/obenblock-testnet/pq/3.0.0`) |
+| default data directory | `./obenblock-testnet-data` |
+| DNS seed | none yet |
+| addresses | the test family (`obb1t…`, `obb1n…`, `tobb1z…`), shared with regtest |
+| coin | test coins without value; shown as tOBB by the launch kit |
+| header bits | `0x1d00ffff` (pow limit, difficulty 1), as mainnet |
+| ASERT anchor | genesis height and time, launch bits `0x1c21518b` (about 1.1 GH/s at 30 s blocks: a lower estimate of the test hosts' CPUs, to be replaced by a bench on a host before the genesis is mined) |
+| timestamp, version, nonce, block id | **set when it is mined** |
+
+Everything else is mainnet's, so that the test network rehearses the real
+genesis path and no rule exists for it alone:
+
+- **Ledger**: the mainnet construction under the test chain id: the
+  carry-over paid to the 16 snapshot keys (not locked) and the 36 founder
+  tranches on the mainnet founder key (key hash
+  `e986db5149cff7499b282a048272a09aff0af4ff`). The genesis text is mainnet's
+  with the word "testnet", so the coinbase, its txid and the block id are
+  this network's own.
+- **Rules**: every activation table reads as mainnet's (the two hardening
+  heights at 0, PoWit and the liveness rules from height 0, the 256-bit
+  address form, the suite 0x0004 and the hash-based witness key format not
+  scheduled), the PoCI clock is mainnet's (720 / 60 / 720) and the witness
+  key format is today's.
+- **Refusals**: a node does not start on the placeholder; a build with the
+  `test-pow-limit` feature does not run on this network (as on mainnet;
+  such builds are for `--regtest`); the launch kit builds no release and
+  installs none for `NETWORK="testnet"` until the genesis is mined.
+
+A process is started for one test network. Regtest and the public test
+network share the address family, so an address does not say which of the
+two a key is used on: the node, `gnb-cli` and the wallet fix it from their
+flags (`--testnet` or `--regtest`), and a key of the test family then signs
+for that network alone (`chain::set_process_network`). A transaction signed
+for one is invalid on the other and on mainnet, because the chain id is in
+every signature.
+
+What is still open before this genesis is mined: the launch bits (a bench on
+a host), and whether the ledger gains a commitment to the bridge vault set
+from the fee rules under review. The list of open blockers above is
+mainnet's; it does not apply here.
+
+A rehearsal of the search (not a genesis; the example timestamp of the
+vectors):
+
+```text
+gnb-mine-genesis --chain obenblock --testnet --timestamp 1792281600 --rehearsal
+```
+
+finds version `0x20000000`, nonce 1,086,392,162 and the block id
+`000000004eef1fdc…356e0ea2` (display order), recorded in
+`reference/obb_genesis_vectors.json` under `testnet.rehearsal` and checked
+by `crates/gnb-crypto/tests/obb_genesis_vectors.rs`.

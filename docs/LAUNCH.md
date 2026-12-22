@@ -16,7 +16,7 @@ has a clean genesis. The GnB chain is not changed by it
 
 | Item | At launch |
 | --- | --- |
-| Networks | mainnet only. There is no public testnet. Regtest is for local development (DESIGN-obenblock.md §1). |
+| Networks | mainnet; a public test network (`--chain obenblock --testnet`, chain id `0x4F420003`, test coins shown as tOBB), defined in the code and not launched yet: its genesis is not mined (docs/OBENBLOCK-GENESIS.md, "Public test network"); regtest for local development (DESIGN-obenblock.md §1). |
 | Proof of work | SHA-256d on Bitcoin's 80-byte header layout. Stock Bitcoin ASICs can mine it (DESIGN-obenblock.md §4.1, docs/OBENBLOCK-MINING.md). There is no merged mining. |
 | Block time | 30 s target, ASERT with a 2 h half-life, plus stall relief (DESIGN-obenblock.md §4.2, §5.1). |
 | Finality | none for the first 3,599 blocks. From height 3,600: PoCI (§5 below). |

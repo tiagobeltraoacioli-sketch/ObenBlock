@@ -55,6 +55,31 @@ The kit never stops, starts, edits or removes GnB's `gnb-node`, its data
 (`/opt/gnb`, `/var/lib/gnb`) or any `bloch-*` unit. `preflight` and
 `verify` report their state and nothing more.
 
+## Network and roles per host (kit.conf)
+
+`NETWORK` chooses what the kit installs: `"mainnet"` (default) or
+`"testnet"`, the public test network (chain id `0x4f420003`, P2P 18112, RPC
+18212, coin shown as tOBB, owner address of the test family). Peers, port
+checks, the node unit, `verify` and the Worker's chain id follow it. With
+`"testnet"`, today: the genesis step stops (it mines mainnet's), the build
+step refuses the test network placeholder, and `install.sh` refuses a
+release that has no `genesis_testnet=` line. So nothing can be deployed on
+the test network until its genesis is mined and the release step records it;
+the kit is ready up to that point and no further.
+
+Three lists give a host less than everything (left out: every host does
+everything, as before):
+
+| List | Effect on the hosts named | On the others |
+| --- | --- | --- |
+| `STRATUM_PUBLIC_HOSTS` | Stratum 3333 / 3334 open in the firewall; published by the `site` step | the servers listen on 127.0.0.1 for the host's own CPU miner; no Stratum port is opened, and rules of an earlier install are removed |
+| `MINER_OFF_HOSTS` | `obenblock-cpu-miner` installed, disabled and stopped; `verify` expects no miner there | the miner runs |
+| `EXPLORER_HOSTS` | explorer API installed, certificate issued, written as an origin by the `site` step | no explorer API, no certificate, not an origin |
+
+A host named in a list and missing from `HOSTS` stops the kit before any
+host is contacted. The six-host layout (five witness hosts, one front host)
+is the example in `kit.conf.example`.
+
 ## The command sequence
 
 ```
