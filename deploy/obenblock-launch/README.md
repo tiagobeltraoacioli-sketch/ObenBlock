@@ -39,7 +39,7 @@ for the obenblock.xyz Worker).
 | `lib/verify_summary.py` | Mac | Checks the hosts' status against the plan (split, finality, witness, stratum, miner) |
 | `lib/site_launch.py` | Mac | Builds `launch.json` for `scripts/site-launch-fill.mjs`; sets the Worker's `[vars]` |
 | `lib/explorer_probe.py` | anywhere | One HMAC-signed request to an explorer origin, as the Worker sends it, with the answer's signature checked |
-| `lib/first_blocks.py` | anywhere | First-block timing for a given hashrate |
+| `lib/first_blocks.py` | anywhere | First-block timing for a given hashrate and given launch bits; what a hashrate change does (machines joining or leaving) |
 | `host/genesis-build.sh` | build host | Mines, writes, rewrites the vectors, runs the genesis tests |
 | `host/release-build.sh` | build host | Builds the release (node, cli, wallet, genesis tool, CPU miner, job server) and the bundle with `SHA256SUMS` |
 | `host/install.sh` | each host (sudo) | Users, directories, env files, keys (RPC, witness), units, ufw; starts nothing |

@@ -1112,6 +1112,79 @@ class TimingModel(unittest.TestCase):
         self.assertTrue(30 * 60 < low[1] < 4 * 3600, low)  # stall relief: hours, not 11 days
         self.assertGreater(first_blocks.simulate(1e14, 0, 60, (1,))[1], low[1])
 
+    def test_launch_bits_follow_the_consensus_rule(self):
+        # core::pow_scheme: OBB_LAUNCH_BITS is the rule at 1 EH/s, and its
+        # work is the constant the model starts from.
+        self.assertEqual(first_blocks.bits_for_rate(1e18), 0x19009D69)
+        self.assertEqual(first_blocks.work_of_bits(0x19009D69), first_blocks.LAUNCH_WORK)
+        self.assertEqual(first_blocks.work_of_bits(0x1D00FFFF), first_blocks.LIMIT_WORK)
+        # Never easier than the pow limit (difficulty 1, 143 MH/s at 30 s).
+        for rate in (1, 1e6, 143e6):
+            self.assertEqual(first_blocks.bits_for_rate(rate), 0x1D00FFFF, rate)
+        # Bits sized for a rate carry that rate's work, within the 2^-15 of
+        # the compact encoding, and are canonical (encode what they decode).
+        for rate in (144e6, 1.1e9, 2.6e9, 3e9, 6e9, 1e14, 25e15):
+            bits = first_blocks.bits_for_rate(rate)
+            self.assertEqual(first_blocks.target_to_bits(first_blocks.bits_to_target(bits)), bits)
+            work = first_blocks.work_of_bits(bits)
+            self.assertTrue(rate * 30 <= work < rate * 30 * (1 + 2 ** -14), (rate, work))
+        self.assertEqual(first_blocks.subsidy_sat(5760), 8_561_643)
+        self.assertEqual(first_blocks.subsidy_sat(1), 8_561_643 // 5760)
+
+    def test_bits_sized_for_the_hashrate_present_start_on_schedule(self):
+        # The 10-26 launch: 1 EH/s bits against CPU hashrate, block 1 after
+        # hours. With bits sized for the hashrate that is there: seconds,
+        # the first 60-block slot in about half an hour, block 3,600 (the
+        # PoCI launch height) in about 30 hours.
+        first_blocks.random.seed(11)
+        rate = 2.6e9
+        work = first_blocks.work_of_bits(first_blocks.bits_for_rate(rate))
+        self.assertGreater(first_blocks.simulate(rate, 0, 40, (1,))[1], 5 * 3600)
+        m = first_blocks.simulate(rate, 0, 40, (1, 60, 3600), work)
+        self.assertLess(m[1], 60)
+        self.assertTrue(22 * 60 < m[60] < 40 * 60, m)
+        self.assertTrue(29 * 3600 < m[3600] < 31 * 3600, m)
+        # Half the hashrate the bits assume: block 1 still within minutes.
+        self.assertLess(first_blocks.simulate(rate / 2, 0, 40, (1,), work)[1], 180)
+
+    def test_a_machine_joining_costs_240_blocks_per_doubling(self):
+        # ASERT is anchored at the genesis: each doubling of difficulty is
+        # 240 blocks ahead of the 30 s schedule, whatever the jump; the
+        # time back to within a factor two is about one half-life (2 h).
+        first_blocks.random.seed(5)
+        for doublings, runs in ((15, 4), (27, 2)):
+            r = first_blocks.shift(3e9, 3e9, 3e9 * 2 ** doublings, runs)
+            ahead = r["blocks"] - r["schedule_blocks"]
+            want = 240 * (doublings - 1)
+            self.assertTrue(0.97 * want < ahead < 1.03 * want, (doublings, r))
+            self.assertTrue(1.8 * 3600 < r["secs"] < 2.2 * 3600, (doublings, r))
+            self.assertFalse(r["at_limit"])
+            # The subsidy of the blocks ahead of schedule, at the full rate.
+            extra = r["coins_sat"] - r["schedule_coins_sat"]
+            self.assertTrue(0.97 * want * 8_561_643 < extra < 1.03 * want * 8_561_643, (doublings, r))
+
+    def test_machines_leaving_wait_for_the_stall_relief(self):
+        first_blocks.random.seed(3)
+        down = first_blocks.shift(3e9, 3e9 * 2 ** 15, 3e9, 12)
+        # First block after hours (the relief doubles the target every 30
+        # minutes), and about 28 hours of lateness (14 half-lives) until
+        # ASERT itself is back within a factor two.
+        self.assertTrue(2 * 3600 < down["first"] < 6 * 3600, down)
+        self.assertTrue(26 * 3600 < down["secs"] < 36 * 3600, down)
+        self.assertLess(down["blocks"], 0.15 * down["schedule_blocks"], down)
+        # ASERT alone: the first block alone takes days.
+        # (in step with 2^15 times the launch rate, the parent of block
+        # 5,760 is stamped 15 half-lives ahead of the 30 s schedule; the
+        # mean wait at ASERT's own target is 30 s x 2^15, 11.4 days).
+        first_blocks.random.seed(3)
+        launch = first_blocks.work_of_bits(first_blocks.bits_for_rate(3e9))
+        parent = 30 * 5759 - 15 * 7200.0
+        waits = sorted(first_blocks.next_block(3e9, parent, 5760, parent, 0.0, launch, False) - parent for _ in range(41))
+        self.assertTrue(4 * 86400 < waits[20] < 12 * 86400, waits[20])
+        # Below the limit's 72 MH/s (difficulty 1 in 60 s) the chain stays slow.
+        low = first_blocks.shift(3e9, 3e9, 20e6, 6)
+        self.assertTrue(low["at_limit"], low)
+
 
 if __name__ == "__main__":
     unittest.main()

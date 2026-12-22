@@ -494,6 +494,24 @@ no SHA-NI) measured 14.3 MH/s per thread with AVX-512 and 6.3 with AVX2;
 `python3 lib/first_blocks.py 25P` for the rented hashrate (also with
 `--start-delay <s>` if the ASICs start later than `LAUNCH_TS`).
 
+The same tool answers two more questions, with the consensus formulas:
+
+- **Other launch bits.** `python3 lib/first_blocks.py --launch-rate 2.6G
+  --marks 1,60,720,3600 2.6G 1.3G` prints the bits the consensus rule gives
+  for that hashrate (`target_to_bits(floor(2^256 / (rate × 30)) - 1)`, never
+  easier than the pow limit `0x1d00ffff`, which is 143 MH/s at 30 s) and
+  the times of block 1, the first 60-block slot, the first epoch and block
+  3,600 at the hashrates named. The table above is the code's constant
+  (1 EH/s); the constant itself changes only with a new genesis.
+- **Machines joining or leaving.** `python3 lib/first_blocks.py
+  --launch-rate 3G --shift 3G:100T --shift 100T:3G` prints, for a hashrate
+  that changes at once, the first block after the change and the blocks and
+  the time until the block time is back within a factor two of 30 s, next
+  to what the 30 s schedule issues in that time. ASERT is anchored at the
+  genesis, so every doubling of difficulty is 240 blocks ahead of the
+  schedule (and every halving 2 hours of lateness, which the stall relief
+  shortens for each block). `--no-relief` shows ASERT alone.
+
 Finality: none before block 3,600 (24 h of epochs plus one epoch of burial
 at 30 s blocks, so about 30 h after the genesis if blocks are on schedule,
 later if they are not). Wallets and exchanges treat everything before it as
