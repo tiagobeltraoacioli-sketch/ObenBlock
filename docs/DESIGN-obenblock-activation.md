@@ -12,11 +12,20 @@ open: the id of a deployment binds what the deployment specifies, through a
 mandatory `spec_hash` (section 5.1). That change is in the reference and is
 not reviewed either.
 
+And later the same day the coordinator closed the point that decision left
+open: the tag of a deployment is its whole id, 32 bytes, and the signal
+field is 64 bytes. A 16-byte tag left about 2^64 tries to the author of two
+definitions; the price of closing it is 32 bytes a block, paid once, before
+a genesis after which this layout changes only through the mechanism itself.
+Section 2.4 lists every number that moved, section 2.5 every limit that
+reads the coinbase. Not reviewed.
+
 Reference: `reference/obb_activation.py`, vectors
-`reference/obb_activation_vectors.json` (format v4), tests
-`reference/obb_activation_test.py` (100 tests; class `ReviewB` holds the
+`reference/obb_activation_vectors.json` (format v5), tests
+`reference/obb_activation_test.py` (108 tests; class `ReviewB` holds the
 reviewer's twelve boundary checks, class `SpecHash` the eight on the
-specification hash). Process: `docs/obip/obip-0001.md`.
+specification hash, class `FullTag` the seven on the whole-id tag). Process:
+`docs/obip/obip-0001.md`.
 Plain summary for everyone: `docs/GOVERNANCE.md`.
 
 ## 1. What is decided
@@ -31,9 +40,9 @@ witness set or finality alone.
 | Topic | Decision |
 | --- | --- |
 | Who activates | miners **and** witnesses, over the same windows; neither side alone |
-| What a signal says | it names deployments, each by a 16-byte tag of its definition (its dates and the hash of what it specifies); never a free bit |
-| Miner signal | a fixed 32-byte field in the coinbase commitment (two tags); the 80-byte header is not touched |
-| Witness signal | the same 32-byte field in the statement each witness signs once per epoch with the key that holds its weight |
+| What a signal says | it names deployments, each by its tag: the whole 32-byte id of its definition (its dates and the hash of what it specifies); never a free bit, never a truncated hash |
+| Miner signal | a fixed 64-byte field in the coinbase commitment (two tags); the 80-byte header is not touched |
+| Witness signal | the same 64-byte field in the statement each witness signs once per epoch with the key that holds its weight |
 | Default | **no signal.** An operator opts in to a definition, by its name and its tag. Installing software signals nothing, and an opt-in never moves to another definition |
 | Miner threshold | strictly more than 1/2 of the window's blue blocks |
 | Witness threshold | strictly more than 2/3 of the witness weight, summed over the window's epochs (the PoCI quorum), with the weights of the configuration PoCI derives for each epoch |
@@ -64,12 +73,12 @@ invalid.
 | --- | --- | --- |
 | Header version bits 0 to 12 (BIP 9 style) | visible in the header; Bitcoin has signalled this way through the same firmware | needs `version_ok` relaxed, and with it the proof-of-work path, both Stratum servers, the external Stratum bridge and the share rule: the code with hardware evidence behind it. 13 bare bits, which cannot name a definition (2.3). A pool or a rental marketplace that rewrites the version breaks signalling silently |
 | Bits 13 to 28 | none | firmware rolls them; they carry no intent |
-| **A field in the coinbase commitment** | the coinbase is built by whoever builds the block template, which is the party that chooses the rules of the block; firmware never sees it; fixed width; costs 32 bytes | not in the header: a header-only client needs the coinbase and its Merkle branch to read it |
+| **A field in the coinbase commitment** | the coinbase is built by whoever builds the block template, which is the party that chooses the rules of the block; firmware never sees it; fixed width; costs 64 bytes a block | not in the header: a header-only client needs the coinbase and its Merkle branch to read it |
 | A field in the witness vote | witnesses sign it with their own key | says nothing about current hash power |
 
 ### 2.3 Decision
 
-- **Miner signal: `activation_signal`, 32 bytes, a fixed field of the
+- **Miner signal: `activation_signal`, 64 bytes, a fixed field of the
   coinbase commitment** (the block of fixed-width fields at the start of the
   coinbase `script_sig`, `docs/CONSENSUS.md`, "Coinbase commitment"). The
   coinbase txid covers it, so the block id and the proof of work cover it.
@@ -77,15 +86,18 @@ invalid.
   pool for all the hash that points at it. A hasher, and rented hash, signal
   what their pool signals. "Miners" below means template builders weighted
   by the blocks they find.
-- **Witness signal: `activation_signal`, 32 bytes, in the epoch statement**
+- **Witness signal: `activation_signal`, 64 bytes, in the epoch statement**
   of the confirmations design (one per witness and epoch, signed by the
   hybrid KES key that owns the weight, valid only in a block of that epoch).
   Not in the fast confirmation votes: those are signed by a short-lived
   delegated key, and consent to a rule change comes from the key that holds
   the weight. The statement is the only carrier.
-- **What the field holds.** Two slots of 16 bytes. A slot is empty (16 zero
-  bytes) or holds a **tag**: the first 16 bytes of a `deployment_id`
-  (section 5). The field names the set of its non-empty slots: order means
+- **What the field holds.** Two slots of 32 bytes. A slot is empty (32 zero
+  bytes) or holds a **tag**: a whole `deployment_id` (section 5), the
+  tagged hash with nothing cut off. The field names the set of its
+  non-empty slots, and a slot names a deployment only when all 32 bytes are
+  equal: agreement in the first 16 bytes, or in 31, is no match anywhere
+  (class `FullTag`). Order means
   nothing and the same tag twice names it once. A node writes its tags in
   ascending order, empty slots last (the vectors pin that; no rule checks
   it).
@@ -95,11 +107,12 @@ invalid.
   every tag whether or not a deployment of its table has it. A field that
   refused unknown values would need a rule change to be used, which is the
   problem this mechanism exists to solve.
-- **The default is no signal.** A node writes 32 zero bytes in its templates
+- **The default is no signal.** A node writes 64 zero bytes in its templates
   and in its statements unless its operator has opted in to a definition:
-  the name of a deployment together with the tag it had when the operator
-  read it (`--signal <name>:<tag>`, once per deployment; `getdeployments`
-  prints the string, and a bare name is refused). If the software later
+  the name of a deployment together with its tag (`--signal <name>:<tag>`,
+  once per deployment; the tag is the whole 32 bytes, 64 lower-case
+  hexadecimal characters, and a bare name, a prefix or any shorter form is
+  refused: `parse_opt_in`). If the software later
   carries that name under another tag, because a date or the specification
   changed, the node signals nothing for it and says so: an opt-in never
   moves to another definition (reference `pinned_opt_ins`). By name alone, a
@@ -110,8 +123,27 @@ invalid.
   (review A-5). A tag in a field means: the operator of the software that
   built this template, or signed this statement, asked it to signal for that
   deployment.
+- **How an operator checks 64 characters: the node does it.** The opt-in
+  string is taken from where the operator read the proposal, not from the
+  node: an OBIP with parameters prints it; for a text proposal the operator
+  recomputes it from the file (5.1) or takes it from the announcement of
+  the proposal's authors. The node compares it, all 32 bytes, with the tag
+  of its own table entry. Equal: the software carries the definition the
+  operator read. Not equal: the node refuses the opt-in and prints both
+  tags and both `spec_hash` values. So nobody has to compare two long
+  strings by eye, and nothing shorter than the whole tag is ever accepted.
+  For the moments when a person does look (a tag read over a call, a
+  screenshot, a printed proposal), every place that shows a tag shows it in
+  eight groups of eight characters with its **check word** beside it: two
+  five-letter words, such as `gutir-hufaj`, made from 32 bits of
+  `tagged("OBB/activation/eye", tag)` in the proquint encoding (reference
+  `eye_word`; vectors, section `tags`). A wrong or shortened tag shows
+  another word. The check word is for the eye only. It is 32 bits, and two
+  tags with the same word are found in seconds, so it is never an input,
+  never part of an opt-in or of an acknowledgement, and no code matches on
+  it (test `FullTag.test_the_word_for_the_eye_is_never_a_matcher`).
 
-**Why tags, and why 32 bytes** (review A-4). A bare bit does not say which
+**Why tags, and why whole ids** (review A-4). A bare bit does not say which
 definition its signer meant: a definition written after the signals could
 read them, and two definitions could read one bit. So a signal must commit
 to the definition it is for. Three encodings were weighed:
@@ -120,37 +152,94 @@ to the definition it is for. Three encodings were weighed:
 | --- | --- |
 | 4 bytes: a truncated hash of the sorted list of ids signalled | **Not sound.** A 32-bit value is matched by search. A few billion tries over the free fields of a definition (its name alone has up to 32 bytes) give a second definition, or a second list, with the same four bytes: minutes on one computer |
 | A hash of the sorted list, of any width | **Not sound either.** Counterexample: release R1 knows deployment X; release R2 knows X and Y. An operator on R2 signals for both, so the field holds `H({X, Y})`. A node on R1 cannot form that list, so it cannot tell that the field names X. R1 nodes and R2 nodes then count different tallies for X, a deployment both know, and separate at its activation. A node must be able to test "does this field name X" from the field and X alone |
-| **Tags: each signalled deployment named on its own** | Adopted. The test is a comparison of 16 bytes |
+| **Tags: each signalled deployment named on its own** | Adopted. The test is a comparison of 32 bytes |
 
-Tag width. A definition made to answer to a tag that already exists needs a
-second preimage of 128 bits. Eight bytes would leave 2^64 tries, which is
-within reach of hardware that can be rented.
+Tag width: the whole id. Until 2026-12-22 a tag was the first 16 bytes of
+the id. That is enough against a stranger: a definition made to answer to a
+tag that someone else fixed needs a second preimage of 128 bits. It is not
+enough against the author of a proposal, who chooses free bytes in it (a
+key, a script) and can look for TWO definitions with one 16-byte tag in
+about 2^64 tries, a search a funded party can make. With such a pair the
+party publishes one definition, lets the network signal for it, and ships
+software with the other: that software would have read the lock-in as its
+own, without a halt. With the whole id as the tag there is nothing shorter
+to match. By construction (`signal_tag`, and test
+`FullTag.test_two_definitions_share_a_tag_only_if_the_hash_collides`): the
+tag is the id; the id is the tagged SHA-256 of a message; the message can
+be read back, so two different definitions have two different messages.
+Two definitions therefore share a tag only if SHA-256 itself collides. The
+pair above is then two deployments like any other two: signals for one
+count nothing for the other, and the node that carries the unpublished one
+sees a tag it does not know and halts (7.2; test
+`FullTag.test_two_definitions_whose_ids_share_a_prefix_are_two_deployments`).
 
-Number of slots:
+Number of slots, with a slot of 32 bytes:
 
 | Slots | Field | Coinbase commitment | Statement | What it allows |
 | --- | --- | --- | --- | --- |
-| 1 | 16 bytes | 208 bytes (+12) | +12 bytes | one deployment per block and statement. Two deployments whose lives overlap can never pass in the same window: each needs more than half of the blocks |
-| **2** | **32 bytes** | **224 bytes (+28)** | **+28 bytes** | two deployments counting at once; the table rule of section 5 keeps a table to two |
-| 4 | 64 bytes | 256 bytes (+60) | +60 bytes | four |
+| 1 | 32 bytes | 224 bytes | 32 bytes | one deployment per block and statement. Two deployments whose lives overlap can never pass in the same window: each needs more than half of the blocks |
+| **2** | **64 bytes** | **256 bytes** | **64 bytes** | two deployments counting at once; the table rule of section 5 keeps a table to two |
+| 4 | 128 bytes | 320 bytes | 128 bytes | four |
 
-Two is chosen: one slot would force every pair of proposals to run one after
-the other, each with a life of at least 56 days. The layout of the
-commitment belongs to the confirmations design; 2.4 is the request. The
-coinbase prefix a mining device receives grows by the same 28 bytes. The
-review measured that prefix at about 243 bytes with the 196-byte commitment
-and found nothing in this repository that limits it; 28 more bytes were not
-tried on hardware.
+Two is kept, and the reason is the same now that a slot costs twice as
+much. One slot would save 32 bytes a block and make proposals wait for one
+another: a block could name one deployment, each deployment needs more than
+half of the blocks of a window, so two whose lives overlap could never pass
+in the same window; and a life is at least four windows (56 days), so a fix
+would wait behind whatever was counting, or fight it for the same blocks.
+With two slots, one proposal and one other count side by side and neither
+takes a signal from the other. A third slot is 32 more bytes in every block
+and every statement for as long as the chain lives, used or not, and every
+proposal that counts at the same time is one more change each operator has
+to read at once. So the rule of section 5 stays: never more than two
+entries of a table counting in one window, and a field can always name
+everything that counts.
+
+The layout of the commitment belongs to the confirmations design; 2.4 is
+the request. The coinbase prefix a mining device receives (`coinb1`) is 305
+bytes with the 256-byte commitment: 127 with the 80-byte commitment of the
+code today, 243 with the 196 bytes the review measured, 271 with 224. The
+review found nothing in this repository that limits it, and section 2.5
+goes through every limit again; **no size above 127 bytes has been tried on
+mining hardware**.
 
 ### 2.4 Interface to the confirmations design
 
+**Moved since `99f91b2`, the tip the confirmations design was written
+against (2026-12-22).** Every number below is computed by the reference
+(`sizes`, vectors section `tags`). Nothing else in this section moved.
+
+| What | At `99f91b2` | Now | Since |
+| --- | --- | --- | --- |
+| tag of a deployment | 16 bytes: `deployment_id[0:16]` | **32 bytes: `deployment_id`** | this tip |
+| empty slot | 16 zero bytes | **32 zero bytes** | this tip |
+| `activation_signal`, in the coinbase commitment and in the statement | 32 bytes: two 16-byte tags | **64 bytes: two 32-byte tags** | this tip |
+| offset of the signal in the commitment | 192 | 192 | not moved |
+| coinbase commitment | 224 bytes | **256 bytes** | this tip |
+| ledger extension (what follows the 80-byte base) | 144 bytes | **176 bytes** | this tip |
+| first miner byte | offset 224 | **offset 256** | this tip |
+| shortest valid coinbase `script_sig` | 224 bytes | **256 bytes** | this tip |
+| the statement's signal, in what the witness signs and on the wire | 32 bytes | **64 bytes** (32 more per statement) | this tip |
+| miner bytes a template leaves after the commitment (`max_coinbase_extra_bytes`) | 650 | **618** (794 in the code today, with 80 bytes) | this tip |
+| `script_sig` of the node's own header job | 237 bytes, one-byte length | **269 bytes, three-byte length** | this tip |
+| `coinb1` of a Stratum V1 job | 271 bytes | **305 bytes** | this tip |
+| message of `deployment_id` | chain, number, dates, delay, name | the same, then `spec_hash[32]` (5.1) | `c120a72` |
+| operator's opt-in | `--signal <name>` | `--signal <name>:<tag>`, the tag in full | `c120a72`, full tag at this tip |
+
+Not moved: `rules_id` (32 bytes, the same message, over ids whose values
+changed at `c120a72` and not since), `vote_config_id`, `conf_commitment`,
+`config_id`, every offset from 0 to 191, the six items of what the tally
+reads, every threshold, window and height.
+
 The confirmations design (branch `obenblock/confirmations-design-20261222`,
-read at `cb16595`, `docs/DESIGN-obenblock-confirmations.md` sections 3.2 to
-3.7) owns the coinbase commitment, the epoch statement, the votes and the
-certificate. At `cb16595` it implements what the first version of this
-document asked for, and the review showed that request was wrong (A-2) or
-insufficient (A-4). **What it must sign and commit now** (nothing here is
-agreed with its author yet; that branch was not edited):
+`docs/DESIGN-obenblock-confirmations.md` sections 3.2 to 3.7) owns the
+coinbase commitment, the epoch statement, the votes and the certificate. At
+`cb16595` it implemented what the first version of this document asked for,
+and the review showed that request was wrong (A-2) or insufficient (A-4).
+Read again at `402a1f6` for this revision: it has the layout of `99f91b2`
+(a 224-byte commitment, a 32-byte signal of two 16-byte tags at offset 192,
+`activation_signal[32]` in the signed digest of what it now calls the
+report). **What it must sign and commit now** (that branch was not edited):
 
 `tagged(tag, m) = SHA-256(SHA-256(tag) ‖ SHA-256(tag) ‖ m)` (`poci::tagged`);
 integers little-endian.
@@ -208,14 +297,23 @@ integers little-endian.
    coordinator's decision on A-2**; the reason is in section 7.1. Without it
    the rest of this list still stands.
 
-4. **`activation_signal` is 32 bytes in both places**, every value valid,
-   compared with nothing:
-   - coinbase commitment: offset 192, 32 bytes. The ledger extension is 144
-     bytes and the commitment **224 bytes** (196 today); miner bytes start
-     at offset 224; a `script_sig` shorter than 224 bytes is invalid;
-   - epoch statement: `u32(activation_signal)` becomes
-     `activation_signal[32]` at the same position in `stmt_msg` and in the
-     wire form (28 bytes more per statement).
+4. **`activation_signal` is 64 bytes in both places**: two slots of 32
+   bytes, every value valid, compared with nothing:
+   - coinbase commitment: offset 192, 64 bytes. The ledger extension is 176
+     bytes and the commitment **256 bytes** (80 in the code today); miner
+     bytes start at offset 256; a `script_sig` shorter than 256 bytes is
+     invalid:
+
+     ```text
+       0   8  "GNB-CB01"            80   8  "OBB-LG01"         160  32  conf_commitment
+       8   8  height                88   8  chain_pos          192  32  activation_signal, slot 1
+      16  32  parents commitment    96  32  history_root       224  32  activation_signal, slot 2
+      48  32  body commitment      128  32  state_root         256      miner bytes
+     ```
+   - epoch statement (the report): `activation_signal[32]` becomes
+     `activation_signal[64]` at the same position in the signed digest and
+     in the wire form (32 bytes more per statement; 60 more than the
+     four-byte signal of the first version).
 
 5. **The statement keeps `config_id`** (the plain configuration id). It
    carries no rule set of its own: it is valid only inside a block, and the
@@ -233,18 +331,51 @@ name different `vote_config_id` and are therefore not evidence under the
 review finding C-7 (statement slots can be flooded), which is also a cheap
 veto here (section 14).
 
-**Checked after `spec_hash` entered the deployment id (section 5.1): nothing
-in this list moved.** The ids that `rules_id` is taken over have other
-values. They are still 32 bytes; the message of `rules_id` and of
-`vote_config_id` is the one written above; a tag is still the first 16
-bytes of an id and the signal field still two tags, 32 bytes (test
-`SpecHash.test_the_id_is_the_stated_message`; and the old and the new
-vector files, compared leaf by leaf, differ only in the values of ids and
-tags, of the same widths, and in what was added). `conf_commitment`, the
-offset 192 and the 224 bytes of the coinbase commitment are not modelled
-in the reference: they follow from the widths above, which did not change,
-and their text here is as it was. The confirmations design reads
-`rules_id` as 32 opaque bytes and has nothing to change on this account.
+**How the two changes since `99f91b2` were checked.** When `spec_hash`
+entered the id (`c120a72`), the old and the new vector files, compared leaf
+by leaf, differed only in the values of ids and tags, at the same widths,
+and in what was added. When the tag became the whole id (this tip), they
+differ only in this: every tag grew from 16 to 32 bytes with the old value
+as its first 16 bytes, every signal field from 32 to 64 bytes with each old
+slot as the first 16 bytes of the new slot; no id, no `rules_id`, no
+`vote_config_id`, no height, state or count changed, and no 16-byte value
+is left in the file. `conf_commitment` and the coinbase layout are not
+modelled in the reference beyond their sizes (`sizes`): their text here
+follows from the widths. The confirmations design reads `rules_id` as 32
+opaque bytes; on account of this tip it changes the width of
+`activation_signal` in its two places, and the sizes that follow from it.
+
+### 2.5 The limits that read the coinbase
+
+Read on `obenblock/relaunch-20261222` at `c82758f`, where the commitment is
+the 80 bytes of the base (the ledger extension is not implemented on any
+branch). The question: does a 256-byte commitment fit every limit as it
+stands. It does; nothing had to be worked around.
+
+| Limit | Where (`c82758f`) | As it stands | With 256 bytes |
+| --- | --- | --- | --- |
+| Longest `script_sig` the node accepts | `crates/gnb-crypto/src/core/mod.rs:786` (`MAX_SCRIPT_SIG_LEN` = `policy::MAX_POLICY_WITNESS_LEN`, `core/policy.rs:149`), refused by the decoder at `mod.rs:947`; the same cap for a transaction at `core/limits.rs:55` and `:142` | 114,834 bytes | fits: 256 alone, 269 in a header job, 673 at the genesis |
+| The commitment and its check | `core/block_rules.rs:247` (`COINBASE_COMMITMENT_LEN`, 80), `:316` (a shorter `script_sig` is refused), `:319` to `:328` (four slices at offsets 0, 8, 16, 48) | 80 bytes | the constant becomes 256; the four slices stay where they are; the ledger fields and the signal come after them |
+| The coinbase reserve of a template | `node/src/template.rs:86` (`EXTERNAL_COINBASE_RESERVE`, 1,000 bytes for a coinbase with one output of at most 64 bytes), `:155` (`external_coinbase_max_extra`), reported by `getblocktemplate` at `node/src/rpc/mod.rs:2021` and `:2070` | a `script_sig` of at most 874 bytes: 794 miner bytes after 80 (pinned at `template.rs:850` and `rpc/mod.rs:5175`) | fits: **618 miner bytes** left. The header job uses 13, the node's own miner tag at most 42. The witness share outputs are budgeted apart (`template.rs:553` to `:559`) |
+| The node's own miner | `template.rs:368` (`miner_coinbase_reserve`), `:792` to `:795` (re-assembly cuts at the constant, behind a tag check) | computed from the constant | follows the constant |
+| Stratum V1 built in: where the extranonce is | `node/src/mining/sha256d.rs:44` (8 bytes), `:48` (`/obb/`), `:306` (the job's `script_sig` ends with the extranonce), `:338` to `:357` (`split_coinbase` finds it by comparing two encodings), `:408` (a submit writes the last 8 bytes); `node/src/stratum/jobs.rs:63`, `:129`, `:138` | no offset is counted from the start of the `script_sig` | fits. `coinb1` is 305 bytes. The job's `script_sig` is 269 bytes and its length takes the three-byte form (`core/mod.rs:637`); the split compares encodings and does not care, and the genesis coinbase (497 bytes) has the three-byte form already |
+| Stratum V1 line limit | `node/src/stratum/protocol.rs:25` (8 KiB), applied at `protocol.rs:47` and `session.rs:792` | to lines read from a miner | not concerned: `mining.notify` is sent, not read |
+| Stratum V2 built in | `node/src/stratum_v2/template_adapter.rs:20` and `:38` | a standard channel gets the Merkle root; the server computes it from the same job; the coinbase is not sent | not concerned |
+| The external Stratum server | `tools/obenblock-stratum/src/job.rs:179` (takes `coinb1` and `coinb2` from the node), `:118` (reads every form of length), `:293` to `:302` (finds the coinbase in the block by comparing bytes); line limit `src/types.rs:42` (8 KiB) at `src/codec.rs:56` and `:67` | no fixed offset; the limit is on lines read from a miner | fits |
+| The genesis coinbase | `crates/gnb-crypto/src/core/genesis.rs:257` (commitment, then the text), `:490` (the text is under 1,000 bytes; it is 417) | a `script_sig` of 497 bytes | 673 bytes if the genesis carries the extension; only the 114,834 cap applies (no template) |
+| The launch kit's rehearsal vector | `reference/obb_genesis_vectors.json` (`mainnet.rehearsal`), `deploy/obenblock-launch/test_launch_kit.py:149`, `obb-launch.sh:72` to `:75`, `rehearse-regtest.sh:108` | a pinned block id and nonce, not a size | no limit. It is the id of a genesis with the 80-byte commitment: it has to be mined again when the ledger extension reaches the genesis coinbase, at 224 bytes as at 256 |
+
+Values that are pinned and move with the constant, when the extension is
+implemented: 794 (`template.rs:850`, `rpc/mod.rs:5175`,
+`docs/CONSENSUS.md:2567`), `coinbase_commitment_len` in
+`reference/merkle_vectors.json`, the "80-byte" sentences of
+`docs/OBENBLOCK-MINING.md` and `docs/STRATUM.md`.
+
+Not something this repository can answer: whether mining firmware and the
+proxies of rental marketplaces accept a `coinb1` of 305 bytes. Bitcoin's
+own rule keeps a coinbase `script_sig` to 100 bytes, so no Bitcoin pool
+sends a prefix this long (section 14).
+
 
 ## 3. Windows and heights
 
@@ -411,13 +542,16 @@ table:
 ```text
 deployment_id = tagged("OBB/activation/deployment", u32(chain_id) ‖ u32(obip) ‖ u64(start)
                        ‖ u64(timeout) ‖ u64(delay) ‖ u8(len(name)) ‖ name ‖ spec_hash[32])
-tag           = deployment_id[0:16]         what a signal carries; never 16 zero bytes
+tag           = deployment_id               what a signal carries: all 32 bytes; never 32 zero bytes
 ```
 
 Every field is in the id, so every field moves the tag, and so does the
 chain. A definition answers only to its own tag: one written after signals
 were given cannot read them, and two definitions that differ in any field
 never share a signal (tests `ReviewB`, parts 9 and 10; class `SpecHash`).
+The message can be read back into the chain and the six fields
+(`parse_deployment_message`), so two definitions share a tag only if the
+hash collides (2.3; class `FullTag`).
 
 ### 5.1 `spec_hash`: what a deployment specifies
 
@@ -492,8 +626,10 @@ from `git show <revision>:<path>`.
 
 **How a node shows it to its operator.** `getdeployments` lists, for every
 entry: the name, the OBIP, the three dates as windows and as heights,
-`spec_kind`, `spec_hash`, `spec_source`, `deployment_id`, the tag, the
-state, the tallies, and the string to opt in with (`<name>:<tag>`).
+`spec_kind`, `spec_hash`, `spec_source`, the tag (which is the
+`deployment_id`) in eight groups of eight characters with its check word
+(2.3), the state, the tallies, and the string to opt in with
+(`<name>:<tag>`, the tag in full).
 `getdeployment <name>` adds, for the parameters kind, every parameter
 decoded from the block the node enforces, field by field, and the block in
 hex. The node logs one line per entry when it starts (name, tag,
@@ -515,9 +651,9 @@ proposal under another specification than the one the network locked in.
 - a table never holds one name under two specifications.
 
 **What it does not bind.** The code: what a rule does is what the installed
-software does. For the parameters kind, the prose of the proposal: two texts
-around one parameter block are one definition. And a tag is 16 bytes
-(section 14).
+software does (section 14 says what an operator can do about it). For the
+parameters kind, the prose of the proposal: two texts around one parameter
+block are one definition.
 
 A table holds distinct names and distinct tags, and **never more than two
 entries counting in one window** (`table-slots`): a signal names at most two
@@ -703,7 +839,7 @@ STARTED or LOCKED_IN changes no rule and no identifier.
 | Quiet time | 4 windows = 224 epochs | Twice the 112-epoch share window: when the first window that can count opens, no unit of witness weight comes from shares mined in the first 112 epochs of the chain |
 | Minimum delay | 1 window | Fourteen days for every operator to upgrade or to decide to leave, with the lock-in visible on chain. It is also the notice a node without the change gets before it halts |
 | Life | 4 to 52 windows | At least four chances; at most two years of an occupied slot |
-| Signal slots | 2 tags of 16 bytes | 2.3 |
+| Signal slots | 2 tags of 32 bytes | 2.3 |
 
 Wall-clock drift: windows are heights. With `k` times the hash power ASERT
 runs the chain ahead of schedule by about `2 h * log2(k)` (half-life
@@ -853,18 +989,18 @@ party's hands after that, 9.2 applies to that party, founder or not.
 | Package | Files | Tests |
 | --- | --- | --- |
 | ACT-1 core | new `crates/gnb-crypto/src/core/activation_obip.rs`: parameters, `Deployment` with `spec_hash` (both kinds, the framing, `spec_kind` and `spec_source` beside it), tags, table checks, the tally with 256-bit sums, decided heights, the state machine, `rules_id`, `vote_config_id`, the halt height; pure functions. For the parameters kind the entry's hash is computed from the constant the rule reads; a CI step recomputes the text kind from the named revision | `crates/gnb-crypto/tests/obb_activation_vectors.rs` reproduces `reference/obb_activation_vectors.json` byte for byte; the exhaustive pattern test, the random timelines (on time and late) and the walk over every block of the reference, ported |
-| ACT-2 formats | the interface of 2.4: the two 32-byte `activation_signal` fields, every value valid (coinbase commitment of 224 bytes: `core/pow_scheme.rs`, `core/block_rules.rs`, `node/src/template.rs`, built-in Stratum V1/V2 job builders, `tools/obenblock-stratum`; epoch statement: the confirmations implementation); `config_id` without `rules_id`; `vote_config_id` in the firm vote, the confirmation vote and the certificate; `rules_id` in `conf_commitment`; `reference/obb_confirm_reference.py`, `reference/poci_reference.py` and their vectors | every value of the signal is valid in both places; a statement with an altered signal fails its signature; a block whose commitment is shorter than 224 bytes is invalid; the Stratum end-to-end tests still pass with a non-zero signal; `vote_config_id` differs exactly when the rule set of the target's block differs; a block that commits another rule set is refused |
-| ACT-3 node | per-window tallies for every tag, decided heights and per-deployment state stored with the chain and rebuilt on a reorganisation; RPC `getdeployments` (states, tallies, `spec_kind`, `spec_hash`, `spec_source`, id, tag, unknown passes, the halt height) and `getdeployment <name>` (the decoded parameters); `--signal <name>:<tag>`; `--acknowledge-unknown <tag>`; witness duty and templates write `signal_for`; the halt | **a node started without `--signal` writes the all-zero field in every template and every statement**; an opt-in given for one tag writes nothing once the table has the name under another tag, and a bare name is refused; a node whose table has the deployment under another `spec_hash` halts at `H_halt` and its report shows both; reorganisation across a decided height; restart inside every state; a node without the deployment halts at `H_halt` with the stated reason, and each of the operator's two actions lifts it; a tally read from blocks equals the stored one |
+| ACT-2 formats | the interface of 2.4: the two 64-byte `activation_signal` fields, every value valid (coinbase commitment of 256 bytes, the limits of 2.5: `core/pow_scheme.rs`, `core/block_rules.rs`, `node/src/template.rs`, built-in Stratum V1/V2 job builders, `tools/obenblock-stratum`; epoch statement: the confirmations implementation); `config_id` without `rules_id`; `vote_config_id` in the firm vote, the confirmation vote and the certificate; `rules_id` in `conf_commitment`; `reference/obb_confirm_reference.py`, `reference/poci_reference.py` and their vectors | every value of the signal is valid in both places; a statement with an altered signal fails its signature; a block whose commitment is shorter than 256 bytes is invalid; a header job's `script_sig` of 269 bytes splits around its extranonce and gives the same header on V1, V2 and RPC; the Stratum end-to-end tests still pass with a non-zero signal; `vote_config_id` differs exactly when the rule set of the target's block differs; a block that commits another rule set is refused |
+| ACT-3 node | per-window tallies for every tag, decided heights and per-deployment state stored with the chain and rebuilt on a reorganisation; RPC `getdeployments` (states, tallies, `spec_kind`, `spec_hash`, `spec_source`, id, tag, unknown passes, the halt height) and `getdeployment <name>` (the decoded parameters); `--signal <name>:<tag>` and `--acknowledge-unknown <tag>`, the tag in full, 64 hexadecimal characters, nothing shorter accepted; the check word beside every tag shown, never read; witness duty and templates write `signal_for`; the halt | **a node started without `--signal` writes the all-zero field in every template and every statement**; an opt-in given for one tag writes nothing once the table has the name under another tag, and a bare name is refused; a node whose table has the deployment under another `spec_hash` halts at `H_halt` and its report shows both; reorganisation across a decided height; restart inside every state; a node without the deployment halts at `H_halt` with the stated reason, and each of the operator's two actions lifts it; a tally read from blocks equals the stored one |
 | ACT-4 gates | `core/activation_suite4.rs`, `core/address256_activation.rs`, `core/activation_kes_hash.rs`: the ObenBlock height becomes "genesis" or "the activation height of deployment X"; the combined rule in `validate_tx_inputs` reads the same source | one test lists every gate of the tree and fails when an ObenBlock gate is neither 0 nor driven by a deployment (the gate table owed since the December integration); the cross-package test of the December merge |
 | ACT-5 rehearsal | regtest scenario on the 4-epoch window; partition simulator (`reference/sim/`) with signals | miners only: no lock-in; witnesses only: no lock-in; both: locked in, then active at the computed height; finality stalled at the decision point: the window is decided late and then counts; two rule sets across an activation with the handoff delayed: votes do not add up from `H`; a node without the deployment halts at `H_halt`; a split of witnesses across two rule sets finalizes on neither side below 2/3 |
 
 ## 13. Choices made here, for external review
 
 1. Coinbase field instead of header version bits (2.2).
-2. Tags instead of bits; 16-byte tags; two slots; 32 bytes in the commitment
-   and in the statement (2.3). The coordinator asked to keep four bytes
-   unless they cannot carry the commitment safely: they cannot, and a hash
-   of the list fails for a second reason (the counterexample of 2.3).
+2. Tags instead of bits; two slots (2.3). The coordinator asked to keep
+   four bytes unless they cannot carry the commitment safely: they cannot,
+   and a hash of the list fails for a second reason (the counterexample of
+   2.3). The width of a tag is item 15.
 3. No signal by default; opt-in to a definition, by name and tag, which
    never moves to another definition (2.3).
 4. Blue blocks instead of the selected chain only (section 4); counted by
@@ -900,8 +1036,15 @@ party's hands after that, 9.2 applies to that party, founder or not.
     open. Two kinds under two domain tags. The parameters kind binds every
     value a rule reads and not the prose around them; the text kind binds
     the bytes of the proposal file, which therefore cannot print its own id.
-    The tag stays 16 bytes and the signal field 32: what that leaves open is
-    in section 14.
+    It left one point open, which item 15 closes.
+15. The tag is the whole id; the signal field is 64 bytes (2.3, 2.4):
+    coordinator's decision of 2026-12-22. A 16-byte tag left about 2^64
+    tries to the author of two definitions. Closing it costs 32 bytes in
+    every block and every statement; two slots are kept. Chosen here, not
+    by the coordinator: the opt-in and the acknowledgement take the whole
+    tag and nothing shorter; an operator's check is made by the node, on a
+    string taken from the proposal; the check word for the eye, and its
+    encoding (2.3).
 
 ## 14. Not done / not proven
 
@@ -914,13 +1057,19 @@ party's hands after that, 9.2 applies to that party, founder or not.
   revision answers A-1 to A-7 in the text, the reference and the vectors,
   and nobody but its author has read it. The base's rule (two independent
   reviewers before implementation) is not met.
-- **The interface of 2.4 is a request, not an agreement.** At `cb16595` the
-  confirmations design has `rules_id` in `config_id`, "constant within an
-  epoch", a 4-byte signal and a 196-byte commitment. Its reference and its
-  vectors change when it adopts 2.4. If it changes the statement's inclusion
-  rule, sections 3 and 4 must be re-derived.
-- **28 more bytes in the coinbase were not tried on mining hardware** or
-  through a rental marketplace's proxy (2.3).
+- **The interface of 2.4 is a request, not an agreement.** At `402a1f6` the
+  confirmations design has the sizes of `99f91b2`: a 32-byte signal and a
+  224-byte commitment. Its document, its reference and its vectors change
+  when it adopts the sizes of this tip. If it changes the statement's
+  inclusion rule, sections 3 and 4 must be re-derived.
+- **A coinbase prefix of 305 bytes was not tried on mining hardware** or
+  through a rental marketplace's proxy (2.3, 2.5). Nothing in the
+  repository limits it. What is not known is outside it: Bitcoin's rule
+  keeps a coinbase `script_sig` to 100 bytes, so firmware written for
+  Bitcoin pools has never been sent a `coinb1` this long, and 127 bytes
+  (the code today) is the longest that any test of this project sent to a
+  device. This was already true at 224 bytes (271); the whole-id tag adds
+  34. It needs one real device and one rental proxy before the genesis.
 - **The capture table (9.1) is not valid until regenerated.** Open under it:
   the growth-cap floor (`G_min`), the censoring miner, how much of the
   selected chain a 51% to 67% miner can hold under GHOSTDAG with k = 10, and
@@ -937,27 +1086,16 @@ party's hands after that, 9.2 applies to that party, founder or not.
   and tested by one author on the day it was decided, and not reviewed. No
   proposal has a "Deployment parameters" block yet, so the framing rules of
   5.1 have been applied to one made-up example.
-- **A 16-byte tag gives 64 bits against whoever writes both definitions.**
-  Before `spec_hash`, two releases with the same dates and other parameters
-  shared a tag at no cost. Now, finding a second definition for a tag that
-  someone else fixed takes about 2^128 tries; but whoever writes a proposal
-  chooses free bytes in it (a key, a script) and can look for two
-  definitions with one tag in about 2^64 tries. No cost figure is given
-  here; it is a search a funded party can make. With such a pair, the
-  party publishes one definition, lets the network signal for it, and later
-  ships software with the twin: that software reads the lock-in as its own,
-  does not halt, and separates from the network at the activation under
-  other parameters. The full ids differ, so the two sides have different
-  `rules_id` and cannot finalize each other's blocks, but neither side is
-  warned beforehand. Three ways to close it, none adopted here because
-  each moves something that this decision said must not move, or that
-  another design reads: one slot holding a full 32-byte id (the same 32
-  bytes; two proposals could then never pass in one window); two full ids
-  (a 256-byte commitment); or a tag derived from the id by an iterated
-  hash, which leaves every width alone and multiplies the cost of every
-  try by the number of iterations. Coordinator's decision.
-- **What the id still does not bind**: the code, and for the parameters
-  kind the prose of the proposal (5.1).
+- **The id never binds the code.** A tag names a definition: its dates and
+  its parameters, or its text. What the rule does with them is what the
+  installed software does, and no hash in a signal can change that; for the
+  parameters kind the prose of the proposal is not bound either (5.1). What
+  an operator can do: build the node from the source at the tagged revision
+  of the release, and compare the table that this binary reports
+  (`getdeployments`: tag, `spec_hash`, parameters) with the proposal.
+- **The whole-id tag is in the reference and in this document only**,
+  written the day it was decided, and not reviewed. The check word and its
+  encoding are this document's choice.
 - **A definition prepared in private** can be signalled by a party with both
   majorities and published afterwards (9.2). Tags prove that a definition
   was fixed before the signals, not that it was public.
