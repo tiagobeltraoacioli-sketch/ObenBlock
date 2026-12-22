@@ -1,8 +1,9 @@
 //! The ObenBlock genesis blocks (`core::genesis`) against
 //! `reference/obb_genesis.py` through `reference/obb_genesis_vectors.json`:
-//! the coinbase, its txid, the header root and the 80-byte header of both
-//! networks, the regtest proof of work, and the mainnet rehearsal solution
-//! (the launch search, end to end). No chain is selected in this process, so
+//! the coinbase, its txid, the header root and the 80-byte header of the
+//! three networks, the regtest proof of work, and the rehearsal solutions
+//! of mainnet and of the public test network (the launch search, end to
+//! end). No chain is selected in this process, so
 //! the blocks are built from the constants alone, as the mining tool does.
 
 use gnb_crypto::core::genesis::{self, chain_genesis, pow_scheme_for};
@@ -82,6 +83,43 @@ fn genesis_blocks_match_the_reference() {
         assert!(genesis::launch_refusal(ChainId::ObenBlockMainnet).is_none());
     }
 
+    // The public test network: its own template (the "testnet" text over
+    // mainnet's ledger), and a rehearsal solution under that network's
+    // rules. Its genesis is the test network placeholder until it is mined.
+    let t = &d["testnet"];
+    check_template(ChainId::ObenBlockTestnet, t);
+    assert_ne!(t["merkle_root_hex"], m["merkle_root_hex"], "another text, another genesis");
+    assert_ne!(t["coinbase_txid_hex"], m["coinbase_txid_hex"]);
+    assert_eq!(t["bits"], m["bits"], "the genesis header is at the limit on both");
+    let g = chain_genesis(ChainId::ObenBlockTestnet);
+    assert_eq!(t["launched"].as_bool().unwrap(), !g.is_placeholder(),
+               "set \"launched\" in reference/obb_genesis.py together with the test network constants");
+    let rh = &t["rehearsal"];
+    let b = g.block_with(rh["version"].as_u64().unwrap() as u32, rh["timestamp"].as_u64().unwrap(), rh["nonce"].as_u64().unwrap());
+    assert_eq!(hex::encode(b.header.sha256d_pow_bytes().unwrap()), rh["header_hex"].as_str().unwrap());
+    assert_eq!(b.header.sha256d_block_id(), hex32(&rh["block_id_hex"]));
+    assert_eq!(check_sha256d_pow(&b.header, &params(ChainId::ObenBlockTestnet)), Ok(()));
+    let mut wrong = b.header.clone();
+    wrong.nonce += 1;
+    assert!(check_sha256d_pow(&wrong, &params(ChainId::ObenBlockTestnet)).is_err(), "difficulty 1: the next nonce fails");
+    // The mainnet rehearsal solution is no solution of this template.
+    let mr = &m["rehearsal"];
+    let cross = g.block_with(mr["version"].as_u64().unwrap() as u32, mr["timestamp"].as_u64().unwrap(), mr["nonce"].as_u64().unwrap());
+    assert!(check_sha256d_pow(&cross.header, &params(ChainId::ObenBlockTestnet)).is_err());
+    if g.is_placeholder() {
+        let why = genesis::launch_refusal(ChainId::ObenBlockTestnet).expect("the test network placeholder is refused");
+        assert!(why.contains("--chain obenblock --testnet"), "{why}");
+        assert_ne!(b.header.sha256d_block_id(), g.expected_hash);
+    } else {
+        assert_eq!((g.timestamp, u64::from(g.version), g.nonce),
+                   (t["timestamp"].as_u64().unwrap(), t["version"].as_u64().unwrap(), t["nonce"].as_u64().unwrap()));
+        let b = g.block();
+        assert_eq!(hex::encode(b.header.sha256d_pow_bytes().unwrap()), t["header_hex"].as_str().unwrap());
+        assert_eq!(g.expected_hash, hex32(&t["block_id_hex"]));
+        assert_eq!(check_sha256d_pow(&b.header, &params(ChainId::ObenBlockTestnet)), Ok(()));
+        assert!(genesis::launch_refusal(ChainId::ObenBlockTestnet).is_none());
+    }
+
     // GnB is untouched: the process selected no chain.
     assert_eq!(core::genesis_block().block_hash(), core::GENESIS_EXPECTED_HASH);
     assert_eq!(core::pow_scheme::node_pow_scheme(), PowScheme::GnbSmh);
@@ -104,7 +142,11 @@ fn the_genesis_ledger_matches_the_reference() {
     assert_eq!(n("max_supply_sat"), 100_000_000_000_000, "1,000,000 OBB in base units");
     assert_eq!(l["carryover_converted_utxos"].as_u64().unwrap(), carryover::CARRYOVER_CONVERTED_UTXOS);
     assert_eq!(n("carryover_converted_total_sat"), carryover::CARRYOVER_CONVERTED_TOTAL_SAT);
-    for (name, id) in [("mainnet", ChainId::ObenBlockMainnet), ("regtest", ChainId::ObenBlockRegtest)] {
+    assert_eq!(l["founder_key_hash"].as_object().unwrap().len(), 3);
+    assert_eq!(l["founder_key_hash"]["testnet"], l["founder_key_hash"]["mainnet"],
+               "the test network rehearses the mainnet ledger: the same founder key");
+    for (name, id) in [("mainnet", ChainId::ObenBlockMainnet), ("regtest", ChainId::ObenBlockRegtest),
+                       ("testnet", ChainId::ObenBlockTestnet)] {
         let hash = l["founder_key_hash"][name].as_str().unwrap();
         assert_eq!(hash, hex::encode(vesting::founder_key_hash(id)), "{name}");
         assert!(chain_genesis(id).text.contains(&format!("key hash {hash}.")), "{name}: the text states it");

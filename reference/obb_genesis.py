@@ -1,6 +1,7 @@
 """ObenBlock genesis blocks -- executable reference specification.
 
-docs/DESIGN-obenblock.md §3. Rebuilds both ObenBlock genesis blocks from
+docs/DESIGN-obenblock.md §3. Rebuilds the ObenBlock genesis blocks (mainnet,
+regtest and the public test network) from
 their constants, independently of the Rust code
 (`crates/gnb-crypto/src/core/genesis.rs`), and writes / checks
 `obb_genesis_vectors.json`, which `crates/gnb-crypto/tests/obb_genesis_vectors.rs`
@@ -27,6 +28,14 @@ the vectors carry the template (everything but those three) and one
 rehearsal solution at an example timestamp, which proves the launch search
 end to end (`gnb-mine-genesis --chain obenblock --timestamp 1792281600`).
 
+The public test network ("testnet", chain id 0x4F420003) is the mainnet
+construction under its own name: the same bits, the same ledger statements
+on the same keys, the word "testnet" in the text, so its coinbase, its header
+root and its block id are its own. Its genesis is not mined either: the
+vectors carry its template and one rehearsal solution at the same example
+timestamp (`gnb-mine-genesis --chain obenblock --testnet --timestamp
+1792281600 --rehearsal`).
+
 Usage:  python3 obb_genesis.py --check   (CI: regenerate in memory, compare)
         python3 obb_genesis.py --write   (after a deliberate change)
 """
@@ -50,7 +59,10 @@ SNAPSHOT_GZ = HERE.parent / "genesis" / "bloch-g3-carryover.tsv.gz"
 GENESIS_DIR = HERE.parent / "crates" / "gnb-crypto" / "genesis"
 # The founder key file of each network (core::vesting): {"founder": "<hex>"}.
 # The mainnet file holds FOUNDER_KEY_PENDING until the owner supplies the key.
-VESTING_JSON = {"mainnet": GENESIS_DIR / "vesting.json", "regtest": GENESIS_DIR / "vesting-regtest.json"}
+# The public test network locks its founder tranches on mainnet's key: the
+# same file.
+VESTING_JSON = {"mainnet": GENESIS_DIR / "vesting.json", "regtest": GENESIS_DIR / "vesting-regtest.json",
+                "testnet": GENESIS_DIR / "vesting.json"}
 FOUNDER_KEY_PENDING = "FOUNDER-PUBLIC-KEY-PENDING"
 
 # The genesis ledger (owner decision, 2026-12-22; core::tokenomics,
@@ -78,8 +90,10 @@ CARRYOVER_OTHER_KEYS_SAT = 254_341_969_122          # 14 keys, 2,543.41969122 OB
 # (SHA3-256(public key)[..20], what an address shows). Mainnet: the owner's
 # existing key, obb1qe986db5149cff7499b282a048272a09aff0af4ff84242073.
 # Regtest: a public test key (vesting::OBB_REGTEST_FOUNDER_TEST_SEED).
+# Testnet: mainnet's key (the mainnet construction under the test chain id).
 FOUNDER_KEY_HASH = {"mainnet": "e986db5149cff7499b282a048272a09aff0af4ff",
-                    "regtest": "874a0e204b16987f57735de89cdf3b183a4e61b9"}
+                    "regtest": "874a0e204b16987f57735de89cdf3b183a4e61b9",
+                    "testnet": "e986db5149cff7499b282a048272a09aff0af4ff"}
 # The lock: a 1-year cliff, then 36 monthly tranches (30 s blocks).
 VESTING_CLIFF_BLOCKS = 365 * 2_880
 VESTING_TRANCHE_BLOCKS = 87_600
@@ -137,10 +151,16 @@ NETWORKS = {
     "mainnet": {"bits": o.POW_LIMIT_BITS},
     "regtest": {"bits": o.REGTEST_POW_LIMIT_BITS,
                 "timestamp": 1_792_281_600, "version": o.BLOCK_VERSION, "nonce": 4},
+    # TEST NETWORK GENESIS PLACEHOLDER: as mainnet's, at that network's launch.
+    "testnet": {"bits": o.POW_LIMIT_BITS},
 }
 # A mainnet solution at an example timestamp (2026-10-18 00:00 UTC), found by
 # the launch tool; NOT the mainnet genesis.
 MAINNET_REHEARSAL = {"timestamp": 1_792_281_600, "version": 0x20002000, "nonce": 3_296_446_213}
+# The same for the public test network (its own template: the "testnet"
+# genesis text), found by `gnb-mine-genesis --chain obenblock --testnet
+# --timestamp 1792281600 --rehearsal`; NOT that network's genesis.
+TESTNET_REHEARSAL = {"timestamp": 1_792_281_600, "version": 0x20000000, "nonce": 1_086_392_162}
 
 EMPTY_SHIELDED_ROOT = hashlib.sha3_256(b"gnb:block:shielded:v1").digest()
 EMPTY_POWIT_ROOT = hashlib.sha3_256(b"GNB-POWIT-v1/body" + b"\x00\x00\x00\x00").digest()
@@ -203,6 +223,8 @@ def vectors() -> dict:
         "mainnet": {**network_vectors("mainnet"), "launched": "timestamp" in NETWORKS["mainnet"],
                     "rehearsal": solution("mainnet", **MAINNET_REHEARSAL)},
         "regtest": network_vectors("regtest"),
+        "testnet": {**network_vectors("testnet"), "launched": "timestamp" in NETWORKS["testnet"],
+                    "rehearsal": solution("testnet", **TESTNET_REHEARSAL)},
         "ledger": ledger(),
     }
 
@@ -253,7 +275,7 @@ def check_ledger_files() -> list[str]:
             errs.append(f"{path.name}: expected exactly one key, \"founder\" (there is no team allocation)")
             continue
         if doc["founder"] == FOUNDER_KEY_PENDING:
-            if network != "mainnet":
+            if network == "regtest":
                 errs.append(f"{path.name}: the {network} founder key cannot be pending")
             continue
         got = hashlib.sha3_256(bytes.fromhex(doc["founder"])).digest()[:20].hex()
