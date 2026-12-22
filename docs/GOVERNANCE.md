@@ -79,26 +79,56 @@ update, and no address that receives a protocol fee. Checked at commit
    reference with test vectors, the node code behind a deployment, an
    independent review, and an Activation section.
 4. Node operators choose whether to run software that contains the
-   deployment. Miners and witnesses signal.
+   deployment. Miners and witnesses signal for it only when their operators
+   ask for it by name.
 
 ## How a change is activated
 
 1. Time is cut into windows of 56 epochs (14 days). No window counts before
    epoch 224 (day 56).
-2. Miners signal in the coinbase of their blocks; witnesses signal in the
-   statement each of them signs every epoch.
-3. A window passes when more than half of its blocks **and** witnesses with
-   more than two thirds of the witness weight signalled, and the count lies
-   below a finalized checkpoint.
-4. One passing window locks the change in. It becomes active at least 14
+2. **Nobody signals by default.** A miner (whoever builds the block: a solo
+   miner, or a pool for the machines that point at it) or a witness signals
+   for a change only after its operator has asked for it by the change's
+   name. Installing a release, for a security fix or for any other reason,
+   is not a vote.
+3. A signal names the change it is for: a short fingerprint of the change's
+   definition (its proposal number, name, dates and delay), written in the
+   coinbase of a block or in the statement a witness signs every epoch. A
+   signal given for one definition is never counted for another, and a
+   definition written later cannot claim signals given before it.
+4. A window passes when more than half of its blocks **and** witnesses with
+   more than two thirds of the witness weight signalled for the change.
+5. A window is counted once everything in it is final. If finality is slow
+   the window waits and is counted late; it is not thrown away, and nothing
+   is decided on history that can still change.
+6. One passing window locks the change in. It becomes active at least 14
    days later, at the start of an epoch.
-5. A change that does not lock in before its timeout has failed. Nothing is
-   forced.
-6. Hash power alone cannot activate a change. Witness weight alone cannot.
+7. A change whose last window is counted without a pass has failed. Nothing
+   is forced.
+8. Hash power alone cannot activate a change. Witness weight alone cannot.
    A release cannot. A key cannot.
 
-A node whose software does not contain an activated change stops at the
-activation and says why. It never follows rules it cannot check.
+**A node that does not have an activated change stops, by rule, and says
+why.** Every node counts every signal, including signals for changes its
+software does not know. When such a change passes, the node announces it at
+once. At least 14 days later, at the earliest height the change could take
+effect, it refuses further blocks until its operator does one of two things:
+install software that contains the change, or tell the node, naming the
+change's fingerprint, to carry on without it. The second choice puts that
+node on a network of its own if the change did take effect. A node never
+follows rules it cannot check, and never leaves the network without its
+operator saying so.
+
+What this does not do. The fingerprint names the definition of a change, not
+the text or the code of its rule: what a change does is what the software
+that operators install does. A party that holds more than half of the blocks
+and more than two thirds of the witness weight for 14 days is, by these
+rules, the network; it can also make every node stop and ask its operator,
+by passing a signal for a change that nobody has. How fast a newcomer with a
+great deal of hash power can reach that weight is being recalculated: the
+table in the design was wrong for the largest entrants and for a miner that
+leaves other people's shares out. The open points are listed in
+`docs/DESIGN-obenblock-activation.md`, section 14.
 
 ## How anyone rebuilds and verifies a release
 
@@ -165,7 +195,8 @@ six must say so in its title.
 - **Local to each node operator:** which release to run, which peers and DNS
   seeds to use, the minimum chain work and the assumed-valid block, a
   finality checkpoint for syncing or recovery, the transport versions
-  accepted, mempool policy, which deployments to signal for.
+  accepted, mempool policy, which deployments to signal for (none until
+  the operator names one), which unknown changes to carry on without.
 - **Services, not protocol:** the website and web wallet, the explorer and
   its API, DNS seeds, mining pools and Stratum bridges, the anchor publisher,
   the launch kit. Each is in the repository; anyone can run their own.
@@ -176,7 +207,9 @@ This document describes the network the new genesis is meant to start. On
 2026-12-22:
 
 - The activation mechanism is a design and a Python reference. It is not in
-  the node.
+  the node. Its first independent review (2026-12-22) concluded that
+  implementation should not start as written; the design was revised the
+  same day and the revision has not been reviewed.
 - The tree still has consensus switches that a release would set (listed as
   class C in the report). Each must become a genesis rule or a deployment
   before the genesis.
