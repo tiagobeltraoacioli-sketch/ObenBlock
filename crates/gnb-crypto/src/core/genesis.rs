@@ -338,6 +338,61 @@ pub fn launch_refusal(id: ChainId) -> Option<String> {
     ))
 }
 
+/// What the genesis text of `id` must state for this binary's ledger: the hex
+/// of the carry-over snapshot hash (`carryover::CARRYOVER_SNAPSHOT_SHA3`),
+/// the hex of the vesting keys' hash (`vesting::VESTING_SPEC_SHA3`), the
+/// conversion and both locked allocations, each derived here from the
+/// consensus constants. Pairs of (what it is, the exact substring).
+pub fn ledger_statements(id: ChainId) -> [(&'static str, String); 5] {
+    use super::tokenomics::{CARRYOVER_ALLOCATION_SAT, FOUNDER_ALLOCATION_SAT, SAT_PER_GNB, TEAM_ALLOCATION_SAT};
+    let unit = match id.chain() {
+        Chain::Gnb => "GNB",
+        Chain::ObenBlock => "OBB",
+    };
+    [
+        ("carry-over snapshot hash", hex::encode(super::carryover::CARRYOVER_SNAPSHOT_SHA3)),
+        ("vesting keys hash", hex::encode(super::vesting::VESTING_SPEC_SHA3)),
+        ("carry-over conversion", format!("{} BLCH -> {} {unit}", super::carryover::CARRYOVER_SOURCE_TOTAL_SAT / SAT_PER_GNB,
+                                          CARRYOVER_ALLOCATION_SAT / SAT_PER_GNB)),
+        ("locked allocations", format!("Team {} + founder {} {unit} locked", TEAM_ALLOCATION_SAT / SAT_PER_GNB,
+                                       FOUNDER_ALLOCATION_SAT / SAT_PER_GNB)),
+        ("supply cap", format!("{}M {unit} cap", cap_in_millions())),
+    ]
+}
+
+/// `MAX_SUPPLY_SAT` in millions of coins, as a genesis text writes it
+/// ("1" for 1,000,000, "12.5" for 12,500,000).
+fn cap_in_millions() -> String {
+    let coins = super::tokenomics::MAX_SUPPLY_SAT / super::tokenomics::SAT_PER_GNB;
+    let (whole, rest) = (coins / 1_000_000, coins % 1_000_000);
+    if rest == 0 {
+        whole.to_string()
+    } else {
+        format!("{whole}.{}", format!("{rest:06}").trim_end_matches('0'))
+    }
+}
+
+/// Audit round 6, M-1. The genesis text of `id` names the ledger this binary
+/// writes: it contains every statement of [`ledger_statements`]. The text is
+/// inside the genesis block id, the ledger constants are not, so without
+/// this check a binary whose constants were edited would keep the genesis id
+/// and run a different ledger. An ObenBlock node calls it before it writes
+/// or accepts a genesis ledger (`node/src/genesis_init.rs`).
+pub fn check_ledger_commitment(id: ChainId) -> Result<(), String> {
+    check_ledger_commitment_in(chain_genesis(id).text, id)
+}
+
+/// [`check_ledger_commitment`] for an explicit text.
+pub fn check_ledger_commitment_in(text: &str, id: ChainId) -> Result<(), String> {
+    for (what, needle) in ledger_statements(id) {
+        if !text.contains(&needle) {
+            return Err(format!("the genesis text does not commit to this binary's {what} ({needle}): \
+                                the ledger constants and the genesis block disagree"));
+        }
+    }
+    Ok(())
+}
+
 /// First height whose blocks must commit to their witnesses
 /// (`super::witnesses_committed`): GnB's `WITNESS_COMMITMENT_HEIGHT`, 0 on
 /// ObenBlock, whose coinbase commitment (which covers the witness root)
@@ -445,6 +500,67 @@ mod tests {
         let b = r.block();
         assert_eq!(pow_scheme::check_sha256d_pow(&b.header, &p), Ok(()));
         assert_eq!(b.header.sha256d_block_id(), OBB_REGTEST_GENESIS_HASH);
+    }
+
+    /// Audit round 6, M-1: the genesis text of both ObenBlock networks
+    /// names this binary's ledger constants (the check a node runs before it
+    /// writes the ledger), and a text that misstates any one of them is
+    /// refused by name.
+    #[test]
+    fn genesis_text_is_bound_to_the_ledger_constants() {
+        use crate::core::tokenomics::{CARRYOVER_ALLOCATION_SAT, FOUNDER_ALLOCATION_SAT, MAX_SUPPLY_SAT, SAT_PER_GNB,
+                                      TEAM_ALLOCATION_SAT};
+        for (id, text) in [(ChainId::ObenBlockMainnet, OBB_MAINNET_GENESIS_TEXT),
+                           (ChainId::ObenBlockRegtest, OBB_REGTEST_GENESIS_TEXT)] {
+            assert_eq!(check_ledger_commitment(id), Ok(()), "{id:?}");
+            assert!(text.contains("SHA-256d proof of work") && text.contains("1M OBB cap"));
+            assert!(text.contains("3810744000 BLCH -> 80000 OBB"));
+            assert!(text.contains("Team 100000 + founder 100000 OBB locked"));
+            // Each statement, misstated alone, is refused and named.
+            let statements = ledger_statements(id);
+            assert_eq!(statements.len(), 5);
+            for (what, needle) in &statements {
+                assert_eq!(text.matches(needle.as_str()).count(), 1, "{what}: stated once");
+                let mut altered = needle.clone().into_bytes();
+                let i = altered.iter().position(|b| b.is_ascii_digit()).expect("every statement has a figure");
+                altered[i] = if altered[i] == b'9' { b'8' } else { altered[i] + 1 };
+                let other = text.replace(needle.as_str(), std::str::from_utf8(&altered).unwrap());
+                assert_ne!(other, text);
+                let why = check_ledger_commitment_in(&other, id).unwrap_err();
+                assert!(why.contains(what) && why.contains(needle.as_str()), "{why}");
+            }
+            // The text of the other unit, or of the 12.5M ledger this chain
+            // had before 2026-10-25, is not this binary's.
+            assert!(check_ledger_commitment_in(&text.replace("OBB", "GNB"), id).is_err());
+            let old = text.replace("1M OBB cap", "12.5M OBB cap").replace("-> 80000 OBB", "-> 1000000 OBB")
+                .replace("Team 100000 + founder 100000", "Team 1250000 + founder 1250000");
+            let why = check_ledger_commitment_in(&old, id).unwrap_err();
+            assert!(why.contains("carry-over conversion"), "{why}");
+        }
+        // The statements are the constants.
+        assert_eq!(MAX_SUPPLY_SAT / SAT_PER_GNB, 1_000_000);
+        assert_eq!(cap_in_millions(), "1");
+        assert_eq!((CARRYOVER_ALLOCATION_SAT / SAT_PER_GNB, TEAM_ALLOCATION_SAT / SAT_PER_GNB,
+                    FOUNDER_ALLOCATION_SAT / SAT_PER_GNB), (80_000, 100_000, 100_000));
+    }
+
+    /// GnB's genesis text is from before the cap was scaled (2026-10-25): it
+    /// states the 12.5M ledger, and this binary's constants are the 1M
+    /// ledger. The check says so. It is not applied to GnB at start-up
+    /// (`node/src/genesis_init.rs` runs it for ObenBlock only): GnB's
+    /// genesis id is fixed, and GnB is not launched from this tree.
+    #[test]
+    fn the_gnb_genesis_text_states_the_ledger_it_was_mined_with() {
+        for id in [ChainId::Mainnet, ChainId::Testnet] {
+            let why = check_ledger_commitment(id).unwrap_err();
+            assert!(why.contains("carry-over conversion") && why.contains("3810744000 BLCH -> 80000 GNB"), "{why}");
+            let text = chain_genesis(id).text;
+            assert!(text.contains("12.5M GNB cap") && text.contains("3810744000 BLCH -> 1000000 GNB"));
+            // The two hashes are the same files on both chains.
+            for (what, needle) in &ledger_statements(id)[..2] {
+                assert!(text.contains(needle.as_str()), "{what}");
+            }
+        }
     }
 
     #[test]
