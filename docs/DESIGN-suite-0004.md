@@ -142,8 +142,9 @@ Two limits of the table, stated here rather than in a footnote:
 ## 5. Address reuse and the fee rule's same-script change
 
 ObenBlock charges 1% of what a transaction pays to others. Change is exempt,
-and the rule recognises change structurally: an output whose script equals a
-spent input's script. A wallet that wants the exemption therefore sends its
+and the rule recognises change structurally: what an output returns to the
+script of a spent input, up to what the inputs of that script put in (rule
+R0, the net gain per script: [MONETARY-POLICY.md](MONETARY-POLICY.md)). A wallet that wants the exemption therefore sends its
 change back to the address it spends from. The address is reused, and from
 the first spend on its public key is on the chain for as long as coins sit
 there. This round does not change that rule.

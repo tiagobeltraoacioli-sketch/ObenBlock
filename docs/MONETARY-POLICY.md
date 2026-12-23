@@ -132,21 +132,59 @@ Every non-coinbase transaction must pay, by consensus,
 
 ```text
 size_fee  = max(10,000, ceil(size_bytes × 2,000 / 1,000))        base units
-value_fee = ceil(paid_to_others × 100 / 10,000)                  (1%)
+value_fee = ceil(fee_base × 100 / 10,000)                        (1%)
 min_fee   = max(size_fee, value_fee)
 ```
 
-`paid_to_others` is the value of the outputs that are not change. An output
-is change when its `script_pubkey` is the script of one of the coins the
-transaction spends (`core::paid_to_others_sat`). A consolidation to oneself
-pays the size floor only. Sending 1 OBB costs at least 0.01 OBB; a tiny
-payment pays the size floor (a typical one-input, two-output transaction of
-about 8.6 kB: about 0.00017 OBB).
+`fee_base` is the value the transaction sends to others, counted as the
+**net gain per script** (rule R0, `core::fee_base`). With `in(s)` the sum of
+the coins the transaction spends whose `script_pubkey` is `s`, and `out(s)`
+the sum of its outputs to `s`:
 
-The rule is checked on data the txid commits to (outputs and spent coins), so
-no witness can lower it. A payee that contributes an input of its own to the
-transaction makes its output "change" by this definition; that is the one
-way around the 1%, and it needs the payee's signature.
+```text
+fee_base = sum over every script s with an output of max(0, out(s) − in(s))
+```
+
+Scripts are compared byte for byte, and the order of inputs and outputs does
+not matter. A script that gets back no more than it put in counts zero: that
+is change, and a consolidation of coins of ONE script pays the size floor
+only. A script that gets back more than it put in counts for the difference.
+Sending 1 OBB costs at least 0.01 OBB; a tiny payment pays the size floor (a
+typical one-input, two-output transaction of about 8.6 kB: about 0.00017
+OBB).
+
+The rule is checked on data the txid commits to (the outputs, and the script
+and value of every spent coin), so no witness can lower it. It holds from
+block 0 on every ObenBlock network. One function decides the base for the
+consensus check, the mempool, the block template and the wallets
+(`core::fee_base`; `node/tests/obb_fee_base_one_function.rs`).
+
+Until 2026-12-22 (on no launched chain) an output was change whenever its
+script was the script of ANY spent coin, whatever that coin was worth. A
+payee that added one dust coin of its own script made the whole payment
+"change" and the 1% optional. Under R0 that payee's script gains the payment
+and the 1% is owed (`crates/gnb-crypto/tests/obb_fee_base_r0.rs`).
+
+### What the rule means for wallets and exchanges
+
+Consensus sees scripts, not owners: every movement of value from one script
+to another pays 1%, also between two addresses of one holder.
+
+- **Change returns only to a script the transaction spends, and at most what
+  that script put in.** Then the only scripts that gain are the payees, and
+  the fee is max(size fee, 1% of the amount paid). A wallet that selects no
+  superfluous coin has a change smaller than every selected coin, so one
+  change output to any of the scripts it spends satisfies this.
+- **A fresh change address is a payment to a new script** and costs 1% of the
+  change.
+- **Merging two own addresses, an exchange sweep, a key rotation and a move
+  to another address form** pay 1% of what moves. Example: 10 OBB paid from
+  addresses holding 1 and 100, with the change returned to the address that
+  held 1, costs 0.99 OBB instead of 0.1 OBB, because that address gains 89
+  OBB.
+- The project's wallets spend one script per payment and return the change to
+  it (`wallet/payment.rs`), so an ordinary payment costs exactly 1% of the
+  amount, never more.
 
 ## Bloch Genesis-3 carryover
 

@@ -461,13 +461,13 @@ fn change_is_an_output_to_a_spent_coin_script() {
     tx.outputs[1].script_pubkey = vec![0x22; 20];
     let own = TxOutput { value: 1_000, script_pubkey: vec![0x22; 20] };
     let other = TxOutput { value: 1_000, script_pubkey: vec![0x33; 20] };
-    assert_eq!(paid_to_others_sat(&tx, &[own.clone()]), 700, "output 1 is change");
-    assert_eq!(paid_to_others_sat(&tx, &[other.clone()]), 1_000, "no change");
-    assert_eq!(paid_to_others_sat(&tx, &[]), 1_000);
+    assert_eq!(fee_base(&tx, &[own.clone()]), 700, "output 1 is change");
+    assert_eq!(fee_base(&tx, &[other.clone()]), 1_000, "no change");
+    assert_eq!(fee_base(&tx, &[]), 1_000);
     tx.outputs[0].script_pubkey = vec![0x22; 20];
-    assert_eq!(paid_to_others_sat(&tx, &[other, own]), 0, "everything back to a spent script");
+    assert_eq!(fee_base(&tx, &[other, own]), 0, "everything back to a spent script");
     let max = Transaction { outputs: vec![TxOutput { value: u64::MAX, script_pubkey: vec![1; 20] }; 3], ..tx };
-    assert_eq!(paid_to_others_sat(&max, &[]), 3 * u64::MAX as u128, "exact in u128");
+    assert_eq!(fee_base(&max, &[]), 3 * u64::MAX as u128, "exact in u128");
 }
 
 #[test]

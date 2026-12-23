@@ -227,8 +227,8 @@ These are part of the genesis rules:
    mined (720,000 OBB). No team allocation, no treasury, no premine beyond
    these.
 3. **Fee.** Every transaction pays at least 1% of what it sends to others
-   (change back to the same script is exempt), and never less than the size
-   floor.
+   (what returns to a script the transaction spends is not counted, up to
+   what that script put in), and never less than the size floor.
 4. **Reward split.** 80% of every block's subsidy and fees to the miner, 20%
    to the witness slots.
 5. **No privileged key** in consensus.

@@ -168,7 +168,7 @@ pub const fn min_tx_fee_sat(size_bytes: usize) -> u64 {
 
 /// Part of the value a transaction sends to others that it must pay as fee
 /// on ObenBlock, in basis points (1%). "Sent to others" is the value of its
-/// outputs that are not change (`core::paid_to_others_sat`: an output whose
+/// its fee base (`core::fee_base`, rule R0: the net gain per script; an output whose
 /// script is the script of a coin the transaction spends is change).
 pub const PAYMENT_FEE_BPS: u64 = 100;
 

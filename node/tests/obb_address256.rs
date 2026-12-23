@@ -270,7 +270,7 @@ fn the_fee_rule_treats_the_form_as_any_other_script() {
     // 0.1 OBB of fee: the change is exempt, 1% of 5 OBB is due.
     let change_back = signed_spend_at(&k, &[(new.0, 0)], std::slice::from_ref(&new.2),
         vec![out(500_000_000, &[0x45; 20]), out(490_000_000, &s256)], 1);
-    assert_eq!(core::paid_to_others_sat(&change_back, std::slice::from_ref(&new.2)), 500_000_000);
+    assert_eq!(core::fee_base(&change_back, std::slice::from_ref(&new.2)), 500_000_000);
     assert_eq!(core::min_fee_of(&change_back, std::slice::from_ref(&new.2)), 5_000_000);
     assert!(core::check_min_fee(&change_back, 10_000_000, std::slice::from_ref(&new.2)).is_ok());
 
@@ -279,7 +279,7 @@ fn the_fee_rule_treats_the_form_as_any_other_script() {
     // 9.95 OBB moved with 0.05 OBB of fee is below 1% (0.0995 OBB)…
     let cheap = signed_spend_at(&k, &[(legacy.0, 0)], std::slice::from_ref(&legacy.2),
         vec![out(995_000_000, &s256)], 1);
-    assert_eq!(core::paid_to_others_sat(&cheap, std::slice::from_ref(&legacy.2)), 995_000_000);
+    assert_eq!(core::fee_base(&cheap, std::slice::from_ref(&legacy.2)), 995_000_000);
     assert_eq!(core::min_fee_of(&cheap, std::slice::from_ref(&legacy.2)), 9_950_000);
     assert!(core::check_min_fee(&cheap, 5_000_000, std::slice::from_ref(&legacy.2)).is_err());
     // …and 9.9 OBB moved with 0.1 OBB of fee meets it.
@@ -289,7 +289,7 @@ fn the_fee_rule_treats_the_form_as_any_other_script() {
     assert!(core::check_min_fee(&migrate, 10_000_000, std::slice::from_ref(&legacy2.2)).is_ok());
     // The other direction is a payment as well.
     let back = signed_spend_at(&k, &[(new.0, 0)], std::slice::from_ref(&new.2), vec![out(995_000_000, &k.spk)], 1);
-    assert_eq!(core::paid_to_others_sat(&back, std::slice::from_ref(&new.2)), 995_000_000);
+    assert_eq!(core::fee_base(&back, std::slice::from_ref(&new.2)), 995_000_000);
 
     // Through the node: the cheap move is refused by the pool and makes a
     // block invalid; the other two are mined.

@@ -29,9 +29,10 @@ What does not change:
   encodings.** The witness that spends the new form is the existing
   single-key witness of sighash v3.
 - **The fee rule.** Minimum fee = max(size floor, 1% of the value paid to
-  others); change = an output whose script is byte-equal to the script of a
-  spent input (`core::paid_to_others_sat`, `core::tokenomics`). The rule
-  compares scripts and does not know output forms (section 7).
+  others); the value paid to others is the net gain per script (rule R0 since
+  2026-12-22: an output to a script the transaction spends is not counted up
+  to what that script put in; `core::fee_base`, `core::tokenomics`). The rule
+  compares scripts byte for byte and does not know output forms (section 7).
 - **Keystores.** No keystore format changes and nothing about the new
   address is stored (section 8).
 - **GnB.** GnB has no such output and no such address at any height.
@@ -283,8 +284,12 @@ link between an old and a new address must use a new key.
 
 ## 7. The fee rule and migration
 
-The fee rule is untouched and form-blind: an output is change exactly when
-its script is byte-equal to the script of one of the spent coins.
+The fee rule is form-blind: what a script receives is not counted up to what
+the coins of that same script, byte for byte, put in (rule R0, the net gain
+per script; [MONETARY-POLICY.md](MONETARY-POLICY.md), "Fees"). When this
+design was written an output was change whenever its script was the script of
+any spent coin; R0 replaced that on 2026-12-22 and the fifth row below is the
+case it changed.
 
 | Transaction | Value "paid to others" | Minimum fee |
 | --- | --- | --- |
@@ -292,6 +297,7 @@ its script is byte-equal to the script of one of the spent coins.
 | Spends a legacy coin, pays X to someone, change back to the same legacy script | X | max(size floor, 1% of X) |
 | Spends a legacy coin and sends X to the 256-bit script **of the same key** | X | max(size floor, 1% of X) |
 | Spends a 256-bit coin and sends everything back to the same 256-bit script | 0 | size floor |
+| Spends a legacy coin together with a small coin of the 256-bit script of the same key, and sends X of the legacy value to that 256-bit script | X: the 256-bit script gains X (before R0: 0) | max(size floor, 1% of X) |
 
 The third row is the migration: **moving coins from a legacy address to
 the 256-bit address of the same key is a payment and costs 1% of the

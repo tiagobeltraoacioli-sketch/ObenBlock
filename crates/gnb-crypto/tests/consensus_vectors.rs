@@ -131,7 +131,7 @@ fn connect_core(c: &TxVector, tx: &Transaction, chain: ChainId, act: u64, expect
         return Connect::Decided(Err("inputs-below-outputs".into()));
     }
     let fee = total_in - total_out;
-    if fee < core::tokenomics::min_tx_fee_for_sat(tx.wire_size(false) + tx.inputs.len(), core::paid_to_others_sat(tx, &spent)) {
+    if fee < core::min_fee_at_size(tx, &spent, tx.wire_size(false) + tx.inputs.len()) {
         return Connect::Decided(Err("min-fee".into()));
     }
     // The 256-bit single-key form is a third kind from the case's

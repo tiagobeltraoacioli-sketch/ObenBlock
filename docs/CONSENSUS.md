@@ -2515,9 +2515,10 @@ that of every single-key input. Below the height a coin with such a script
 20-byte script) and the policy rule never read this gate; neither rule
 compares a prefix, so matching 20 bytes of a 256-bit script owns nothing,
 in either direction. The fee rule compares scripts byte for byte and is
-form-blind: change is exempt only when it returns to the script that was
-spent, so a move from a key's legacy script to its 256-bit script is a
-payment.
+form-blind: what returns to a script the transaction spends is not counted,
+up to what that script put in (rule R0, the net gain per script:
+[MONETARY-POLICY.md](MONETARY-POLICY.md), "Fees"), so a move from a key's
+legacy script to its 256-bit script is a payment.
 
 **Mempool and mining.** Admission judges the form at the next block's
 height. Where the form is not scheduled, such an output is `Rejected`

@@ -134,6 +134,12 @@ jobs:
         run: |
           python3 reference/obb_growth_cap_test.py -v
           python3 reference/obb_growth_cap.py --check
+      # docs/MONETARY-POLICY.md, "Fees" (the fee base R0: the net gain per
+      # script): reference tests and reproducible vectors.
+      - name: ObenBlock fee base reference and reproducible vectors
+        run: |
+          python3 reference/obb_fee_base_test.py -v
+          python3 reference/obb_fee_base.py --check
       # docs/DESIGN-obenblock-activation.md (activation of consensus changes
       # by the network): tallies, state machine, reference tests and vectors.
       - name: Activation reference and reproducible vectors

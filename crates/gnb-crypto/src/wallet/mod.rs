@@ -512,9 +512,10 @@ impl Wallet {
             locktime: 0,
         };
         let actual_fee = selected_total - amount - change;
-        let paid_to_others: u128 =
-            if recipient.hash() == self.address.hash() { 0 } else { amount as u128 };
-        payment::check_unsigned_fee(&tx, actual_fee, self.keypair.public.len(), fee_policy, paid_to_others)
+        // The coins this transaction spends: the fee base is theirs to decide
+        // (`core::fee_base`), not this builder's.
+        let spent: Vec<TxOutput> = selected.iter().map(|&i| utxos[i].output.clone()).collect();
+        payment::check_unsigned_fee(&tx, actual_fee, self.keypair.public.len(), fee_policy, &spent)
             .map_err(WalletError::FeeTooHigh)?;
         Ok(tx)
     }
@@ -1843,10 +1844,25 @@ impl std::fmt::Debug for Keypair {
 
 // ── TX builder ────────────────────────────────────────────────────────────────
 
+/// The coins `tx` spends, one per input and in input order, looked up by
+/// outpoint among `available` (`(txid, index, output)` rows). The fee base
+/// of a transaction is decided on these (`core::fee_base`), never on every
+/// coin a wallet could have spent. An input that is none of `available` is
+/// an error: its coin is unknown, and so is the minimum fee.
+pub fn coins_spent_by(tx: &Transaction, available: &[(Vec<u8>, u32, TxOutput)]) -> Result<Vec<TxOutput>, String> {
+    tx.inputs.iter().map(|input| {
+        available.iter()
+            .find(|(txid, index, _)| txid.as_slice() == input.prev_txid.as_slice() && *index == input.prev_index)
+            .map(|(_, _, output)| output.clone())
+            .ok_or_else(|| format!(
+                "input {}:{} is not one of the coins offered to the builder", hex::encode(input.prev_txid), input.prev_index))
+    }).collect()
+}
+
 /// Which of a key's two single-key scripts a payment spends (and returns its
 /// change to). One payment uses one: the change is exempt from the 1% only
 /// when it returns to the script the inputs spend (the consensus rule,
-/// `core::paid_to_others_sat`).
+/// `core::fee_base`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum SourceForm {
     /// The legacy 20-byte script, `SHA3-256(public key)[..20]`.

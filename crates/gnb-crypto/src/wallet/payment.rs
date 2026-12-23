@@ -38,8 +38,8 @@
 //! * **WAL-6** — coin selection minimises the number of ~8.6 kB post-quantum
 //!   inputs (smallest single input that covers the payment, else largest
 //!   first with a smallest-sufficient last input), fees are size-aware from
-//!   the consensus formula ([`tokenomics::min_tx_fee_for_sat`]: the size
-//!   floor, and on ObenBlock 1% of the amount sent to others), sub-dust change
+//!   the consensus formula (`core::fee_terms`: the size floor, and on
+//!   ObenBlock 1% of the fee base, the net gain per script), sub-dust change
 //!   is reported as part of the fee, and there is one dust comparison
 //!   ([`keeps_change`]).
 //! * **CRY-1/CRY-2 (wallet side)** — every input is signed through a
@@ -55,7 +55,7 @@
 use super::Utxo;
 use crate::core::key_hash256::{self, OutputRules};
 use crate::core::sighash::{self, SighashV3Precomputed, SighashVersion};
-use crate::core::{activation, address256_activation, tokenomics, ChainId, Transaction, TxInput, TxOutput, DUST_THRESHOLD};
+use crate::core::{self, activation, address256_activation, tokenomics, ChainId, FeeTerms, Transaction, TxInput, TxOutput, DUST_THRESHOLD};
 use std::collections::{BTreeSet, HashMap};
 
 /// A verifying signer of transaction digests: `(digest, version)` -> the
@@ -117,14 +117,15 @@ impl FeePolicy {
     }
 
     /// `Ok` when `fee` is acceptable for a signed transaction of `size_bytes`
-    /// that sends `paid_to_others` to others. The consensus minimum is always
-    /// acceptable; the ceilings bound what is paid above its value part (the
-    /// 1% of the amount on ObenBlock, `tokenomics::payment_fee_for_sat`).
-    pub fn check(&self, fee: u64, size_bytes: usize, paid_to_others: u128) -> Result<(), String> {
-        if fee <= tokenomics::min_tx_fee_for_sat(size_bytes, paid_to_others) {
+    /// whose fee terms are `terms` (`core::fee_terms` of the transaction and
+    /// the coins it spends). The consensus minimum is always acceptable; the
+    /// ceilings bound what is paid above its value part (the 1% of the fee
+    /// base on ObenBlock).
+    pub fn check(&self, fee: u64, size_bytes: usize, terms: &FeeTerms) -> Result<(), String> {
+        if fee <= terms.min_fee(size_bytes) {
             return Ok(());
         }
-        let value_part = tokenomics::payment_fee_for_sat(paid_to_others);
+        let value_part = terms.value_part();
         let extra = fee.saturating_sub(value_part);
         if extra > self.max_fee_sat {
             return Err(format!(
@@ -167,8 +168,8 @@ impl FeeChoice {
     /// Size-aware consensus minimum.
     pub const AUTO: FeeChoice = FeeChoice::AtLeast(0);
 
-    fn fee_for(self, size_upper_bound: usize, paid_to_others: u128) -> u64 {
-        let min = tokenomics::min_tx_fee_for_sat(size_upper_bound, paid_to_others);
+    fn fee_for(self, size_upper_bound: usize, terms: &FeeTerms) -> u64 {
+        let min = terms.min_fee(size_upper_bound);
         match self {
             FeeChoice::Exact(fee) => fee,
             FeeChoice::AtLeast(fee) => fee.max(min),
@@ -414,11 +415,11 @@ fn plan(
     change_spk_len: usize,
     public_key_len: usize,
     fee: FeeChoice,
-    paid_to_others: u128,
+    terms: &FeeTerms,
 ) -> Option<Plan> {
     let fee_for = |n: usize, with_change: bool| {
         let outputs: &[usize] = if with_change { &[to_spk_len, change_spk_len] } else { &[to_spk_len] };
-        fee.fee_for(signed_size_upper_bound(n, outputs, public_key_len), paid_to_others)
+        fee.fee_for(signed_size_upper_bound(n, outputs, public_key_len), terms)
     };
     let inputs = select(utxos, candidates, amount, &fee_for)?;
     let total = inputs.iter().try_fold(0u64, |t, &i| t.checked_add(utxos[i].output.value))?;
@@ -466,6 +467,32 @@ fn prepare(
     Ok((verified, total))
 }
 
+/// A destination no coin of a wallet pays: the empty script. A draft that
+/// pays it is a payment to others.
+const NOT_OWN_SCRIPT: &[u8] = &[];
+
+/// The fee terms of a payment of `amount` to `to_spk` planned over `utxos`,
+/// the wallet's candidate coins: `core::fee_terms` of a draft with that one
+/// output, spending every candidate. The candidates all pay ONE script (a
+/// payment spends one script, `prepare`), and the change returns to it
+/// (wallet rule W1: change only to a script the transaction spends, at most
+/// what that script put in). Then the base does not depend on which coins a
+/// plan selects: the wallet's script never gains, so the base is `amount`
+/// when `to_spk` is another script and zero when it is the wallet's own
+/// (while the coins cover the amount; a plan they do not cover fails).
+/// [`build_payment`] compares the terms of the transaction it built, with
+/// the coins it really spends, against these and refuses a difference.
+fn draft_terms(utxos: &[Utxo], to_spk: &[u8], amount: u64) -> FeeTerms {
+    let draft = Transaction {
+        version: 3,
+        inputs: Vec::new(),
+        outputs: vec![TxOutput { value: amount, script_pubkey: to_spk.to_vec() }],
+        locktime: 0,
+    };
+    let coins: Vec<TxOutput> = utxos.iter().map(|u| u.output.clone()).collect();
+    core::fee_terms(&draft, &coins)
+}
+
 /// Inputs a payment would spend, chosen on the claimed values (for a payment
 /// to someone else: the 1% of `amount` is counted). Front ends call this
 /// first, fetch the creating transactions of the returned outpoints into a
@@ -479,7 +506,8 @@ pub fn plan_payment_inputs(
     let candidates: Vec<usize> = (0..utxos.len()).collect();
     let total = utxos.iter().try_fold(0u64, |t, u| t.checked_add(u.output.value))
         .ok_or("UTXO value total overflow")?;
-    let plan = plan(utxos, &candidates, amount, 20, 20, public_key_len, fee, amount as u128)
+    let terms = draft_terms(utxos, NOT_OWN_SCRIPT, amount);
+    let plan = plan(utxos, &candidates, amount, 20, 20, public_key_len, fee, &terms)
         .ok_or_else(|| insufficient(total, amount))?;
     Ok(plan.inputs.iter().map(|&i| (utxos[i].txid, utxos[i].index)).collect())
 }
@@ -605,11 +633,13 @@ pub fn build_payment(
     // its value).
     let verified_only: Vec<usize> = (0..utxos.len()).filter(|&i| verified[i]).collect();
     let all: Vec<usize> = (0..utxos.len()).collect();
-    // The change output pays `own_spk`, the script of every input: never
-    // counted. A payment to `own_spk` itself sends nothing to others.
-    let paid_to_others: u128 = if to_spk == own_spk { 0 } else { amount as u128 };
+    // The change output pays `own_spk`, the script of every input, and is
+    // smaller than what the inputs put in: never counted. A payment to
+    // `own_spk` itself sends nothing to others. Decided by `core::fee_base`
+    // (see `draft_terms`), and compared with the built transaction below.
+    let terms = draft_terms(utxos, to_spk, amount);
     let plan_with = |c: &[usize]| {
-        plan(utxos, c, amount, to_spk.len(), own_spk.len(), public_key.len(), opts.fee, paid_to_others)
+        plan(utxos, c, amount, to_spk.len(), own_spk.len(), public_key.len(), opts.fee, &terms)
     };
     let plan = (!amounts_committed && !verified_only.is_empty()).then(|| plan_with(&verified_only)).flatten()
         .or_else(|| plan_with(&all))
@@ -644,7 +674,7 @@ pub fn build_payment(
     // actual signed size below.
     let spk_lens: Vec<usize> = tx.outputs.iter().map(|o| o.script_pubkey.len()).collect();
     let bound = signed_size_upper_bound(tx.inputs.len(), &spk_lens, public_key.len());
-    opts.fee_policy.check(plan.fee, bound, paid_to_others)?;
+    opts.fee_policy.check(plan.fee, bound, &terms)?;
 
     // Suite 0x0004: a cold signature takes seconds (and may come from an
     // offline device), and at most twelve cold inputs fit a standard
@@ -674,8 +704,19 @@ pub fn build_payment(
     let outputs_total = tx.total_output().ok_or("output value overflow")?;
     let fee = inputs_total.checked_sub(outputs_total).ok_or("outputs exceed inputs")?;
     debug_assert_eq!(fee, plan.fee);
-    opts.fee_policy.check(fee, size, paid_to_others)?;
-    if !matches!(opts.fee, FeeChoice::Exact(_)) && fee < tokenomics::min_tx_fee_for_sat(size, paid_to_others) {
+    // The consensus base of the transaction as built, on the coins it
+    // really spends. The plan was priced on the same number or the
+    // transaction is not returned.
+    let built = core::fee_terms(&tx, &spent);
+    if built != terms {
+        return Err(format!(
+            "the fee base of the built transaction ({}) is not the one the plan was priced on ({}); refusing to \
+             return it",
+            built.base(), terms.base()
+        ));
+    }
+    opts.fee_policy.check(fee, size, &built)?;
+    if !matches!(opts.fee, FeeChoice::Exact(_)) && fee < built.min_fee(size) {
         return Err(format!("fee {fee} below the consensus minimum for {size} bytes"));
     }
 
@@ -736,17 +777,18 @@ pub fn sign_inputs(
 }
 
 /// Fee-guard check for an UNSIGNED transaction (e.g. `Wallet::build_tx`)
-/// sending `paid_to_others` to others, using the signed-size upper bound
-/// for the rate ceiling.
+/// spending `spent` (one coin per input, in order), using the signed-size
+/// upper bound for the rate ceiling. The base is `core::fee_base` of the
+/// transaction and those coins.
 pub fn check_unsigned_fee(
     tx: &Transaction,
     fee: u64,
     public_key_len: usize,
     policy: &FeePolicy,
-    paid_to_others: u128,
+    spent: &[TxOutput],
 ) -> Result<(), String> {
     let spks: Vec<usize> = tx.outputs.iter().map(|o| o.script_pubkey.len()).collect();
-    policy.check(fee, signed_size_upper_bound(tx.inputs.len(), &spks, public_key_len), paid_to_others)
+    policy.check(fee, signed_size_upper_bound(tx.inputs.len(), &spks, public_key_len), &core::fee_terms(tx, spent))
 }
 
 /// Coin selection for an unsigned build with an exact fee: returns the chosen
@@ -758,7 +800,9 @@ pub(crate) fn select_exact_fee(
     public_key_len: usize,
 ) -> Option<(Vec<usize>, u64)> {
     let candidates: Vec<usize> = (0..utxos.len()).collect();
-    let plan = plan(utxos, &candidates, amount, 20, 20, public_key_len, FeeChoice::Exact(fee), 0)?;
+    // An exact fee is not raised to a minimum: the terms are not read.
+    let terms = draft_terms(utxos, NOT_OWN_SCRIPT, amount);
+    let plan = plan(utxos, &candidates, amount, 20, 20, public_key_len, FeeChoice::Exact(fee), &terms)?;
     Some((plan.inputs, plan.change))
 }
 
@@ -771,6 +815,11 @@ mod tests {
 
     fn utxo(kp: &Keypair, tag: u8, value: u64) -> Utxo {
         Utxo { txid: [tag; 32], index: 0, output: TxOutput { value, script_pubkey: kp.address_bytes() } }
+    }
+
+    /// The fee terms of a transaction that sends nothing to others.
+    fn no_value() -> FeeTerms {
+        core::fee_terms(&Transaction { version: 3, inputs: Vec::new(), outputs: Vec::new(), locktime: 0 }, &[])
     }
 
     /// Mainnet payment; without an explicit next block height the tests below
@@ -800,15 +849,15 @@ mod tests {
     #[test]
     fn fee_policy_allows_the_minimum_and_caps_the_rest() {
         let p = FeePolicy::DEFAULT;
-        assert!(p.check(tokenomics::min_tx_fee_sat(8_600), 8_600, 0).is_ok());
-        assert!(p.check(50_000, 8_600, 0).is_ok());
-        assert!(p.check(99 * SAT, 8_600, 0).unwrap_err().contains("maximum-fee guard"));
+        assert!(p.check(tokenomics::min_tx_fee_sat(8_600), 8_600, &no_value()).is_ok());
+        assert!(p.check(50_000, 8_600, &no_value()).is_ok());
+        assert!(p.check(99 * SAT, 8_600, &no_value()).unwrap_err().contains("maximum-fee guard"));
         // Under the absolute cap but far above the per-kB cap.
-        assert!(p.check(1_500_000, 8_600, 0).unwrap_err().contains("sat/kB"));
+        assert!(p.check(1_500_000, 8_600, &no_value()).unwrap_err().contains("sat/kB"));
         // The consensus minimum of the largest transaction is allowed.
-        assert!(p.check(tokenomics::min_tx_fee_sat(MAX_STANDARD_TX_BYTES), MAX_STANDARD_TX_BYTES, 0).is_ok());
-        assert!(FeePolicy::UNLIMITED.check(99 * SAT, 8_600, 0).is_ok());
-        assert!(FeePolicy::with_max_fee(99 * SAT).check(99 * SAT, 8_600, 0).is_ok());
+        assert!(p.check(tokenomics::min_tx_fee_sat(MAX_STANDARD_TX_BYTES), MAX_STANDARD_TX_BYTES, &no_value()).is_ok());
+        assert!(FeePolicy::UNLIMITED.check(99 * SAT, 8_600, &no_value()).is_ok());
+        assert!(FeePolicy::with_max_fee(99 * SAT).check(99 * SAT, 8_600, &no_value()).is_ok());
     }
 
     /// WAL-1 regression: a server that under-reports a UTXO value is caught

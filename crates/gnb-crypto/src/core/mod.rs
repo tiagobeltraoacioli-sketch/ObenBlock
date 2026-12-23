@@ -358,22 +358,96 @@ pub fn asert_anchor() -> gnb_smh::difficulty::AsertAnchor {
     }
 }
 
-/// Value `tx` sends to others: the sum of its outputs that are not change.
-/// An output is change when its `script_pubkey` is byte-equal to the script
-/// of one of the coins it spends (`prevouts`, one per input; only the
-/// scripts are read). Exact in `u128`.
-pub fn paid_to_others_sat(tx: &Transaction, prevouts: &[TxOutput]) -> u128 {
-    tx.outputs.iter()
-        .filter(|o| !prevouts.iter().any(|p| p.script_pubkey == o.script_pubkey))
-        .map(|o| o.value as u128)
-        .sum()
+/// The fee base of `tx` (rule R0): the value it sends to others, which is
+/// the NET GAIN PER SCRIPT. With `in(s)` the sum of the coins it spends
+/// whose script is `s` (`prevouts`, one per input: script AND value are
+/// read) and `out(s)` the sum of its outputs to `s`,
+///
+/// ```text
+/// fee_base = sum over every script s with an output of max(0, out(s) - in(s))
+/// ```
+///
+/// Scripts are compared byte for byte. The order of inputs and outputs does
+/// not matter. A script that gets back no more than it put in counts zero
+/// (change, a consolidation); a script that gets back more counts for the
+/// difference only. Exact in `u128`: every value is a `u64` and a
+/// transaction that fits a block has fewer than 2^17 inputs and outputs.
+///
+/// This is the ONE function that decides the fee base, for the consensus
+/// check, the mempool, the block template and every wallet. A caller that
+/// does not know the coins a transaction spends cannot know its minimum
+/// fee: it must not pass a stand-in.
+///
+/// Before R0 (adopted 2026-12-22 for every ObenBlock network, from block
+/// 0) an output was change when its script was the script of ANY spent
+/// coin, whatever that coin was worth: a payee that added one dust coin of
+/// its own script made the whole payment change, and the 1% optional. The
+/// two rules agree exactly when no spent script receives more than it put
+/// in. GnB's minimum fee has no value part (`tokenomics::min_tx_fee_on`),
+/// so nothing changes there.
+pub fn fee_base(tx: &Transaction, prevouts: &[TxOutput]) -> u128 {
+    use std::collections::BTreeMap;
+    // script -> (out(s), in(s)); only scripts with an output can gain.
+    let mut net: BTreeMap<&[u8], (u128, u128)> = BTreeMap::new();
+    for o in &tx.outputs {
+        net.entry(o.script_pubkey.as_slice()).or_default().0 += o.value as u128;
+    }
+    for p in prevouts {
+        if let Some(entry) = net.get_mut(p.script_pubkey.as_slice()) {
+            entry.1 += p.value as u128;
+        }
+    }
+    net.values().map(|&(out, put_in)| out.saturating_sub(put_in)).sum()
+}
+
+/// What a transaction owes at any size: its [`fee_base`], carried so that
+/// code outside this module can price the transaction at a size of its
+/// choosing (a signed-size upper bound while a wallet plans, the
+/// witness-free size in the mempool) without ever holding a base of its
+/// own making. [`fee_terms`] is the only constructor: the base comes from a
+/// transaction and the coins it spends, never from a number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FeeTerms {
+    base: u128,
+}
+
+impl FeeTerms {
+    /// The fee base ([`fee_base`]).
+    pub const fn base(&self) -> u128 {
+        self.base
+    }
+
+    /// The node chain's minimum fee of the transaction at `size_bytes`
+    /// (`tokenomics::min_tx_fee_for_sat`).
+    pub fn min_fee(&self, size_bytes: usize) -> u64 {
+        tokenomics::min_tx_fee_for_sat(size_bytes, self.base)
+    }
+
+    /// The value part of that minimum: 1% of the base on ObenBlock, zero on
+    /// GnB (`tokenomics::payment_fee_for_sat`).
+    pub fn value_part(&self) -> u64 {
+        tokenomics::payment_fee_for_sat(self.base)
+    }
+}
+
+/// The [`FeeTerms`] of `tx` spending `prevouts` (one per input).
+pub fn fee_terms(tx: &Transaction, prevouts: &[TxOutput]) -> FeeTerms {
+    FeeTerms { base: fee_base(tx, prevouts) }
 }
 
 /// Consensus minimum fee of `tx` spending `prevouts`
 /// (`tokenomics::min_tx_fee_for_sat` of its full wire size and of
-/// [`paid_to_others_sat`]).
+/// [`fee_base`]).
 pub fn min_fee_of(tx: &Transaction, prevouts: &[TxOutput]) -> u64 {
-    tokenomics::min_tx_fee_for_sat(tx.to_wire_bytes(true).len(), paid_to_others_sat(tx, prevouts))
+    min_fee_at_size(tx, prevouts, tx.to_wire_bytes(true).len())
+}
+
+/// [`min_fee_of`] for a transaction measured at `size_bytes` instead of its
+/// full wire size (the mempool's witness-free floor measures a transaction
+/// before its signatures are known). The base is [`fee_base`] here too: no
+/// caller computes one of its own.
+pub fn min_fee_at_size(tx: &Transaction, prevouts: &[TxOutput], size_bytes: usize) -> u64 {
+    fee_terms(tx, prevouts).min_fee(size_bytes)
 }
 
 /// Consensus minimum fee check for a non-coinbase transaction paying `fee`

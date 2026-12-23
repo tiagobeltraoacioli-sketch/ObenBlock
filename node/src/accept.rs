@@ -4242,7 +4242,7 @@ fn check_tx_inputs_committed(
     // sent to others (outputs and prevouts are committed). Same message as
     // `core::check_min_fee`, of which it is the witness-free part.
     let floor_size = tx.wire_size(false) + tx.inputs.len();
-    let floor = core::tokenomics::min_tx_fee_for_sat(floor_size, core::paid_to_others_sat(tx, &prevouts));
+    let floor = core::min_fee_at_size(tx, &prevouts, floor_size);
     if fee < floor {
         return Err(format!(
             "fee {fee} below consensus minimum {floor} for a transaction of at least {floor_size} bytes \

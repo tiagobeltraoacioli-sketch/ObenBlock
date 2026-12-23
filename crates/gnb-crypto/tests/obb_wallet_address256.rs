@@ -132,7 +132,7 @@ fn payments_to_and_from_the_256_bit_address_verify_and_pay_the_unchanged_fee() {
     assert_eq!((p.tx.outputs[0].value, &p.tx.outputs[0].script_pubkey), (50 * SAT, &own256));
     assert_eq!(p.tx.outputs[1].script_pubkey, legacy, "change returns to the script spent");
     let spent = spent_of(&p, &coins);
-    assert_eq!(core::paid_to_others_sat(&p.tx, &spent), (50 * SAT) as u128);
+    assert_eq!(core::fee_base(&p.tx, &spent), (50 * SAT) as u128);
     assert_eq!(p.fee, payment_fee_sat((50 * SAT) as u128));
     assert_eq!(p.fee, SAT / 2, "1% of 50");
     assert_eq!(p.change, 100 * SAT - 50 * SAT - p.fee);
@@ -145,7 +145,7 @@ fn payments_to_and_from_the_256_bit_address_verify_and_pay_the_unchanged_fee() {
     let p = TxBuilder::build_payment_from(&kp, &coins, SourceForm::KeyHash256, &other, Network::Testnet, 10 * SAT, &at(1)).unwrap();
     let spent = spent_of(&p, &coins);
     assert_eq!(p.tx.outputs[1].script_pubkey, own256);
-    assert_eq!(core::paid_to_others_sat(&p.tx, &spent), (10 * SAT) as u128);
+    assert_eq!(core::fee_base(&p.tx, &spent), (10 * SAT) as u128);
     assert_eq!(p.fee, SAT / 10);
     assert_eq!(verify(&p.tx, &spent, 1, 0), Ok(SighashVersion::V3));
     let (_, witness_key) = Transaction::parse_script_sig_exact(&p.tx.inputs[0].script_sig).unwrap();
@@ -159,7 +159,7 @@ fn payments_to_and_from_the_256_bit_address_verify_and_pay_the_unchanged_fee() {
     // the fee is the size floor.
     let p = TxBuilder::build_payment_from(&kp, &coins, SourceForm::KeyHash256, &own256, Network::Testnet, 10 * SAT, &at(1)).unwrap();
     let spent = spent_of(&p, &coins);
-    assert_eq!(core::paid_to_others_sat(&p.tx, &spent), 0);
+    assert_eq!(core::fee_base(&p.tx, &spent), 0);
     assert!(p.fee < payment_fee_sat((10 * SAT) as u128) && p.fee >= min_tx_fee_sat(p.size), "{}", p.fee);
     assert_eq!(verify(&p.tx, &spent, 1, 0), Ok(SighashVersion::V3));
 

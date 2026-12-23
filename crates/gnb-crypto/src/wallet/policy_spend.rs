@@ -55,6 +55,14 @@ struct SpendFile {
     amounts: Vec<String>,
 }
 
+/// The coins a policy spend consumes: one per input, in input order, each
+/// worth what the caller states and paying `script_pubkey`, the script of
+/// every input of such a spend. The fee base is decided on these
+/// (`core::fee_base`).
+fn spent_coins(inputs: &[([u8; 32], u32, u64)], script_pubkey: &[u8]) -> Vec<TxOutput> {
+    inputs.iter().map(|(_, _, value)| TxOutput { value: *value, script_pubkey: script_pubkey.to_vec() }).collect()
+}
+
 /// Upper bound on a policy witness (sets the fee before anyone signs): every
 /// one of the `threshold` signatures at the maximum length of the policy's
 /// widest key suite (P5-S: 9,322 bytes once a conservative suite-0x0003 key
@@ -155,9 +163,12 @@ impl PolicySpend {
         // Size with the largest possible witnesses → minimum fee.
         let witness_upper = max_witness_size(&policy) * inputs.len();
         let size = tx.to_wire_bytes(true).len() + witness_upper;
-        // Every input pays the policy's script: an output to it is change.
-        let paid_to_others = core::paid_to_others_sat(&tx, &tx.outputs[1..]);
-        let fee = fee.max(core::tokenomics::min_tx_fee_for_sat(size, paid_to_others));
+        // Every input pays the policy's script, and the change returns to
+        // it: that script gets back less than its coins put in whatever the
+        // change turns out to be, so the base (`core::fee_base`, on the
+        // coins really spent) is already final with the change still at 0.
+        let spent = spent_coins(inputs, &policy.script_pubkey());
+        let fee = fee.max(core::min_fee_at_size(&tx, &spent, size));
         let change = total.checked_sub(amount).and_then(|r| r.checked_sub(fee))
             .ok_or_else(|| format!("insufficient funds: {} available, {} + fee {} needed", total, amount, fee))?;
         if change >= core::DUST_THRESHOLD {
@@ -214,10 +225,11 @@ impl PolicySpend {
         };
         tx.outputs.push(TxOutput { value: 0, script_pubkey: tree.script_pubkey() });
         let size = tx.to_wire_bytes(true).len() + max_branch_witness_size(&policy) * inputs.len();
-        // Every input pays the tree's script: an output to it is change.
-        let change_script = [TxOutput { value: 0, script_pubkey: tree.script_pubkey() }];
-        let paid_to_others = core::paid_to_others_sat(&tx, &change_script);
-        let fee = fee.max(core::tokenomics::min_tx_fee_for_sat(size, paid_to_others));
+        // Every input pays the tree's script, and the change returns to it:
+        // the base (`core::fee_base`, on the coins really spent) is already
+        // final with the change still at 0 (see `new`).
+        let spent = spent_coins(inputs, &tree.script_pubkey());
+        let fee = fee.max(core::min_fee_at_size(&tx, &spent, size));
         let change = total.checked_sub(paid).and_then(|r| r.checked_sub(fee))
             .ok_or_else(|| format!("insufficient funds: {} available, {} + fee {} needed", total, paid, fee))?;
         if change >= core::DUST_THRESHOLD {

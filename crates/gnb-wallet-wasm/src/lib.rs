@@ -96,7 +96,9 @@
 
 use gnb_crypto::address::{display_address, Address, AddressFamily, Network};
 use gnb_crypto::core::chain::{set_process_chain, Chain};
-use gnb_crypto::core::{tokenomics, ChainId, TxOutput};
+#[cfg(test)]
+use gnb_crypto::core::tokenomics;
+use gnb_crypto::core::{ChainId, TxOutput};
 use gnb_crypto::wallet::payment::amounts_committed_at;
 use gnb_crypto::wallet::send::{all_immature_message, utxo_row_spendable_at};
 use gnb_crypto::wallet::{
@@ -497,13 +499,22 @@ pub fn handle(req: &Value) -> Result<Value, String> {
             // CRY-8: `as usize` wrapped modulo 2^32 on wasm32 and quoted the
             // floor fee for sizes >= 2^32 (e.g. 2^32 + 100 -> 100 bytes).
             let size = usize::try_from(size).map_err(|_| "`size` too large")?;
-            // Optional `amount`: the value sent to others (change excluded),
-            // of which ObenBlock charges 1% (`tokenomics::PAYMENT_FEE_BPS`).
+            // Optional `amount`: a payment of that much to a script the
+            // wallet does not spend, of which ObenBlock charges 1%
+            // (`tokenomics::PAYMENT_FEE_BPS`). Priced by the consensus
+            // function on that draft (`core::min_fee_at_size`); a send to the
+            // wallet's own address sends nothing to others: no `amount`.
             let amount = match req.get("amount") {
                 None | Some(Value::Null) => 0,
                 Some(_) => parse_amount(req, "amount")?,
             };
-            Ok(json!({ "fee": tokenomics::min_tx_fee_for_sat(size, amount as u128).to_string() }))
+            let draft = gnb_crypto::core::Transaction {
+                version: 3,
+                inputs: Vec::new(),
+                outputs: vec![TxOutput { value: amount, script_pubkey: Vec::new() }],
+                locktime: 0,
+            };
+            Ok(json!({ "fee": gnb_crypto::core::min_fee_at_size(&draft, &[], size).to_string() }))
         }
         other => Err(format!("unknown op `{other}`")),
     }
@@ -977,6 +988,51 @@ mod tests {
         assert_eq!(handle(&json!({"op": "minfee", "size": 8_600})).unwrap()["fee"],
                    tokenomics::min_tx_fee_sat(8_600).to_string(), "no amount: size floor");
         assert!(handle(&json!({"op": "minfee", "size": 8_600, "amount": "x"})).is_err());
+    }
+
+    /// Test 41 of the fee specification (rule R0). The estimate (`minfee`)
+    /// is the consensus minimum of the transaction `pay` then builds, with
+    /// the coin it spends: for a payment to someone else (the amount is
+    /// given) and for a send to the wallet's own address (no amount: nothing
+    /// is sent to others, the size decides).
+    #[test]
+    #[cfg_attr(miri, ignore = "key generation and signing run the PQClean ML-DSA-65 and Falcon-1024 C code, which Miri cannot execute")]
+    fn the_estimate_is_the_consensus_minimum_of_what_is_built() {
+        let _session = SESSION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let created = handle(&json!({"op": "create"})).unwrap();
+        let addr = created["address"].as_str().unwrap().to_string();
+        let spk = spk_of(&addr);
+        let utxos = json!([{"txid": "11".repeat(32), "index": 0, "value": "5000000000", "script_pubkey": hex::encode(&spk)}]);
+        let spent = [TxOutput { value: 5_000_000_000, script_pubkey: spk.clone() }];
+        let estimate = |size: u64, amount: Option<&str>| -> u64 {
+            let mut req = json!({"op": "minfee", "size": size});
+            if let Some(amount) = amount {
+                req["amount"] = json!(amount);
+            }
+            handle(&req).unwrap()["fee"].as_str().unwrap().parse().unwrap()
+        };
+        let pay = |to: &str| {
+            let r = handle(&json!({"op": "pay", "utxos": utxos, "to": to, "amount": "3000000000", "fee": "0",
+                "next_height": "11"})).unwrap();
+            let tx = Transaction::from_wire_bytes(&hex::decode(r["raw"].as_str().unwrap()).unwrap()).unwrap();
+            let fee: u64 = r["fee"].as_str().unwrap().parse().unwrap();
+            (tx, r["size"].as_u64().unwrap(), fee)
+        };
+
+        // 30 OBB to someone else: 1% of it, by the estimate and by consensus.
+        let (tx, size, fee) = pay(&obb([7u8; 20], Network::Mainnet));
+        assert_eq!(gnb_crypto::core::fee_base(&tx, &spent), 3_000_000_000);
+        assert_eq!(estimate(size, Some("3000000000")), gnb_crypto::core::min_fee_of(&tx, &spent));
+        assert_eq!(estimate(size, Some("3000000000")), 30_000_000);
+        assert_eq!(fee, 30_000_000, "the wallet pays exactly the estimate");
+
+        // 30 OBB to the wallet's own address: nothing is sent to others.
+        let (tx, size, fee) = pay(&addr);
+        assert_eq!(gnb_crypto::core::fee_base(&tx, &spent), 0);
+        assert_eq!(estimate(size, None), gnb_crypto::core::min_fee_of(&tx, &spent));
+        assert_eq!(estimate(size, None), tokenomics::min_tx_fee_sat(size as usize));
+        assert!(fee >= estimate(size, None) && fee - estimate(size, None) <= 2_000, "{fee}");
+        handle(&json!({"op": "wipe"})).unwrap();
     }
 
     /// CRY-8: a size of 2^32 + 100 bytes must not be quoted as 100 bytes on a

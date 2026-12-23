@@ -70,8 +70,9 @@ checkpoints are anchored in **Bloch**.
   monthly tranches, on the owner's existing key `obb1qe986…2073`). There is
   no team allocation: until 2026-12-22 the split was 720k mined, 80k
   carry-over, 100k team and 100k founder on a separate key. Every
-  transaction pays at least 1% of the value it sends to others (change is
-  exempt), and the block's fees are split like its subsidy, 80% miner / 20%
+  transaction pays at least 1% of the value it sends to others (the net gain
+  per script: change back to a script it spends is exempt up to what that
+  script put in), and the block's fees are split like its subsidy, 80% miner / 20%
   witnesses (docs/MONETARY-POLICY.md).
 - **Carry-over: as in GnB today** (owner, 2026-10-17). The genesis pays the
   carry-over allocation (180,000 OBB since 2026-12-22) the way GnB's

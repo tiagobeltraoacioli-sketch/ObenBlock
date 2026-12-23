@@ -44,7 +44,7 @@ fn one_percent_fee_change_exemption_and_fee_split() {
     let ok = signed_spend_at(&k, &[(ok_fund.0, 0)], std::slice::from_ref(&ok_fund.2),
                              vec![out(500_000_000, &[0x45; 20]), out(490_000_000, &k.spk)], 1);
     let ok_fee = 10_000_000;
-    assert_eq!(core::paid_to_others_sat(&ok, std::slice::from_ref(&ok_fund.2)), 500_000_000);
+    assert_eq!(core::fee_base(&ok, std::slice::from_ref(&ok_fund.2)), 500_000_000);
     assert_eq!(core::min_fee_of(&ok, std::slice::from_ref(&ok_fund.2)), 5_000_000);
     assert!(core::check_min_fee(&ok, ok_fee, std::slice::from_ref(&ok_fund.2)).is_ok());
     // Without the exemption (every output counted) the same fee would not do.
