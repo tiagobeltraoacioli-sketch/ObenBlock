@@ -188,6 +188,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import powit_reference as powit  # noqa: E402
 import obb_growth_cap as gc  # noqa: E402
+import obb_growth_floor as gf  # noqa: E402
 
 VECTOR_FILE = Path(__file__).with_name("poci_vectors.json")
 
@@ -218,12 +219,14 @@ PARAMS = {
     "mainnet": {"chain_id": CHAIN_OBB_MAINNET, "epoch_len": 720, "checkpoint_interval": 60,
                 "window_epochs": 112, "vote_ttl": 720, "max_attestations_per_block": 32,
                 "max_evidence_per_block": 4, "ban_epochs": 100, "bootstrap_epochs": 4,
-                "launch_bury": 720, "growth_div": 64, "g_min_epoch_div": 8, "quorum_num": 2, "quorum_den": 3},
+                "launch_bury": 720, "growth_div": 64, "g_min_epoch_div": 64, "quorum_num": 2, "quorum_den": 3},
     "regtest": {"chain_id": CHAIN_OBB_REGTEST, "epoch_len": 20, "checkpoint_interval": 5,
                 "window_epochs": 112, "vote_ttl": 20, "max_attestations_per_block": 32,
                 "max_evidence_per_block": 4, "ban_epochs": 100, "bootstrap_epochs": 4,
-                "launch_bury": 20, "growth_div": 64, "g_min_epoch_div": 8, "quorum_num": 2, "quorum_den": 3},
+                "launch_bury": 20, "growth_div": 64, "g_min_epoch_div": 64, "quorum_num": 2, "quorum_den": 3},
 }
+# The cap's two divisors are the pair the genesis takes (obb_growth_floor.GENESIS).
+assert all((p["growth_div"], p["g_min_epoch_div"]) == gf.GENESIS for p in PARAMS.values())
 PARAM_U64_FIELDS = ("epoch_len", "checkpoint_interval", "window_epochs", "vote_ttl",
                     "max_attestations_per_block", "max_evidence_per_block", "ban_epochs",
                     "bootstrap_epochs", "launch_bury", "growth_div", "g_min_epoch_div")
@@ -1121,8 +1124,10 @@ def _std_chain(name: str, weights_by_epoch, keys) -> PociChain:
 
 
 class GrowthCapProvider:
-    """The consensus provider of ObenBlock (DESIGN-obenblock.md §6.3,
-    `obb_growth_cap.advance`) over a fixed share-work history: at each launch
+    """The consensus provider of ObenBlock (DESIGN-obenblock.md §6.3: the
+    cap of `obb_growth_cap` under the floor of `obb_growth_floor`, rule
+    `since_block_0`, at the divisors of the PoCI parameters) over a fixed
+    share-work history: at each launch
     or handoff to x it runs the cap from the ledger's epoch to x, the keys
     excluded at each epoch y it steps being the chain's (`excluded_at(k, y)`:
     banned or pruned; this handoff's bans and prunings are already recorded).
@@ -1140,7 +1145,8 @@ class GrowthCapProvider:
         if self.chain is not None:
             for y in range(self.ledger["epoch"], e + 1):
                 excl += [(k, y, y + 1) for k in sorted(keys) if self.chain.excluded_at(k, y)]
-        self.ledger, _ = gc.advance(self.ledger, self.history, e, excl, self.params)
+        # The floor of the budget is the minimum since block 0 (one change to the base cap).
+        self.ledger, _ = gf.advance(self.ledger, self.history, e, excl, self.params, *gf.GENESIS, rule="since_block_0")
         return gc.ledger_weights(self.ledger)
 
 
@@ -1629,7 +1635,8 @@ def generate() -> dict:
                          "pruned: key -> the epoch its pruning started; rejoins: key -> height of its pending rejoin. "
                          "A handoff to C_x reads the history up to opening(x) only (bans, rejoins, the absence "
                          "window (opening(x-4), opening(x)] and its quorum gate). growth_cap (when present): the "
-                         "provider is the growth cap (obb_growth_cap.advance with params 'obenblock') over this "
+                         "provider is the growth cap (obb_growth_cap under the floor since block 0 of obb_growth_floor, "
+                         "divisors 64 and 64, params 'obenblock') over this "
                          "share-work history, the keys excluded at each epoch it steps being the chain's; "
                          "provider_calls are its outputs.",
             "certificates": "verdict: verify_certificate against trusted_config's entries; verdict_with_proof: "

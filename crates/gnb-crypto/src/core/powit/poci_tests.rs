@@ -14,7 +14,7 @@ const P: PowitParams = OBENBLOCK_REGTEST_PARAMS;
 const PP: PociParams = OBB_REGTEST_POCI;
 const W: u128 = 1_000;
 /// Every block's compact bits: share work 1 at the share target, so the
-/// growth cap's `G_min` is `20 × 16 × 1 / 8 = 40` per epoch.
+/// growth cap's `G_min` is `20 × 16 × 1 / 64 = 5` per epoch.
 const BITS: u32 = 0x207F_FFFF;
 
 struct Key(std::cell::RefCell<KesSigner>);
@@ -256,9 +256,11 @@ fn launch_bootstrap_then_strict_quorum_handoff_and_v3_only() {
     assert_eq!(c4.len(), 4);
     // The growth cap (DESIGN-obenblock.md §6.3) from W = 0: the cap steps
     // for C_2, C_3, C_4 (epochs 0, 1, 2 entering the window) each admit
-    // G_min = 40, pro rata over four equal keys, 10 each.
-    assert!(c4.entries().iter().all(|(_, w)| *w == 30));
-    assert_eq!(c4.total(), 120);
+    // G_min = 5, pro rata over four equal keys: 1 each, the fifth unit is
+    // admitted to no key (reference/obb_growth_floor.py on this history;
+    // with the floor at 1/8 of an epoch the values were 30 and 120).
+    assert!(c4.entries().iter().all(|(_, w)| *w == 3));
+    assert_eq!(c4.total(), 12);
     assert_eq!(c.st.cap.as_ref().unwrap().ledger.epoch(), 4);
     assert_eq!(c.st.finalized_at, 100);
     c.to(105);
@@ -296,8 +298,9 @@ fn launch_bootstrap_then_strict_quorum_handoff_and_v3_only() {
     }
     let c5 = c.config();
     assert_ne!(c5.id(), c4.id());
-    // C_5: one more cap step (epoch 3 entering; G = max(120 / 64, 40) = 40).
-    assert!(c5.entries().iter().all(|(_, w)| *w == 40));
+    // C_5: one more cap step (epoch 3 entering; G = max(12 / 64, 5) = 5).
+    assert!(c5.entries().iter().all(|(_, w)| *w == 4));
+    assert_eq!(c5.total(), 16);
     assert_eq!(c.st.poci.as_ref().unwrap().previous().unwrap().id(), c4.id());
     // Votes under the old configuration are refused now.
     c.to(120);
@@ -875,6 +878,8 @@ fn handoffs_run_the_growth_cap() {
     assert_eq!(c.config().epoch(), 4);
     let mut slot = 80;
     let mut seen = BTreeMap::new();
+    // The newcomer's weight and the total at each handoff.
+    let mut newcomer_at: BTreeMap<u64, (u128, u128)> = BTreeMap::new();
     while slot < 145 {
         slot += 5;
         c.to(slot);
@@ -895,16 +900,64 @@ fn handoffs_run_the_growth_cap() {
             let now = cfg.weight(&newcomer).unwrap_or(0);
             assert!(now - prev <= r.g, "epoch {}: {now} - {prev} > {}", cfg.epoch(), r.g);
             assert!(r.dropped > primitive_types::U256::zero() || now == 0);
+            // The budget of every step is the floor: 5 (it was 40).
+            assert_eq!(r.g, 5, "epoch {}", cfg.epoch());
+            newcomer_at.insert(cfg.epoch(), (now, cfg.total()));
         }
     }
     // C_5 (epoch 3 entering) has no newcomer work yet; C_6 and C_7 do.
     assert_eq!(c.config().epoch(), 7);
     let c7 = c.config();
     let nw = c7.weight(&newcomer).unwrap();
-    assert!(nw > 0 && 3 * nw < c7.total(), "capped: {nw} of {}", c7.total());
+    // The exact weights, from reference/obb_growth_floor.py on this history
+    // (four members at 1,000 a block, the newcomer at 1,000,000 a block from
+    // epoch 4). Every step admits G = G_min = 5. Until C_5 the four members
+    // share it, 1 each (the fifth unit goes to no key), and hold 4 each; at
+    // C_6 and C_7 the newcomer's work takes floor(5 × 20,000,000 /
+    // 20,080,000) = 4 of it and the members' pro rata parts are below one
+    // unit.
+    //
+    //   handoff   newcomer   total
+    //   C_5           0        16
+    //   C_6           4        20    strictly under one third
+    //   C_7           8        24    exactly one third
+    //
+    // This test used to assert "strictly less than one third at C_7" (78 of
+    // 238, the members at 40 each). That no longer holds at this size, and
+    // the cause is the floor divisor: G_min went from 40 (1/8 of the 320
+    // share slots of an epoch) to 5 (1/64), and at a launch from W = 0 the
+    // floor is the whole budget, so in units this small the newcomer's 4 a
+    // step equal the four members' 4 a step. It mirrors what the reference
+    // states for the mainnet: an entrant that wins every share slot from
+    // epoch 5 passes one third after 3 epochs
+    // (reference/obb_growth_floor_genesis_vectors.json, `mainnet_launch`,
+    // `numbers.block_1.entrant_with_every_slot_from_epoch`; the whitepaper,
+    // section 12.3).
+    assert_eq!(newcomer_at.get(&5), Some(&(0, 16)));
+    assert_eq!(newcomer_at.get(&6), Some(&(4, 20)));
+    assert_eq!(newcomer_at.get(&7), Some(&(8, 24)));
+    assert_eq!((nw, c7.total()), (8, 24), "capped");
+    // The direction the old assertion protected: one step of 1,000 times
+    // the members' work leaves the newcomer strictly under one third (4 of
+    // 20). A cap that admitted more per step than the rule allows fails here.
+    let (n6, t6) = newcomer_at[&6];
+    assert!(n6 > 0 && 3 * n6 < t6, "one step: {n6} of {t6}");
+    // What "exactly one third" means at C_7 (a quorum is 3 × got > 2 × total).
+    // Not more than one third: the newcomer finalizes nothing alone, nor
+    // with one member, nor with two.
+    let members: u128 = k.iter().map(|key| c7.weight(&key.id()).unwrap()).sum();
+    assert_eq!(members, 16);
+    let quorum = |got: u128| 3 * got > 2 * c7.total();
+    assert_eq!(3 * nw, c7.total(), "capped: {nw} of {}", c7.total());
+    assert!(!quorum(nw) && !quorum(nw + 4) && !quorum(nw + 8));
+    // And the members' two thirds are not more than two thirds: without the
+    // newcomer's votes no quorum forms either. It takes the newcomer and
+    // three members, or all.
+    assert!(!quorum(members));
+    assert!(quorum(nw + 12) && quorum(nw + members));
     // Members keep every credit they renew.
     for key in &k {
-        assert!(c7.weight(&key.id()).unwrap() >= 40);
+        assert_eq!(c7.weight(&key.id()), Some(4));
     }
     // Skipped bits never stop the cap: every epoch's first block recorded its bits
     // (kept only from the ledger's epoch - 1).

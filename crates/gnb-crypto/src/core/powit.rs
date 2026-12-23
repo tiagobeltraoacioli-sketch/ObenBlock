@@ -1782,8 +1782,8 @@ pub trait ConfigWeights {
 /// §6.3 ([`growth_cap`], reference `reference/obb_growth_cap.py`). It runs
 /// the cap step for every epoch from the ledger's (the configuration in
 /// force) to `epoch`, from the finalized history of the state: share work
-/// of epoch `n = x - 2` (`epoch_work`), the first-block bits of `n`
-/// (`G_min`), and the keys excluded at each `x`
+/// of epoch `n = x - 2` (`epoch_work`), the first-block bits of `n` folded
+/// into the floor kept since block 0 (`G_min`), and the keys excluded at each `x`
 /// ([`PowitState::poci_excluded_at`]: banned, pruned or exited at `x`; the
 /// bans and prunings this handoff starts are already in the ledger, see
 /// [`ConfigWeights`]). An excluded key gets no credit and does not compete;
@@ -1809,12 +1809,13 @@ impl ConfigWeights for GrowthCapWeights {
             let work = |n: u64| st.epoch_work.get(&n);
             let bits = |n: u64| cap.first_bits.get(&n).copied();
             cap.ledger.advance(epoch, params.epoch_len, params.window_epochs, params.growth_div,
-                               params.g_min_epoch_div, &work, &bits, &excluded)
+                               params.g_min_epoch_div, cap.g_min_floor, &work, &bits, &excluded)
         };
         match result {
-            Ok(ledger) => {
+            Ok((ledger, floor)) => {
                 let w = ledger.weights();
                 cap.ledger = ledger;
+                cap.g_min_floor = floor;
                 cap.prune();
                 state.cap = Some(cap);
                 Ok(w)

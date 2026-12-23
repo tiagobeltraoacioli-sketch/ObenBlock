@@ -69,8 +69,9 @@ pub const POCI_BAN_EPOCHS: u64 = 100;
 pub const POCI_BOOTSTRAP_EPOCHS: u64 = 4;
 /// Growth cap divisor of DESIGN-obenblock.md §6.3 (committed in the digest).
 pub const POCI_GROWTH_DIV: u64 = 64;
-/// `G_min` is the expected share work of `1 / G_MIN_EPOCH_DIV` epoch (§6.3).
-pub const POCI_G_MIN_EPOCH_DIV: u64 = 8;
+/// An epoch's term of `G_min` is the share work of `1 / G_MIN_EPOCH_DIV` of
+/// its share slots (§6.3; committed in the digest).
+pub const POCI_G_MIN_EPOCH_DIV: u64 = 64;
 /// Absence pruning (§4.1): a key of `C_e` with no included vote in the
 /// finalized history of the last this many epochs leaves the next configuration.
 pub const POCI_PRUNE_AFTER_EPOCHS: u64 = 4;

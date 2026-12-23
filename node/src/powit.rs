@@ -1918,6 +1918,8 @@ fn growth_cap_json(cap: Option<&gnb_crypto::core::powit::growth_cap::CapState>) 
     serde_json::json!({
         "ledger_epoch": c.ledger.epoch(),
         "credited_epochs": c.ledger.credits().len(),
+        // G_min of the last step: the minimum since block 0 (2^128 - 1 while no step has run).
+        "g_min_floor": c.g_min_floor.to_string(),
         "last_step": last,
     })
 }

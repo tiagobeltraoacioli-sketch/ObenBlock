@@ -79,6 +79,13 @@ const CAP_LEDGER_PREFIX: &str = "powit/capl/";
 const EPOCH_TAG: &[u8] = b"GNB-POWIT-STORE-v1/epoch";
 /// First byte of a core or work row: the layout version.
 const RECORD_VERSION: u8 = 1;
+/// First byte of a block's growth cap row. Layout 2 carries the floor of the
+/// growth budget (`CapState::g_min_floor`, the minimum since block 0).
+/// Layout 1 has no such value and is REFUSED, not migrated: the minimum
+/// over every epoch since block 0 cannot be rebuilt from a row that keeps
+/// the bits of two epochs, and reading it as 0 (no floor ever again) or as
+/// `2^128 - 1` (no epoch yet) would both be another chain's state.
+const CAP_RECORD_VERSION: u8 = 2;
 
 /// A block stores an anchor when its parent's record is this many diffs
 /// from its own anchor: a load reads at most `ANCHOR_EVERY` work rows.
@@ -193,6 +200,8 @@ fn core_of(s: &PowitState) -> PowitState {
 struct CapRecord {
     ledger: Hash,
     first_bits: Vec<(u64, u32)>,
+    /// `CapState::g_min_floor`.
+    g_min_floor: u128,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,13 +264,17 @@ fn load_ledger(store: &Storage, id: &Hash) -> Option<CapLedger> {
 /// corrupt.
 pub fn load_cap(store: &Storage, hash: &Hash) -> Option<Option<CapState>> {
     let Some(bytes) = store.get_meta(&key(CAP_PREFIX, hash)).ok()? else { return Some(None) };
-    let rec: CapRecord = unversioned(&bytes)?;
+    let rec: CapRecord = match bytes.split_first() {
+        Some((&CAP_RECORD_VERSION, rest)) => decode(rest)?,
+        // Layout 1 (no floor) or an unknown layout: the row is refused.
+        _ => return None,
+    };
     let ledger = load_ledger(store, &rec.ledger)?;
     let first_bits: BTreeMap<u64, u32> = rec.first_bits.iter().copied().collect();
     if first_bits.len() != rec.first_bits.len() {
         return None;
     }
-    Some(Some(CapState { ledger, first_bits }))
+    Some(Some(CapState { ledger, first_bits, g_min_floor: rec.g_min_floor }))
 }
 
 /// Stage `state`'s growth cap rows: the block's record, and the ledger with
@@ -289,8 +302,11 @@ pub fn stage_cap(store: &Storage, batch: &mut rocksdb::WriteBatch, hash: &Hash, 
         let row = LedgerRow { epoch: cap.ledger.epoch(), credits, report: cap.ledger.report().map(report_row) };
         store.stage_meta(batch, &lkey, &versioned(&row, "growth cap ledger")?).map_err(|e| err(e.to_string()))?;
     }
-    let rec = CapRecord { ledger: id, first_bits: cap.first_bits.iter().map(|(e, b)| (*e, *b)).collect() };
-    store.stage_meta(batch, &key(CAP_PREFIX, hash), &versioned(&rec, "growth cap")?).map_err(|e| err(e.to_string()))
+    let rec = CapRecord { ledger: id, first_bits: cap.first_bits.iter().map(|(e, b)| (*e, *b)).collect(),
+                          g_min_floor: cap.g_min_floor };
+    let mut row = vec![CAP_RECORD_VERSION];
+    row.extend(encode(&rec, "growth cap")?);
+    store.stage_meta(batch, &key(CAP_PREFIX, hash), &row).map_err(|e| err(e.to_string()))
 }
 
 // ── Segment cache ────────────────────────────────────────────────────────────
@@ -1097,6 +1113,62 @@ mod tests {
         bad.extend(encode(&core_of(&s0), "core").unwrap());
         st2.put_meta(&key(CORE_PREFIX, &h(5)), &bad).unwrap();
         assert_eq!(load(&st2, &h(5)), None);
+    }
+
+    #[test]
+    fn a_growth_cap_row_without_the_floor_is_refused() {
+        use gnb_crypto::core::powit::growth_cap::G_MIN_FLOOR_START;
+        // The layout before the floor was kept: version 1, ledger id and bits.
+        #[derive(Serialize)]
+        struct CapRecordV1 {
+            ledger: Hash,
+            first_bits: Vec<(u64, u32)>,
+        }
+        let (_d, st) = store();
+        let floor = 371_250_077_400u128;
+        let cap = CapState { ledger: CapLedger::empty(), first_bits: [(0u64, 0x1C21_518Bu32)].into(), g_min_floor: floor };
+        let mut state = PowitState::genesis(0, [0; 32]);
+        state.cap = Some(cap.clone());
+        let mut batch = rocksdb::WriteBatch::default();
+        stage_cap(&st, &mut batch, &h(1), &state).unwrap();
+        st.write_batch(batch).unwrap();
+        let row = st.get_meta(&key(CAP_PREFIX, &h(1))).unwrap().unwrap();
+        assert_eq!(row[0], CAP_RECORD_VERSION);
+        assert_eq!(CAP_RECORD_VERSION, 2);
+        assert_eq!(load_cap(&st, &h(1)), Some(Some(cap.clone())), "the floor comes back as stored");
+        // 0 and 2^128 - 1 are values like any other and come back as stored.
+        for v in [0u128, 1, G_MIN_FLOOR_START] {
+            state.cap.as_mut().unwrap().g_min_floor = v;
+            let mut batch = rocksdb::WriteBatch::default();
+            stage_cap(&st, &mut batch, &h(2), &state).unwrap();
+            st.write_batch(batch).unwrap();
+            assert_eq!(load_cap(&st, &h(2)).unwrap().unwrap().g_min_floor, v);
+        }
+        // The same block's row in layout 1: refused, whatever else is there.
+        let old = CapRecordV1 { ledger: cap.ledger.id(), first_bits: vec![(0, 0x1C21_518B)] };
+        let mut v1 = vec![RECORD_VERSION];
+        v1.extend(encode(&old, "growth cap").unwrap());
+        st.put_meta(&key(CAP_PREFIX, &h(1)), &v1).unwrap();
+        assert_eq!(load_cap(&st, &h(1)), None, "a row without the floor is not a floor of 0 and not an empty floor");
+        // The layout-1 payload under the new version byte: refused as well
+        // (the floor is not optional in the row).
+        let mut relabelled = vec![CAP_RECORD_VERSION];
+        relabelled.extend(encode(&old, "growth cap").unwrap());
+        st.put_meta(&key(CAP_PREFIX, &h(1)), &relabelled).unwrap();
+        assert_eq!(load_cap(&st, &h(1)), None);
+        // A row cut short, a row with a byte more, an unknown version.
+        st.put_meta(&key(CAP_PREFIX, &h(1)), &row[..row.len() - 1]).unwrap();
+        assert_eq!(load_cap(&st, &h(1)), None);
+        let mut long = row.clone();
+        long.push(0);
+        st.put_meta(&key(CAP_PREFIX, &h(1)), &long).unwrap();
+        assert_eq!(load_cap(&st, &h(1)), None);
+        let mut newer = row.clone();
+        newer[0] = CAP_RECORD_VERSION + 1;
+        st.put_meta(&key(CAP_PREFIX, &h(1)), &newer).unwrap();
+        assert_eq!(load_cap(&st, &h(1)), None);
+        st.put_meta(&key(CAP_PREFIX, &h(1)), &row).unwrap();
+        assert_eq!(load_cap(&st, &h(1)), Some(Some(cap)));
     }
 
     #[test]

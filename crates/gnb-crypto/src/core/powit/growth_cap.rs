@@ -22,6 +22,22 @@
 //! credit_k(n) = renew_k + admit_k                  the rest is dropped, never deferred
 //! ```
 //!
+//! `G_min(n)`, the floor of the budget, is the minimum since block 0
+//! (reference `reference/obb_growth_floor.py`, rule `since_block_0`, vectors
+//! `reference/obb_growth_floor_genesis_vectors.json`, reproduced by
+//! `tests/growth_floor_genesis_vectors.rs`):
+//!
+//! ```text
+//! G_min(n)  = min(G_min(n-1), floor(epoch_len * 16 * share_work(b_n) / 64))
+//! G_min(-1) = 2^128 - 1
+//! ```
+//!
+//! with `b_n` the bits of the first block of epoch `n`; an epoch whose bits
+//! the state does not know gives 0, and the floor is 0 from then on. The
+//! floor never rises: a miner that raises the difficulty does not raise the
+//! floor of the epochs it then mines. It is one value of state
+//! ([`CapState::g_min_floor`], [`running_minimum`]).
+//!
 //! A handoff from `C_e` to `C_{e+j}` runs the step for every `x` in
 //! `e+1 ..= e+j`, in order ([`CapLedger::advance`]), so `C_x` depends on
 //! the finalized history only. GnB never runs any of this.
@@ -37,8 +53,12 @@ use crate::core::witness_share::{MAX_SHARES_PER_BLOCK, SHARE_TARGET_SHIFT};
 
 /// `GROWTH_DIV`: the budget is `W / 64` per epoch (§6.3).
 pub const GROWTH_DIV: u64 = 64;
-/// `G_min` is `1 / G_MIN_DIV` of the share work one epoch can carry.
-pub const G_MIN_DIV: u64 = 8;
+/// An epoch's term of `G_min` is `1 / G_MIN_DIV` of the share work the
+/// epoch can carry (180 shares of a 720-block epoch).
+pub const G_MIN_DIV: u64 = 64;
+/// The floor's state before the first cap step, `G_min(-1)`: no epoch yet.
+/// Not 0: 0 is a value the rule reaches (an epoch whose bits are not known).
+pub const G_MIN_FLOOR_START: u128 = u128::MAX;
 
 /// One epoch's map of key -> share work or key -> credit.
 pub type EpochMap = BTreeMap<KeyId, u128>;
@@ -68,8 +88,9 @@ pub fn share_work(bits: u32) -> u128 {
     narrow(work)
 }
 
-/// `G_min(n) = floor(epoch_len * 16 * share_work(bits) / g_min_div)`,
-/// saturating at `2^128 - 1`; `bits` are those of the first block of epoch `n`.
+/// The term of epoch `n` in `G_min`:
+/// `floor(epoch_len * 16 * share_work(bits) / g_min_div)`, saturating at
+/// `2^128 - 1`; `bits` are those of the first block of epoch `n`.
 pub fn g_min_with(epoch_len: u64, bits: u32, g_min_div: u64) -> u128 {
     if g_min_div == 0 {
         return u128::MAX;
@@ -78,9 +99,19 @@ pub fn g_min_with(epoch_len: u64, bits: u32, g_min_div: u64) -> u128 {
     narrow(v / u256(g_min_div as u128))
 }
 
-/// [`g_min_with`] at the §6.3 divisor (8).
+/// [`g_min_with`] at the §6.3 divisor (64).
 pub fn g_min(epoch_len: u64, bits: u32) -> u128 {
     g_min_with(epoch_len, bits, G_MIN_DIV)
+}
+
+/// `G_min` as a node keeps it (reference `running_minimum`): `state` is
+/// `G_min(n - 1)` ([`G_MIN_FLOOR_START`] before the first step), `bits_of_n`
+/// the bits of the first block of the epoch this step credits (`None` when
+/// the state does not know them: the term is 0). Returns `G_min(n)`: the
+/// floor of this step's budget and the state for the next step. It is never
+/// above `state`.
+pub fn running_minimum(state: u128, epoch_len: u64, bits_of_n: Option<u32>, g_min_div: u64) -> u128 {
+    state.min(bits_of_n.map_or(0, |b| g_min_with(epoch_len, b, g_min_div)))
 }
 
 // ── One step ─────────────────────────────────────────────────────────────────
@@ -325,20 +356,23 @@ impl CapLedger {
     /// Run the cap from this ledger's epoch to `to_epoch` (a handoff,
     /// possibly skipping epochs; reference `advance`). `work(n)` is the
     /// finalized share work of epoch `n`, `first_bits(n)` the compact bits of
-    /// epoch `n`'s first block (`None`: G_min(n) = 0), `excluded(k, x)`
-    /// whether `k` is barred at `x`. `to_epoch` below the ledger's epoch is
-    /// refused: the window only moves forward.
+    /// epoch `n`'s first block (`None`: the term of `n` is 0), `excluded(k, x)`
+    /// whether `k` is barred at `x`. `floor` is the floor's state that goes
+    /// with this ledger, `G_min(epoch - 2)` ([`G_MIN_FLOOR_START`] for the
+    /// ledger of `C_1`); the new ledger comes back with its own. `to_epoch`
+    /// below the ledger's epoch is refused: the window only moves forward.
     ///
     /// Cost: one pass over the window's keys per epoch stepped; only the
     /// last step's report is kept ([`Self::report`]), so a handoff after a
     /// long stall holds one weight map at a time.
     #[allow(clippy::too_many_arguments)]
     pub fn advance<'h>(&self, to_epoch: u64, epoch_len: u64, window_epochs: u64, growth_div: u64, g_min_div: u64,
-                       work: &dyn Fn(u64) -> Option<&'h EpochMap>, first_bits: &dyn Fn(u64) -> Option<u32>,
-                       excluded: &dyn Fn(&KeyId, u64) -> bool) -> Result<CapLedger, String>
+                       floor: u128, work: &dyn Fn(u64) -> Option<&'h EpochMap>,
+                       first_bits: &dyn Fn(u64) -> Option<u32>, excluded: &dyn Fn(&KeyId, u64) -> bool)
+        -> Result<(CapLedger, u128), String>
     {
-        self.advance_traced(to_epoch, epoch_len, window_epochs, growth_div, g_min_div, work, first_bits, excluded,
-                            &mut |_, _| {})
+        self.advance_traced(to_epoch, epoch_len, window_epochs, growth_div, g_min_div, floor, work, first_bits,
+                            excluded, &mut |_, _| {})
     }
 
     /// [`Self::advance`], calling `on_step(x, result)` for every step `x` in
@@ -346,13 +380,15 @@ impl CapLedger {
     /// diagnostics.
     #[allow(clippy::too_many_arguments)]
     pub fn advance_traced<'h>(&self, to_epoch: u64, epoch_len: u64, window_epochs: u64, growth_div: u64,
-                              g_min_div: u64, work: &dyn Fn(u64) -> Option<&'h EpochMap>,
+                              g_min_div: u64, floor: u128, work: &dyn Fn(u64) -> Option<&'h EpochMap>,
                               first_bits: &dyn Fn(u64) -> Option<u32>, excluded: &dyn Fn(&KeyId, u64) -> bool,
-                              on_step: &mut dyn FnMut(u64, Option<&StepResult>)) -> Result<CapLedger, String>
+                              on_step: &mut dyn FnMut(u64, Option<&StepResult>))
+        -> Result<(CapLedger, u128), String>
     {
         if to_epoch < self.epoch {
             return Err("growth cap: the window only moves forward".into());
         }
+        let mut floor = floor;
         let mut credits = self.credits.clone();
         let mut weights = self.weights();
         let mut report = self.report;
@@ -369,9 +405,10 @@ impl CapLedger {
                 Some(o) => credits.remove(&o),
                 None => None,
             };
-            let gm = first_bits(n).map_or(0, |b| g_min_with(epoch_len, b, g_min_div));
+            // G_min(n): the minimum since block 0, never the bits of n alone.
+            floor = running_minimum(floor, epoch_len, first_bits(n), g_min_div);
             let mut r = cap_step(&weights, work(n).unwrap_or(&empty), expiring.as_deref().unwrap_or(&empty),
-                                 gm, Some(w_total), growth_div, &|k| excluded(k, x));
+                                 floor, Some(w_total), growth_div, &|k| excluded(k, x));
             report = Some(CapReport::of(x, &r));
             on_step(x, Some(&r));
             let credit = std::mem::take(&mut r.credit);
@@ -380,7 +417,7 @@ impl CapLedger {
             }
             weights = std::mem::take(&mut r.weights);
         }
-        Ok(CapLedger::from_parts(to_epoch, credits, report))
+        Ok((CapLedger::from_parts(to_epoch, credits, report), floor))
     }
 }
 
@@ -406,13 +443,24 @@ pub fn epochs_to_grow(factor_num: u64, factor_den: u64) -> u64 {
 // ── State kept beside the PoWit state ────────────────────────────────────────
 
 /// The growth cap's part of a PoCI chain's state (`PowitState::cap`): the
-/// ledger of the configuration in force (`C_1` until the launch) and the
+/// ledger of the configuration in force (`C_1` until the launch), the
 /// compact bits of the first block of every epoch the next handoff may
-/// still need (`n >= ledger.epoch - 1`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// still need (`n >= ledger.epoch - 1`), and the floor of the budget.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CapState {
     pub ledger: CapLedger,
     pub first_bits: BTreeMap<u64, u32>,
+    /// `G_min(ledger.epoch - 2)`: the minimum since block 0 over every epoch
+    /// the ledger has credited ([`running_minimum`]); [`G_MIN_FLOOR_START`]
+    /// while no step has run. It moves with the ledger and only downwards.
+    pub g_min_floor: u128,
+}
+
+impl Default for CapState {
+    /// The state at block 0: the ledger of `C_1`, no bits, no epoch in the floor.
+    fn default() -> Self {
+        CapState { ledger: CapLedger::empty(), first_bits: BTreeMap::new(), g_min_floor: G_MIN_FLOOR_START }
+    }
 }
 
 impl CapState {
@@ -443,7 +491,11 @@ mod tests {
         assert_eq!(share_work(0x207F_FFFF), 1);
         assert_eq!(share_work(0x1D00_FFFF | 0x0080_0000), 0);
         assert_eq!(share_work(0x0300_0001), u128::MAX);
-        assert_eq!(g_min(720, 0x207F_FFFF), 1440);
+        // 1/64 of an epoch's 11,520 share slots: 180 shares.
+        assert_eq!(g_min(720, 0x207F_FFFF), 180);
+        assert_eq!(running_minimum(G_MIN_FLOOR_START, 720, Some(0x207F_FFFF), G_MIN_DIV), 180);
+        assert_eq!(running_minimum(180, 720, None, G_MIN_DIV), 0);
+        assert_eq!(CapState::default().g_min_floor, u128::MAX);
     }
 
     #[test]

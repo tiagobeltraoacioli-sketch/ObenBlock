@@ -18,7 +18,7 @@ use gnb_crypto::core::powit::poci::{
     verify_certificate_with_proof, Configuration, DecodeError, PociParams, PociState, PociVote, Reader,
     RegistryProof, VoteScheme, OBB_MAINNET_POCI, OBB_REGTEST_POCI,
 };
-use gnb_crypto::core::powit::growth_cap::{CapLedger, EpochMap};
+use gnb_crypto::core::powit::growth_cap::{CapLedger, EpochMap, G_MIN_FLOOR_START};
 use gnb_crypto::core::powit::{two_thirds, Checkpoint, KeyId};
 use serde_json::Value;
 
@@ -339,6 +339,8 @@ struct Chain {
 /// at each handoff mid-handoff, with the ledger's exclusions.
 struct GrowthCap {
     ledger: CapLedger,
+    /// The floor of the budget that goes with `ledger` (the minimum since block 0).
+    floor: u128,
     work: BTreeMap<u64, EpochMap>,
     bits: BTreeMap<u64, u32>,
 }
@@ -353,13 +355,14 @@ impl GrowthCap {
         }).collect();
         let bits = g["first_block_bits"].as_object().unwrap().iter()
             .map(|(n, b)| (n.parse().unwrap(), u(b) as u32)).collect();
-        Some(GrowthCap { ledger: CapLedger::empty(), work, bits })
+        Some(GrowthCap { ledger: CapLedger::empty(), floor: G_MIN_FLOOR_START, work, bits })
     }
 
     fn step(&mut self, p: &PociParams, x: u64, excluded: &dyn Fn(&KeyId, u64) -> bool) -> BTreeMap<KeyId, u128> {
         let (work, bits) = (&self.work, &self.bits);
-        self.ledger = self.ledger.advance(x, p.epoch_len, p.window_epochs, p.growth_div, p.g_min_epoch_div,
-                                          &|n| work.get(&n), &|n| bits.get(&n).copied(), excluded).unwrap();
+        (self.ledger, self.floor) = self.ledger.advance(x, p.epoch_len, p.window_epochs, p.growth_div,
+                                                        p.g_min_epoch_div, self.floor, &|n| work.get(&n),
+                                                        &|n| bits.get(&n).copied(), excluded).unwrap();
         self.ledger.weights()
     }
 }

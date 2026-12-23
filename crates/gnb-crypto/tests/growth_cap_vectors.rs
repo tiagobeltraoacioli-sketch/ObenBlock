@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use gnb_crypto::core::powit::growth_cap::{
-    cap_step, epochs_to_grow, g_min, share_work, CapLedger, EpochMap, StepResult, GROWTH_DIV, G_MIN_DIV,
+    cap_step, epochs_to_grow, g_min_with, running_minimum, share_work, CapLedger, EpochMap, StepResult, GROWTH_DIV,
+    G_MIN_DIV, G_MIN_FLOOR_START,
 };
 use gnb_crypto::core::powit::KeyId;
 use primitive_types::U256;
@@ -19,6 +20,16 @@ use serde_json::Value;
 use sha3::{Digest, Sha3_256};
 
 const VECTORS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../reference/obb_growth_cap_vectors.json"));
+
+/// The floor divisor this file was cut with: it is the base of the cap as
+/// first built, and `reference/obb_growth_cap.py` stays that base (the floor
+/// since block 0 is `reference/obb_growth_floor.py`, one change on top of
+/// it). The cap takes the divisor as an argument, and every sequence of this
+/// file keeps one first-block bits, a history on which the minimum since
+/// block 0 is the floor of each epoch: the file is reproduced unchanged.
+/// The genesis divisor (64) and the floor rule are pinned by
+/// `tests/growth_floor_genesis_vectors.rs`.
+const BASE_G_MIN_DIV: u64 = 8;
 
 fn doc() -> Value {
     serde_json::from_str(VECTORS).unwrap()
@@ -63,7 +74,8 @@ fn constants() {
     let c = &d["constants"];
     assert_eq!(d["format"], "obb-growth-cap-vectors-v1");
     assert_eq!(c["growth_div"].as_u64(), Some(GROWTH_DIV));
-    assert_eq!(c["g_min_div"].as_u64(), Some(G_MIN_DIV));
+    assert_eq!(c["g_min_div"].as_u64(), Some(BASE_G_MIN_DIV));
+    assert_eq!(G_MIN_DIV, 64, "the genesis divisor; this file is the base at 8");
     assert_eq!(c["max_shares_per_block"].as_u64(), Some(gnb_crypto::core::witness_share::MAX_SHARES_PER_BLOCK as u64));
     assert_eq!(c["share_target_shift"].as_u64(), Some(gnb_crypto::core::witness_share::SHARE_TARGET_SHIFT as u64));
     assert_eq!(c["epochs_to_triple_w"].as_u64(), Some(epochs_to_grow(3, 1)));
@@ -84,7 +96,7 @@ fn g_min_vectors() {
         let bits = c["bits"].as_u64().unwrap() as u32;
         let el = c["epoch_len"].as_u64().unwrap();
         assert_eq!(share_work(bits), u128s(&c["share_work"]), "share_work({bits:#x})");
-        assert_eq!(g_min(el, bits), u128s(&c["g_min"]), "g_min({el}, {bits:#x})");
+        assert_eq!(g_min_with(el, bits, BASE_G_MIN_DIV), u128s(&c["g_min"]), "g_min({el}, {bits:#x})");
     }
 }
 
@@ -121,13 +133,18 @@ impl History {
 fn advance(led: &CapLedger, h: &History, to: u64, (el, win): (u64, u64), excluded: &dyn Fn(&KeyId, u64) -> bool)
     -> (CapLedger, Vec<Option<StepResult>>)
 {
+    // The floor that goes with `led`, from its definition: the minimum over
+    // every epoch the ledger has credited (0 ..= epoch - 2).
+    let floor = (0..led.epoch().saturating_sub(1))
+        .fold(G_MIN_FLOOR_START, |f, n| running_minimum(f, el, h.bits.get(&n).copied(), BASE_G_MIN_DIV));
     let mut steps = Vec::new();
-    let next = led.advance_traced(to, el, win, GROWTH_DIV, G_MIN_DIV, &|n| h.work.get(&n), &|n| h.bits.get(&n).copied(),
-                                  excluded, &mut |_, r| steps.push(r.cloned()))
+    let (next, f1) = led.advance_traced(to, el, win, GROWTH_DIV, BASE_G_MIN_DIV, floor, &|n| h.work.get(&n),
+                                        &|n| h.bits.get(&n).copied(), excluded, &mut |_, r| steps.push(r.cloned()))
         .unwrap();
-    let plain = led.advance(to, el, win, GROWTH_DIV, G_MIN_DIV, &|n| h.work.get(&n), &|n| h.bits.get(&n).copied(),
-                            excluded).unwrap();
-    assert_eq!(plain, next, "advance and advance_traced agree");
+    let (plain, f2) = led.advance(to, el, win, GROWTH_DIV, BASE_G_MIN_DIV, floor, &|n| h.work.get(&n),
+                                  &|n| h.bits.get(&n).copied(), excluded).unwrap();
+    assert_eq!((&plain, f2), (&next, f1), "advance and advance_traced agree");
+    assert!(f1 <= floor, "the floor never rises");
     (next, steps)
 }
 
@@ -175,9 +192,9 @@ fn sequence_vectors() {
 fn the_window_only_moves_forward() {
     let led = CapLedger::from_parts(5, BTreeMap::new(), None);
     let none = |_: u64| -> Option<&EpochMap> { None };
-    assert!(led.advance(4, 20, 3, GROWTH_DIV, G_MIN_DIV, &none, &|_| None, &|_, _| false).is_err());
-    let same = led.advance(5, 20, 3, GROWTH_DIV, G_MIN_DIV, &none, &|_| None, &|_, _| false).unwrap();
-    assert_eq!(same, led);
+    assert!(led.advance(4, 20, 3, GROWTH_DIV, G_MIN_DIV, 77, &none, &|_| None, &|_, _| false).is_err());
+    let same = led.advance(5, 20, 3, GROWTH_DIV, G_MIN_DIV, 77, &none, &|_| None, &|_, _| false).unwrap();
+    assert_eq!(same, (led, 77), "no step: the ledger and its floor are what they were");
 }
 
 // ── Floods ───────────────────────────────────────────────────────────────────
@@ -303,9 +320,9 @@ fn launch_vector() {
     let p = params("obenblock");
     let bits = l["bits"].as_u64().unwrap() as u32;
     assert_eq!(share_work(bits), u128s(&l["share_work"]));
-    let gm = g_min(p.0, bits);
+    let gm = g_min_with(p.0, bits, BASE_G_MIN_DIV);
     assert_eq!(gm, u128s(&l["g_min"]));
-    let full = 8 * gm;
+    let full = u128::from(BASE_G_MIN_DIV) * gm;
     assert_eq!(full, u128s(&l["work_per_epoch"]));
     let keys: Vec<KeyId> = (0..4).map(|i| ref_key("launch", i)).collect();
     let hist = History {

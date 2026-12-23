@@ -329,12 +329,14 @@ weight_k(e) gains renew_k + admit_k
   pool also takes weeks to reach its share. W can at most double in
   `ln 2 / ln(65/64) ≈ 45` epochs (about 11 days).
 - **Launch.** While W is still small, `G_min` lets it fill: `G_min` is the
-  expected share work of 1/8 epoch at the share target of the epoch's first
-  block. The first window (28 days) remains the weakest period; releases ship
+  share work of 1/64 of an epoch's share slots at the easiest share target a
+  first block of an epoch has had since block 0. The first window (28 days) remains the weakest period; releases ship
   a finality checkpoint (§3) during it.
 
 **Normative reading** (reference `reference/obb_growth_cap.py`, vectors
-`reference/obb_growth_cap_vectors.json`):
+`reference/obb_growth_cap_vectors.json`; the floor `G_min`: reference
+`reference/obb_growth_floor.py`, rule `since_block_0`, vectors
+`reference/obb_growth_floor_genesis_vectors.json`):
 
 - **Weights are credits.** `weight_k` is the sum of the key's admitted
   credits (`renew_k + admit_k`) over the window epochs, and `R_k` is the
@@ -345,10 +347,17 @@ weight_k(e) gains renew_k + admit_k
   `C_{x-1}`: the epoch entering the window is `n = x-2`, the one leaving is
   `x-2-112`. `W_e` is `total(C_{x-1})`, the eligible weight of the previous
   configuration, and `N_k` is the finalized share work of key `k` in epoch `n`.
-- **`G_min(n) = floor(720 × 16 × share_work(n) / 8)`**: `16` share slots per
+- **`G_min(n) = min(G_min(n-1), floor(720 × 16 × share_work(n) / 64))`, with
+  `G_min(-1) = 2^128 - 1`**: the minimum since block 0. `16` share slots per
   block, `share_work(n)` the work of the share target of epoch `n`'s first
-  block (`min(floor(2^256 / (share_target + 1)), 2^128 - 1)`), saturating at
-  `2^128 - 1`. This is 1/8 of the share work one epoch can carry. The
+  block (`min(floor(2^256 / (share_target + 1)), 2^128 - 1)`), each term
+  saturating at `2^128 - 1`. The term of an epoch is 1/64 of the share work
+  that epoch can carry (180 shares). The floor never rises: a miner that
+  raises the difficulty does not raise the floor of the epochs it then
+  mines, and one first block at an easier target lowers it for good (the
+  cap gets tighter, never looser). An epoch whose first-block bits the
+  state does not know gives 0, and the floor is 0 from then on. A node
+  keeps one value, the running minimum, beside the ledger. The
   first block of epoch `n` is the first block of that epoch on the
   chain's selected chain that has a PoWit state (for `n = 0` the block at
   height 1: the genesis block has none).

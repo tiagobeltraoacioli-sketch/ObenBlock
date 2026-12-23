@@ -134,6 +134,15 @@ jobs:
         run: |
           python3 reference/obb_growth_cap_test.py -v
           python3 reference/obb_growth_cap.py --check
+      # The floor of that cap as the genesis takes it (the minimum since
+      # block 0, divisors 64 and 64): reference tests and both vector files,
+      # and the tests of the launch runs under that floor.
+      - name: ObenBlock growth cap floor reference and reproducible vectors
+        run: |
+          python3 reference/obb_growth_floor_test.py -v
+          python3 reference/obb_growth_floor.py --check
+          python3 reference/obb_growth_floor.py --genesis --check
+          python3 reference/obb_launch_finality_test.py -v
       # docs/MONETARY-POLICY.md, "Fees" (the fee base R0: the net gain per
       # script): reference tests and reproducible vectors.
       - name: ObenBlock fee base reference and reproducible vectors
