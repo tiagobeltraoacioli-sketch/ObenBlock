@@ -39,7 +39,9 @@ BLOCK_VERSION = 0x20000000
 MAX_PARENTS = 256
 TARGET_SPACING = d.TARGET_SPACING
 HALFLIFE = d.HALFLIFE
-LAUNCH_HASHRATE_HPS = 10 ** 18
+# Ruled 2026-12-23: the hash rate measured on the launch hosts with the miner
+# as the launch runs it, 411 to 412 MH/s per host, four mining hosts.
+LAUNCH_HASHRATE_HPS = 1_648_000_000
 SLOW_START_BLOCKS = 5_760
 U32_MAX = (1 << 32) - 1
 U128_MAX = (1 << 128) - 1

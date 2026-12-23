@@ -20,8 +20,10 @@ launch:
   burial). **No witness running from the genesis means no finality, ever,
   and the first outside witness would own it.** The kit runs one witness on
   each host, from the first start.
-- The genesis target is sized for 1 EH/s; stall relief lowers it while
-  blocks are late (see "First blocks").
+- The launch bits (the bits of block 1 and the difficulty anchor; the
+  genesis header itself is at the pow limit) are `0x1c163d43`, difficulty
+  11.51: sized for 1,648 MH/s, the four mining hosts as measured. Stall
+  relief lowers the target while blocks are late (see "First blocks").
 
 | Host | Login | Role |
 | --- | --- | --- |
@@ -530,29 +532,50 @@ name):
 
 ## First blocks: what to expect
 
-The genesis is anchored at the launch difficulty, 1 EH/s of SHA-256d
-(`OBB_LAUNCH_BITS = 0x19009d69`). ASERT cannot lower block 1, whose parent
-is the genesis; stall relief does (DESIGN §5.1): once a block is 180 s
-late its target doubles every 30 minutes, in 60 s steps. The slow start
-pays almost nothing for the first blocks (the subsidy ramps up over 5,760
-blocks).
+The genesis is anchored at the launch difficulty, 1,648 MH/s of SHA-256d
+(`OBB_LAUNCH_BITS = 0x1c163d43`, difficulty 11.51): 411 to 412 MH/s per
+host, measured on the launch hosts with the miner as the kit runs it (30
+threads, a node and one witness share thread beside it), four mining
+hosts. ASERT cannot lower block 1, whose parent is the genesis; stall
+relief does (DESIGN §5.1): once a block is 180 s late its target doubles
+every 30 minutes, in 60 s steps, and from the launch bits it is the pow
+limit 109 minutes after the parent. The slow start pays almost nothing
+for the first blocks (the subsidy ramps up over 5,760 blocks).
 
 Median times from the genesis timestamp (`lib/first_blocks.py`, the
 consensus formulas, Monte Carlo):
 
 | hashrate | block 1 | block 10 | block 100 | block 1,000 |
 | --- | --- | --- | --- | --- |
-| 3 CPU hosts, `obenblock-cpu-miner` (about 3 × 0.4 GH/s, see note) | about 10 h | about 1.7 d | about 2.3 d | about 2.9 d |
-| 100 TH/s | 3.3 h | 13.8 h | 23 h | 35 h |
-| 1 PH/s | 1.5 h | 8 h | 17 h | 28 h |
-| 10 PH/s | 30 min | 3.4 h | 10 h | 21 h |
-| 100 PH/s | 3 min | 40 min | 4.2 h | 15 h |
-| 1 EH/s | 24 s | 5 min | 50 min | 8.3 h (on schedule) |
+| 1 mining host, 412 MH/s | 76 s | 19 min | 2.5 h | 12.2 h |
+| 2 mining hosts, 824 MH/s | 46 s | 10 min | 89 min | 10.3 h |
+| 4 mining hosts, 1,648 MH/s (the launch bits) | 21 s | 5 min | 50 min | 8.3 h (on schedule) |
+| 3.3 GH/s | 12 s | 2 min | 27 min | 6.5 h |
+| 16.5 GH/s | 2 s | 30 s | 6 min | 2.9 h |
+| 1 TH/s | under 1 s | under 1 s | 6 s | 5 min |
+| 100 TH/s | under 1 s | under 1 s | under 1 s | 3 s |
 
-CPU note: `obenblock-cpu-miner --bench` on the build host (Cascade Lake,
-no SHA-NI) measured 14.3 MH/s per thread with AVX-512 and 6.3 with AVX2;
-30 threads per host is about 0.2–0.43 GH/s. Run
-`python3 lib/first_blocks.py 25P` for the rented hashrate (also with
+| hashrate | block 60 | block 720 | block 2,160 | block 3,600 |
+| --- | --- | --- | --- | --- |
+| 1 mining host, 412 MH/s | 96 min | 9.7 h | 22.0 h | 34.0 h |
+| 2 mining hosts, 824 MH/s | 56 min | 7.8 h | 20.0 h | 32.0 h |
+| 4 mining hosts, 1,648 MH/s (the launch bits) | 30 min | 6.0 h | 18.0 h | 30.0 h |
+| 3.3 GH/s | 15 min | 4.3 h | 16.0 h | 28.0 h |
+| 16.5 GH/s | 3 min | 92 min | 11.4 h | 23.4 h |
+| 1 TH/s | 3 s | 118 s | 106 min | 11.6 h |
+| 100 TH/s | under 1 s | 1 s | 87 s | 75 min |
+
+Above the launch rate the chain runs ahead of the 30 s schedule until
+ASERT has followed: 240 blocks ahead per doubling of the hash rate. The
+model has no network delay, so for the last two rows the block counts
+stand and the times are lower bounds; the slow start keeps what those
+early blocks pay small.
+
+CPU note: the launch hosts measured 411 to 412 MH/s each with the miner
+as the kit runs it (`MINER_THREADS="auto"`, 30 threads). Earlier,
+`obenblock-cpu-miner --bench` on the build host (Cascade Lake, no SHA-NI)
+measured 14.3 MH/s per thread with AVX-512 and 6.3 with AVX2. Run
+`python3 lib/first_blocks.py 25P` for a rented hashrate (also with
 `--start-delay <s>` if the ASICs start later than `LAUNCH_TS`).
 
 The same tool answers two more questions, with the consensus formulas:
@@ -562,8 +585,8 @@ The same tool answers two more questions, with the consensus formulas:
   for that hashrate (`target_to_bits(floor(2^256 / (rate × 30)) - 1)`, never
   easier than the pow limit `0x1d00ffff`, which is 143 MH/s at 30 s) and
   the times of block 1, the first 60-block slot, the first epoch and block
-  3,600 at the hashrates named. The table above is the code's constant
-  (1 EH/s); the constant itself changes only with a new genesis.
+  3,600 at the hashrates named. The tables above are the code's constant
+  (1,648 MH/s); the constant itself changes only with a new genesis.
 - **Machines joining or leaving.** `python3 lib/first_blocks.py
   --launch-rate 3G --shift 3G:100T --shift 100T:3G` prints, for a hashrate
   that changes at once, the first block after the change and the blocks and
@@ -605,8 +628,8 @@ provisional.
   its CPU miners (`obenblock-cpu-miner --block-pause-ms`, set only by
   `rehearse-regtest.sh`): unpaced, regtest at the pow limit runs at tens of
   blocks per second, which no node, the 5-block checkpoint interval or the
-  20-block vote lifetime is made for (mainnet: 30 s blocks, launch target
-  1 EH/s). The "not in the witness set" FAIL read the share-work set of the
+  20-block vote lifetime is made for (mainnet: 30 s blocks at the launch
+  difficulty). The "not in the witness set" FAIL read the share-work set of the
   epoch; `status.py` now reads the key's weight in the PoCI configuration
   in force (`getpowitinfo.poci.signer_weights`).
 - The node's `stratum_e2e` test `v1_submit_hashes_first_forwards_blocks_over_the_rate_and_dedups_on_the_header`

@@ -53,8 +53,10 @@ round, then the 32-bit nonce, 4,194,304 nonces per thread per round
 (`pow::SHA256D_ROUND_ATTEMPTS`), a fresh template after each round or at
 once on a new tip. It rolls neither version nor time; a new template
 carries a new time. It is meant for regtest (pow limit `0x207fffff`, about
-two hashes per block) and development. Mainnet starts at 1 EH/s
-(§4.2), which only ASICs reach.
+two hashes per block) and development. Mainnet starts at 1,648 MH/s
+(docs/DESIGN-obenblock.md §4.2), the CPU miners of the launch hosts, and
+the difficulty follows the hash rate from there: once ASICs mine, a CPU
+finds no block.
 
 ## 3. Pool interface
 

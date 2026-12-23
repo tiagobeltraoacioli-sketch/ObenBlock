@@ -25,7 +25,7 @@ use gnb_crypto::core::powit::growth_cap::{
     G_MIN_FLOOR_START,
 };
 use gnb_crypto::core::genesis::OBB_MAINNET_GENESIS_BITS;
-use gnb_crypto::core::pow_scheme::OBB_POW_LIMIT_BITS;
+use gnb_crypto::core::pow_scheme::{OBB_LAUNCH_BITS, OBB_POW_LIMIT_BITS};
 use gnb_crypto::core::powit::poci::OBB_MAINNET_POCI;
 use gnb_crypto::core::powit::{params_for, BlockInput, ChainView, KeyId, PociItems, PowitState};
 use gnb_crypto::core::witness_share::MAX_SHARES_PER_BLOCK;
@@ -285,6 +285,7 @@ impl ChainView for Tip {
 fn on_the_mainnet_block_1_prices_epoch_0_not_the_genesis_header() {
     /// The mainnet launch bits (ruled 2026-12-23 for 1,648 MH/s; difficulty 11.51).
     const BLOCK_1_BITS: u32 = 0x1C16_3D43;
+    assert_eq!(BLOCK_1_BITS, OBB_LAUNCH_BITS);
     let chain = ChainId::ObenBlockMainnet;
     let p = params_for(chain);
     assert_eq!((OBB_MAINNET_GENESIS_BITS, OBB_POW_LIMIT_BITS), (0x1D00_FFFF, 0x1D00_FFFF));

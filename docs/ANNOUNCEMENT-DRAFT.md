@@ -60,9 +60,12 @@ repository (`docs/OBENBLOCK-GENESIS.md`, `reference/obb_genesis.py
   schedule, longer if the hashrate at launch is low). Until then, treat
   every block as provisional. After that, credit deposits at "finalized"
   (`getfinalityinfo`), not at a number of blocks.
-- **The first block can take hours.** The launch difficulty is set for
-  1 EH/s. Below that, stall relief lowers the target over time. Median
-  times are in docs/MINING-ASIC.md §7.
+- **The launch difficulty is low.** It is set for 1,648 MH/s, the CPU
+  miners of the launch hosts (difficulty 11.51). With more hash rate,
+  blocks come faster than 30 s until the difficulty has followed, and the
+  slow start keeps what those early blocks pay small. Below it, stall
+  relief lowers the target over time. Median times are in
+  docs/MINING-ASIC.md §7.
 - **The Stratum servers are solo.** There is no pool payout and no fee
   split.
 - **ASICs on Stratum V1 mine blocks, not witness shares.** Witness shares

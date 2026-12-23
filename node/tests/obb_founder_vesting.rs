@@ -406,10 +406,9 @@ fn a_tranche_locked_to_a_raw_key_is_spent_by_its_pre_envelope_keystore() {
 /// them. The list in the source is `genesis::OBB_MAINNET_GENESIS_BLOCKERS`;
 /// an entry is removed there and here in the commit that closes it, so that
 /// emptying the list is a change in a test as well as in the list.
-const OPEN_MAINNET_GENESIS_BLOCKERS: [&str; 3] = [
+const OPEN_MAINNET_GENESIS_BLOCKERS: [&str; 2] = [
     "growth-cap-floor",
     "activation-mechanism",
-    "mainnet-launch-bits",
 ];
 
 /// `gnb-mine-genesis`: the regtest genesis in the tree is what the tool

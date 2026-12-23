@@ -35,7 +35,7 @@ docs/MINING-ASIC.md.
   GnB-SMH's memory-hard PoW and its difficulty shift do not apply
   (DESIGN-obenblock.md §4.2).
 - ASERT (30 s blocks, 2 h half-life) is anchored at the genesis with launch
-  bits `0x19009d69`, the target for 1 EH/s (`OBB_LAUNCH_BITS`,
+  bits `0x1c163d43`, the target for 1,648 MH/s (`OBB_LAUNCH_BITS`,
   `crates/gnb-crypto/src/core/pow_scheme.rs`).
 - **Stall relief**: once a block is 180 s late, its own target doubles every
   30 min, in 60 s steps. Block production recovers in hours when hashrate

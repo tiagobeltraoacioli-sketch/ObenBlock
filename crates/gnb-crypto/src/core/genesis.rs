@@ -11,9 +11,9 @@
 //!   are the network's pow limit ([`OBB_POW_LIMIT_BITS`], Bitcoin's
 //!   difficulty 1; regtest [`OBB_REGTEST_POW_LIMIT_BITS`]), so the genesis is
 //!   mined on a CPU in minutes. The ASERT anchor is the genesis block (its
-//!   height and timestamp) with the launch bits [`OBB_LAUNCH_BITS`] (1 EH/s,
-//!   §4.2 "start high"; regtest: the pow limit), so block 1 is already
-//!   expected at the launch difficulty
+//!   height and timestamp) with the launch bits [`OBB_LAUNCH_BITS`] (the
+//!   hash rate measured on the launch hosts, §4.2; regtest: the pow limit),
+//!   so block 1 is already expected at the launch difficulty
 //!   (`Sha256dParams::asert_anchor`).
 //! * **Coinbase**: one input whose `script_sig` is the 80-byte coinbase
 //!   commitment of height 0 (`block_rules::coinbase_commitment` with the
@@ -475,10 +475,6 @@ pub const OBB_MAINNET_GENESIS_BLOCKERS: &[GenesisBlocker] = &[
         name: "activation-mechanism",
         reason: "the activation mechanism for later rule changes (OBIP-1) is not in the node",
     },
-    GenesisBlocker {
-        name: "mainnet-launch-bits",
-        reason: "the mainnet launch bits are still sized for 1 EH/s, not for the hashrate present at block zero",
-    },
 ];
 
 /// The open blockers of the genesis of `id`: [`OBB_MAINNET_GENESIS_BLOCKERS`]
@@ -701,7 +697,7 @@ mod tests {
     #[test]
     fn the_open_blockers_of_the_mainnet_genesis_are_these() {
         let names: Vec<&str> = OBB_MAINNET_GENESIS_BLOCKERS.iter().map(|b| b.name).collect();
-        assert_eq!(names, ["growth-cap-floor", "activation-mechanism", "mainnet-launch-bits"]);
+        assert_eq!(names, ["growth-cap-floor", "activation-mechanism"]);
         for (i, b) in OBB_MAINNET_GENESIS_BLOCKERS.iter().enumerate() {
             // A name is a short lower-case slug, used once.
             assert!(!b.name.is_empty() && b.name.len() <= 32
@@ -711,9 +707,10 @@ mod tests {
             assert!(b.reason.len() >= 20 && b.reason.len() <= 160 && !b.reason.contains('\n') && !b.reason.ends_with('.'),
                 "{}: {:?}", b.name, b.reason);
         }
-        // The mainnet launch bits are a listed blocker: they are still the
-        // 1 EH/s value, and this round does not change them.
-        assert_eq!(OBB_LAUNCH_BITS, 0x1900_9D69);
+        // The mainnet launch bits are no longer a listed blocker: they are
+        // sized for the hash rate measured on the launch hosts (ruled
+        // 2026-12-23), not for the 1 EH/s of the earlier value 0x19009d69.
+        assert_eq!(OBB_LAUNCH_BITS, 0x1C16_3D43);
     }
 
     /// Until the launch the mainnet genesis is a placeholder and the node is

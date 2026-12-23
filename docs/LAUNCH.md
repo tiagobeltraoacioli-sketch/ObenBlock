@@ -51,7 +51,7 @@ These values are compiled into the release
 | Genesis block id (display order) | `[AT LAUNCH: GENESIS_HASH]` | `5836da6a…9289b5d4` |
 | Genesis timestamp | `[AT LAUNCH: LAUNCH_TIME, Unix seconds and UTC]` | 1,792,281,600 |
 | Genesis header bits | `0x1d00ffff` | `0x207fffff` |
-| ASERT anchor bits | `0x19009d69` (1 EH/s at 30 s blocks) | `0x207fffff` |
+| ASERT anchor bits | `0x1c163d43` (1,648 MH/s at 30 s blocks, difficulty 11.51) | `0x207fffff` |
 | Release | `[AT LAUNCH: release tag, tarball name and SHA256SUMS]` | |
 
 Addresses made by GnB (`gnb1q…`, `gnb1m…`) and the `bloch1q…` form are
@@ -227,8 +227,10 @@ Before height 3,600:
   for many confirmations, or for height 3,600 and finality.
 
 The 3,600 blocks take about 30 h if blocks keep the 30 s schedule. If the
-hashrate at launch is far below 1 EH/s, the first blocks are slower
-(docs/MINING-ASIC.md §5), and height 3,600 comes later.
+hashrate at launch is below the 1,648 MH/s the launch bits are sized for,
+the first blocks are slower (docs/MINING-ASIC.md §5) and height 3,600
+comes later; if it is above, the chain runs ahead of the schedule and
+height 3,600 comes sooner.
 
 ### 5.2 From height 3,600: PoCI
 

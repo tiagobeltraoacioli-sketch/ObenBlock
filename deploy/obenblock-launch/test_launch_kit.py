@@ -308,7 +308,7 @@ class GenesisBlockers(unittest.TestCase):
     blocker of the mainnet genesis, the genesis step stops on this machine,
     before any host is contacted, and the host script stops before the
     search. ssh, scp and rsync are stand-ins that record their arguments."""
-    NAMES = ["growth-cap-floor", "activation-mechanism", "mainnet-launch-bits"]
+    NAMES = ["growth-cap-floor", "activation-mechanism"]
 
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp())
@@ -355,13 +355,13 @@ class GenesisBlockers(unittest.TestCase):
     def test_the_tree_lists_its_open_blockers(self):
         entries = genesis_blockers.blockers(REPO)
         self.assertEqual([n for n, _ in entries], self.NAMES)
-        self.assertEqual(genesis_blockers.status(REPO), "open 3: " + ", ".join(self.NAMES))
+        self.assertEqual(genesis_blockers.status(REPO), "open 2: " + ", ".join(self.NAMES))
         for name, reason in entries:
             self.assertTrue(20 <= len(reason) <= 160 and "\n" not in reason, name)
         # The same names, in the same order, as the two Rust tests pin.
         pin = re.search(r"const OPEN_MAINNET_GENESIS_BLOCKERS: \[&str; (\d+)\] = \[(.*?)\];",
                         rd(os.path.join(REPO, "node/tests/obb_founder_vesting.rs")), re.S)
-        self.assertEqual((int(pin.group(1)), re.findall(r'"([a-z0-9-]+)"', pin.group(2))), (3, self.NAMES))
+        self.assertEqual((int(pin.group(1)), re.findall(r'"([a-z0-9-]+)"', pin.group(2))), (2, self.NAMES))
         unit = re.search(r"fn the_open_blockers_of_the_mainnet_genesis_are_these\(\) \{.*?assert_eq!\(names, \[(.*?)\]\);",
                          rd(os.path.join(REPO, genesis_blockers.GENESIS_RS)), re.S)
         self.assertEqual(re.findall(r'"([a-z0-9-]+)"', unit.group(1)), self.NAMES)
@@ -394,10 +394,10 @@ class GenesisBlockers(unittest.TestCase):
             genesis_blockers.status(self.src)
         # One entry in the tree's own form is read.
         wr(self.rs(), good.replace(head, head + "\n    " + entry, 1))
-        self.assertEqual(genesis_blockers.status(self.src), "open 4: x-one, " + ", ".join(self.NAMES))
+        self.assertEqual(genesis_blockers.status(self.src), "open 3: x-one, " + ", ".join(self.NAMES))
         tool = os.path.join(KIT, "lib/genesis_blockers.py")
         run = lambda *a: subprocess.run([sys.executable, "-I", tool, *a], capture_output=True, text=True)  # noqa: E731
-        self.assertEqual(run("status", self.src).stdout.strip(), "open 4: x-one, " + ", ".join(self.NAMES))
+        self.assertEqual(run("status", self.src).stdout.strip(), "open 3: x-one, " + ", ".join(self.NAMES))
         missing = run("status", os.path.join(self.tmp, "nowhere"))
         self.assertEqual((missing.returncode, missing.stdout), (2, ""))
         self.assertIn("refused", missing.stderr)
@@ -409,7 +409,7 @@ class GenesisBlockers(unittest.TestCase):
         for args in ((), ("--yes",)):
             out = self.genesis_step(*args)
             self.assertEqual(out.returncode, 2, out.stderr)
-            self.assertIn("the mainnet genesis has open blockers in SRC_DIR (open 3: ", out.stderr)
+            self.assertIn("the mainnet genesis has open blockers in SRC_DIR (open 2: ", out.stderr)
             for name in self.NAMES:
                 self.assertIn(name, out.stderr)
             self.assertIn("'genesis --rehearsal' runs", out.stderr)
@@ -1825,27 +1825,44 @@ class HostRoles(unittest.TestCase):
 
 
 class TimingModel(unittest.TestCase):
+    # The work of the bits of the launch of 2026-10-26, 0x19009d69 (the rule
+    # at 1 EH/s): the cases written against them keep their numbers.
+    OLD_LAUNCH_WORK = 30_000_392_575_492_696_099
+
     def test_on_schedule_at_the_launch_hashrate_and_slower_below(self):
         first_blocks.random.seed(7)
-        at_target = first_blocks.simulate(1e18, 0, 60, (1, 100))
+        at_target = first_blocks.simulate(1e18, 0, 60, (1, 100), self.OLD_LAUNCH_WORK)
         self.assertLess(at_target[1], 120)
         self.assertTrue(40 * 60 < at_target[100] < 65 * 60, at_target)
-        low = first_blocks.simulate(1e15, 0, 60, (1,))
+        low = first_blocks.simulate(1e15, 0, 60, (1,), self.OLD_LAUNCH_WORK)
         self.assertTrue(30 * 60 < low[1] < 4 * 3600, low)  # stall relief: hours, not 11 days
-        self.assertGreater(first_blocks.simulate(1e14, 0, 60, (1,))[1], low[1])
+        self.assertGreater(first_blocks.simulate(1e14, 0, 60, (1,), self.OLD_LAUNCH_WORK)[1], low[1])
+        # The ruled launch bits (2026-12-23), the model's default: sized for
+        # the 1,648 MH/s of the four mining hosts. On schedule at that rate,
+        # and one host alone (412 MH/s) finds block 1 within minutes.
+        first_blocks.random.seed(7)
+        at_launch = first_blocks.simulate(1.648e9, 0, 60, (1, 100))
+        self.assertLess(at_launch[1], 120)
+        self.assertTrue(40 * 60 < at_launch[100] < 65 * 60, at_launch)
+        self.assertLess(first_blocks.simulate(412e6, 0, 60, (1,))[1], 5 * 60)
 
     def test_launch_bits_follow_the_consensus_rule(self):
-        # core::pow_scheme: OBB_LAUNCH_BITS is the rule at 1 EH/s, and its
-        # work is the constant the model starts from.
+        # core::pow_scheme: OBB_LAUNCH_BITS is the rule at the 1,648 MH/s
+        # measured on the launch hosts (ruled 2026-12-23), and its work is
+        # the constant the model starts from.
+        self.assertEqual(first_blocks.bits_for_rate(1_648_000_000), 0x1C163D43)
+        self.assertEqual((first_blocks.LAUNCH_BITS, first_blocks.LAUNCH_WORK), (0x1C163D43, 49_440_020_609))
+        self.assertEqual(first_blocks.work_of_bits(0x1C163D43), first_blocks.LAUNCH_WORK)
+        # The bits of the launch of 2026-10-26: the same rule at 1 EH/s.
         self.assertEqual(first_blocks.bits_for_rate(1e18), 0x19009D69)
-        self.assertEqual(first_blocks.work_of_bits(0x19009D69), first_blocks.LAUNCH_WORK)
+        self.assertEqual(first_blocks.work_of_bits(0x19009D69), self.OLD_LAUNCH_WORK)
         self.assertEqual(first_blocks.work_of_bits(0x1D00FFFF), first_blocks.LIMIT_WORK)
         # Never easier than the pow limit (difficulty 1, 143 MH/s at 30 s).
         for rate in (1, 1e6, 143e6):
             self.assertEqual(first_blocks.bits_for_rate(rate), 0x1D00FFFF, rate)
         # Bits sized for a rate carry that rate's work, within the 2^-15 of
         # the compact encoding, and are canonical (encode what they decode).
-        for rate in (144e6, 1.1e9, 2.6e9, 3e9, 6e9, 1e14, 25e15):
+        for rate in (144e6, 1.1e9, 1.648e9, 2.6e9, 3e9, 6e9, 1e14, 25e15):
             bits = first_blocks.bits_for_rate(rate)
             self.assertEqual(first_blocks.target_to_bits(first_blocks.bits_to_target(bits)), bits)
             work = first_blocks.work_of_bits(bits)
@@ -1857,7 +1874,7 @@ class TimingModel(unittest.TestCase):
         # core::pow_scheme: the public test network has its own launch bits,
         # the consensus rule at 1.1 GH/s (the lower estimate of the hosts'
         # CPU miners; changeable until that network's genesis is mined).
-        # Mainnet's are untouched: still the rule at 1 EH/s.
+        # Mainnet's are its own: the rule at the 1,648 MH/s of its hosts.
         src = rd(os.path.join(REPO, "crates/gnb-crypto/src/core/pow_scheme.rs"))
         const = lambda name, ty: re.search(  # noqa: E731
             r"pub const %s: %s = ([0-9A-Fa-fx_]+);" % (name, ty), src)
@@ -1865,20 +1882,26 @@ class TimingModel(unittest.TestCase):
         bits = int(const("OBB_TESTNET_LAUNCH_BITS", "u32").group(1).replace("_", ""), 0)
         self.assertEqual((rate, bits), (1_100_000_000, 0x1C21518B))
         self.assertEqual(first_blocks.bits_for_rate(rate), bits)
-        self.assertEqual(int(const("OBB_LAUNCH_BITS", "u32").group(1).replace("_", ""), 0), 0x19009D69)
-        self.assertEqual(first_blocks.bits_for_rate(1e18), 0x19009D69)
-        # Harder than difficulty 1, far easier than mainnet's launch bits.
+        main_rate = int(const("LAUNCH_HASHRATE_HPS", "u128").group(1).replace("_", ""), 0)
+        main_bits = int(const("OBB_LAUNCH_BITS", "u32").group(1).replace("_", ""), 0)
+        self.assertEqual((main_rate, main_bits), (1_648_000_000, 0x1C163D43))
+        self.assertEqual(first_blocks.bits_for_rate(main_rate), main_bits)
+        self.assertEqual(first_blocks.LAUNCH_BITS, main_bits)
+        # Harder than difficulty 1, easier than mainnet's launch bits (1.1
+        # against 1.648 GH/s).
         work = first_blocks.work_of_bits(bits)
         self.assertTrue(first_blocks.LIMIT_WORK < work < first_blocks.LAUNCH_WORK)
         self.assertTrue(rate * 30 <= work < rate * 30 * (1 + 2 ** -14), work)
         # With the stated hashrate present, block 1 comes within a minute
-        # and the first 60-block slot in about half an hour; with the
-        # mainnet bits the same hashrate waits for hours.
+        # and the first 60-block slot in about half an hour; with the bits
+        # of the launch of 2026-10-26 (1 EH/s) the same hashrate waits for
+        # hours, with mainnet's ruled bits less than two minutes.
         first_blocks.random.seed(5)
         m = first_blocks.simulate(rate, 0, 40, (1, 60), work)
         self.assertLess(m[1], 60)
         self.assertTrue(22 * 60 < m[60] < 40 * 60, m)
-        self.assertGreater(first_blocks.simulate(rate, 0, 40, (1,))[1], 5 * 3600)
+        self.assertGreater(first_blocks.simulate(rate, 0, 40, (1,), self.OLD_LAUNCH_WORK)[1], 5 * 3600)
+        self.assertLess(first_blocks.simulate(rate, 0, 40, (1,))[1], 120)
 
     def test_bits_sized_for_the_hashrate_present_start_on_schedule(self):
         # The 10-26 launch: 1 EH/s bits against CPU hashrate, block 1 after
@@ -1888,13 +1911,24 @@ class TimingModel(unittest.TestCase):
         first_blocks.random.seed(11)
         rate = 2.6e9
         work = first_blocks.work_of_bits(first_blocks.bits_for_rate(rate))
-        self.assertGreater(first_blocks.simulate(rate, 0, 40, (1,))[1], 5 * 3600)
+        self.assertGreater(first_blocks.simulate(rate, 0, 40, (1,), self.OLD_LAUNCH_WORK)[1], 5 * 3600)
         m = first_blocks.simulate(rate, 0, 40, (1, 60, 3600), work)
         self.assertLess(m[1], 60)
         self.assertTrue(22 * 60 < m[60] < 40 * 60, m)
         self.assertTrue(29 * 3600 < m[3600] < 31 * 3600, m)
         # Half the hashrate the bits assume: block 1 still within minutes.
         self.assertLess(first_blocks.simulate(rate / 2, 0, 40, (1,), work)[1], 180)
+        # The ruled mainnet bits at the measured 1,648 MH/s (the model's
+        # default since 2026-12-23): block 1 in seconds, the first 60-block
+        # slot in about half an hour, block 2,160 at 18 h, block 3,600 (the
+        # PoCI launch height) at 30 h; half the rate, block 1 within minutes.
+        first_blocks.random.seed(23)
+        m = first_blocks.simulate(1.648e9, 0, 40, (1, 60, 2160, 3600))
+        self.assertLess(m[1], 60)
+        self.assertTrue(22 * 60 < m[60] < 40 * 60, m)
+        self.assertTrue(17.5 * 3600 < m[2160] < 18.5 * 3600, m)
+        self.assertTrue(29 * 3600 < m[3600] < 31 * 3600, m)
+        self.assertLess(first_blocks.simulate(0.824e9, 0, 40, (1,))[1], 180)
 
     def test_a_machine_joining_costs_240_blocks_per_doubling(self):
         # ASERT is anchored at the genesis: each doubling of difficulty is

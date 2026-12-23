@@ -146,11 +146,16 @@ valid PoW         <=> block_id, read as a 256-bit little-endian integer, <= targ
 - **Launch difficulty** (owner: "the best technique"). Two mechanisms make a
   wrong guess harmless in either direction, so no exact hashrate estimate is
   needed:
-  - **Start high.** The genesis target corresponds to 1 EH/s of SHA-256d
-    (`LAUNCH_HASHRATE`, a constant set at launch). If the real hashrate is
-    lower, the stall relief (§5.1) brings the target down in hours instead of
-    letting blocks stall. At 1 PH/s, the first block comes after about 6 h,
-    and blocks are back to schedule within about a day.
+  - **Start at the hash rate present.** The launch bits (the bits of block
+    1 and of the ASERT anchor; the genesis header itself is at the pow
+    limit) correspond to 1,648 MH/s of SHA-256d, the hash rate measured on
+    the four mining hosts of the launch (`LAUNCH_HASHRATE_HPS`, a constant
+    of the genesis; ruled 2026-12-23: `0x1c163d43`, difficulty 11.51). The
+    earlier value, 1 EH/s, made a launch on CPU hash rate wait hours for
+    block 1. If the real hash rate is lower, the stall relief (§5.1)
+    brings the target down instead of letting blocks stall. If it is
+    higher, blocks come faster than 30 s until ASERT has followed, one
+    doubling of difficulty per 240 blocks ahead of the schedule.
   - **Slow start** (Zcash's technique against an "instamine"). The block
     subsidy ramps linearly from 0 to its full value over the first 5,760
     blocks (about 2 days): `subsidy(h) = full × min(1, h / 5,760)`. If the
@@ -198,8 +203,8 @@ expected_bits(B) = canonical bits of target_eff
   target; the code and the reference never did.)
 - The relief never makes a block harder: with no step it is `base` itself,
   and otherwise at least `base`. It never passes the pow limit. From the
-  launch bits (`0x19009d69`, 1 EH/s) it reaches the pow limit after about
-  16 h of lateness.
+  launch bits (`0x1c163d43`, difficulty 11.51) it reaches the pow limit
+  6,540 s after the parent (109 minutes).
 - The steps let a pool hand out one job per step. Within a step, `ntime`
   rolling does not change `bits`; each job advertises the step's window as
   `mintime`/`maxtime`, and pools refresh the job at each step

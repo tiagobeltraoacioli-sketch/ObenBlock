@@ -17,7 +17,7 @@ pin both.
 | --- | --- | --- |
 | chain id | `0x4F420001` | `0x4F420002` |
 | header bits | `0x1d00ffff` (pow limit, difficulty 1) | `0x207fffff` (pow limit) |
-| ASERT anchor | genesis height and time, launch bits `0x19009d69` (1 EH/s) | genesis height and time, `0x207fffff` |
+| ASERT anchor | genesis height and time, launch bits `0x1c163d43` (1,648 MH/s, difficulty 11.51) | genesis height and time, `0x207fffff` |
 | timestamp | **set at launch** | 1,792,281,600 (2026-10-18 00:00 UTC) |
 | version | `0x20000000` + rolled BIP 320 bits, **set at launch** | `0x20000000` |
 | nonce | **set at launch** | 4 |
@@ -185,7 +185,6 @@ The open entries on 2026-12-23:
 |---|---|
 | `growth-cap-floor` | the growth-cap floor of the confirmations design is not in the rules |
 | `activation-mechanism` | the activation mechanism for later rule changes (OBIP-1) is not in the node |
-| `mainnet-launch-bits` | the mainnet launch bits are still sized for 1 EH/s, not for the hashrate present at block zero |
 
 Closed:
 
@@ -213,6 +212,12 @@ Closed:
   finalization and a bound on the weight leaving at one handoff are
   proposals for after the genesis; the limit is stated in
   `docs/DESIGN-obenblock-poci.md`.
+- `mainnet-launch-bits`: the launch bits are `0x1c163d43`, the consensus
+  rule at 1,648 MH/s: 411 to 412 MH/s per host, measured on 2026-12-23 on
+  three launch hosts of one CPU model with the miner as the launch runs it
+  (30 threads, a node and one witness share thread beside it), four mining
+  hosts. Difficulty 11.51: a 30-second block at block 1. The genesis
+  header itself stays at the pow limit.
 
 An entry is removed in the commit that closes it, together with its line in
 the tests that pin the list (`the_open_blockers_of_the_mainnet_genesis_are_these`

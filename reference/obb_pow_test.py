@@ -37,10 +37,20 @@ class ObbPowTest(unittest.TestCase):
         self.assertFalse(o.meets_target((t + 1).to_bytes(32, "little"), t))
 
     def test_launch(self):
-        self.assertEqual(o.LAUNCH_BITS, 0x19009D69)
+        # Ruled 2026-12-23: four mining hosts at the 412 MH/s measured on
+        # the launch hosts. Difficulty 11.51 against the pow limit.
+        self.assertEqual(o.LAUNCH_HASHRATE_HPS, 4 * 412_000_000)
+        self.assertEqual(o.LAUNCH_BITS, 0x1C163D43)
         t = o.target_for_hashes(o.LAUNCH_HASHRATE_HPS, 30)
-        self.assertGreaterEqual(o.work(t), 3 * 10 ** 19)
-        self.assertLess(o.work(t + 1), 3 * 10 ** 19)
+        self.assertGreaterEqual(o.work(t), 49_440_000_000)
+        self.assertLess(o.work(t + 1), 49_440_000_000)
+        self.assertEqual(o.work_from_bits(o.LAUNCH_BITS), 49_440_020_609)
+        self.assertEqual(o.work_from_bits(o.LAUNCH_BITS) * 100 // o.work_from_bits(o.POW_LIMIT_BITS), 1151)
+        # The bits of the launch of 2026-10-26, the same rule at 1 EH/s.
+        old = o.target_for_hashes(10 ** 18, 30)
+        self.assertEqual(o.d.target_to_bits(old), 0x19009D69)
+        self.assertGreaterEqual(o.work(old), 3 * 10 ** 19)
+        self.assertLess(o.work(old + 1), 3 * 10 ** 19)
 
     def test_versions(self):
         self.assertTrue(o.version_ok(0x3FFFE000))

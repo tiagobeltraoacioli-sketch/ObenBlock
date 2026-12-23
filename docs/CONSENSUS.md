@@ -152,7 +152,7 @@ obtain from a future timestamp to about 6%.
 > ObenBlock network has its own genesis: an 80-byte SHA-256d header at the
 > network's pow limit, whose coinbase starts with the height-0 coinbase
 > commitment and whose Merkle field is the v2 body root. The ASERT anchor
-> is the genesis (mainnet: launch bits `0x19009d69`). The genesis ledger is
+> is the genesis (mainnet: launch bits `0x1c163d43`). The genesis ledger is
 > GnB's: the same carryover conversion to the same key hashes and the same
 > locked tranches. The chain id binds the SHA-256d scheme. PoWit applies
 > from height 0 (no `--powit-height`), witnesses are committed from height
@@ -3394,9 +3394,10 @@ bits     = base_bits                                         if steps = 0
 
 `pow_limit` is the pow limit of the chain's proof-of-work scheme: on
 ObenBlock the SHA-256d limit (`0x1d00ffff` mainnet, `0x207fffff` regtest),
-never GnB's ASERT limit (`liveness::scheme_pow_limit_at`). From the 1 EH/s
-launch bits a block more than about 16.5 hours late therefore carries exactly
-`0x1d00ffff`, which the SHA-256d PoW check accepts.
+never GnB's ASERT limit (`liveness::scheme_pow_limit_at`). From the mainnet
+launch bits (`0x1c163d43`, difficulty 11.51) a block 6,540 seconds or more
+after its parent (109 minutes) therefore carries exactly `0x1d00ffff`, which
+the SHA-256d PoW check accepts.
 
 `2^x` uses ASERT's 16.16 fixed point and cubic, so 30 steps are exactly one
 doubling. The relief never makes a block harder, and with no step the bits

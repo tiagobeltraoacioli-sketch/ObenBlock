@@ -56,7 +56,7 @@ MINER_NODES=${MINER_NODES:-1 2 3}
 # anchor is the fixed regtest genesis time, so unpaced CPU miners find
 # blocks as fast as the nodes accept them (tens per second): far beyond the
 # block rate the network, the 5-block checkpoint interval and the 20-block
-# vote lifetime are made for (mainnet: 30 s blocks, launch target 1 EH/s).
+# vote lifetime are made for (mainnet: 30 s blocks at the launch difficulty).
 # Each miner pauses this long after a block: about one block a second in all.
 BLOCK_PAUSE_MS=${BLOCK_PAUSE_MS:-$(( 1000 * $(echo $MINER_NODES | wc -w) ))}
 export PATH=$HOME/.cargo/bin:$PATH CARGO_TERM_COLOR=never

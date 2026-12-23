@@ -269,9 +269,11 @@ mod tests {
 
     /// Regression (review, mainnet launch blocker): the stall relief of an
     /// ObenBlock block is clamped to the SHA-256d pow limit, never to GnB's.
-    /// From the 1 EH/s launch bits the relief reaches `0x1d00ffff` after
-    /// about 16 h of lateness; at 20 h and 100 h it is exactly the limit, and
-    /// the SHA-256d PoW check accepts those bits (no `AbovePowLimit`).
+    /// From the launch bits (difficulty 11.51) the relief reaches
+    /// `0x1d00ffff` 6,540 s after the parent (109 minutes; about 16 h from
+    /// the 1 EH/s bits this regression was found under); at 20 h and 100 h it
+    /// is exactly the limit, and the SHA-256d PoW check accepts those bits
+    /// (no `AbovePowLimit`).
     #[test]
     fn sha256d_relief_is_clamped_to_the_scheme_pow_limit() {
         use super::super::pow_scheme::{check_sha256d_pow, Sha256dHeaderError, Sha256dParams, OBB_BLOCK_VERSION,
@@ -285,6 +287,10 @@ mod tests {
         let main = Sha256dParams::obenblock_mainnet(g);
         let base = main.expected_bits(g, 1).unwrap();
         assert_eq!(base, OBB_LAUNCH_BITS);
+        // The first second at which the relief of the launch bits is the
+        // limit itself, and the second before it (reference/obb_liveness.py).
+        assert_eq!(relieve_with_limit(base, g, g + 6_540, &main.pow_limit()), OBB_POW_LIMIT_BITS);
+        assert_eq!(relieve_with_limit(base, g, g + 6_539, &main.pow_limit()), 0x1D00_FB96);
         for late_h in [20u64, 100] {
             let t = g + late_h * 3_600;
             let bits = relieve_with_limit(base, g, t, &main.pow_limit());
@@ -299,9 +305,15 @@ mod tests {
             let wrong = relieve_with_limit(base, g, t, &gnb_limit);
             assert_eq!(check_sha256d_pow(&header(wrong, 0, t), &main), Err(Sha256dHeaderError::AbovePowLimit));
         }
-        // Not yet at the limit 15 h late (the relief still binds), at it by 17 h.
-        assert!(bits_to_target(relieve_with_limit(base, g, g + 15 * 3_600, &main.pow_limit())) < main.pow_limit());
-        assert_eq!(relieve_with_limit(base, g, g + 17 * 3_600, &main.pow_limit()), OBB_POW_LIMIT_BITS);
+        // From the launch bits: not yet at the limit 108 minutes late (the
+        // relief still binds), at it by 110.
+        assert!(bits_to_target(relieve_with_limit(base, g, g + 108 * 60, &main.pow_limit())) < main.pow_limit());
+        assert_eq!(relieve_with_limit(base, g, g + 110 * 60, &main.pow_limit()), OBB_POW_LIMIT_BITS);
+        // From the bits of the launch of 2026-10-26 (0x19009d69, 1 EH/s), as
+        // this test was written: not yet at the limit 15 h late, at it by 17 h.
+        let old = 0x1900_9D69;
+        assert!(bits_to_target(relieve_with_limit(old, g, g + 15 * 3_600, &main.pow_limit())) < main.pow_limit());
+        assert_eq!(relieve_with_limit(old, g, g + 17 * 3_600, &main.pow_limit()), OBB_POW_LIMIT_BITS);
 
         // Regtest: genesis bits are the limit; relief never exceeds it, and a
         // late block at those bits is mined and accepted.

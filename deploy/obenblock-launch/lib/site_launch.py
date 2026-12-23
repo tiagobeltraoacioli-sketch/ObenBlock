@@ -31,7 +31,7 @@ import time
 
 PAGES = ("index.html", "downloads.html", "brand.html")
 KEY_RE = re.compile(r'<(?:span|p|code|td)\b[^>]*?\sdata-launch="([A-Z0-9_]+)"')
-LAUNCH_BITS = "0x19009d69"
+LAUNCH_BITS = "0x1c163d43"
 
 
 def page_keys(site):
@@ -90,7 +90,7 @@ def build(a):
                              f"worker = your obb1 address (optionally .rig name), password x, solo: "
                              f"each block pays the worker's address"),
         "RELEASE": release,
-        "GENESIS_TARGET": f"bits {LAUNCH_BITS} (sized for 1 EH/s of SHA-256d at 30 s blocks)",
+        "GENESIS_TARGET": f"bits {LAUNCH_BITS} (sized for 1,648 MH/s of SHA-256d at 30 s blocks, difficulty 11.51)",
         "FAQ_LIVE": (f"Yes. ObenBlock mainnet launched at {when}. The genesis block is {a.genesis_hash}. "
                      f"Seed nodes, the stratum endpoints and the release are listed under Mainnet launch. "
                      f"PoCI finality starts at block 3,600."),

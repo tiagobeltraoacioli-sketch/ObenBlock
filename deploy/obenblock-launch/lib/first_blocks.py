@@ -7,10 +7,10 @@
                     [--no-relief] [--at-height N] [--runs N]
 
 HASHRATE in hashes per second, with an optional k/M/G/T/P/E suffix
-(default: a table from 3 GH/s, the three CPU hosts, to 1 EH/s).
+(default: a table from 412 MH/s, one launch host, to 100 TH/s).
 --start-delay is how long after the genesis timestamp the hashrate starts.
---launch-rate is the hashrate the genesis bits are sized for (default: the
-1 EH/s of the code, 0x19009d69); the bits follow the consensus rule
+--launch-rate is the hashrate the launch bits are sized for (default: the
+1,648 MH/s of the code, 0x1c163d43); the bits follow the consensus rule
 target_to_bits(floor(2^256 / (rate * 30)) - 1), capped at the pow limit.
 --shift BEFORE:AFTER: a chain in step with BEFORE (30 s blocks) whose
 hashrate becomes AFTER at once, machines joining or leaving. Printed, as
@@ -26,7 +26,8 @@ bounds.
 
 Model (docs/DESIGN-obenblock.md §4.2 and §5.1; consensus code in
 crates/gnb-smh/src/stall_relief.rs and the ASERT of gnb_smh::difficulty):
-  * ASERT anchored at the genesis with the launch bits 0x19009d69 (1 EH/s):
+  * ASERT anchored at the genesis with the launch bits 0x1c163d43 (1,648 MH/s,
+    the four mining hosts of the launch as measured; difficulty 11.51):
     target(h) = launch * 2^((parent_time - T - 30 (h - 1)) / 7200);
   * stall relief: once a block is 180 s later than its parent its target
     doubles every 1,800 s of lateness, in 60 s steps;
@@ -43,8 +44,8 @@ import statistics
 
 T_BLOCK, HALFLIFE = 30, 7200
 GRACE, STEP, RELIEF_HALFLIFE = 180, 60, 1800
-LAUNCH_BITS, POW_LIMIT_BITS = 0x19009D69, 0x1D00FFFF
-LAUNCH_WORK = 30_000_392_575_492_696_099      # sha256d_block_work(0x19009d69)
+LAUNCH_BITS, POW_LIMIT_BITS = 0x1C163D43, 0x1D00FFFF
+LAUNCH_WORK = 49_440_020_609                  # sha256d_block_work(0x1c163d43)
 LIMIT_WORK = 2 ** 256 // (0xFFFF * 2 ** (8 * (0x1D - 3)) + 1)  # difficulty 1, about 2^32
 # Subsidy (core::tokenomics): 720,000 OBB over two first halving intervals,
 # under the slow start floor(full * min(h, 5,760) / 5,760).
@@ -213,7 +214,7 @@ def main():
                   % (human(before), human(after), math.log2(after / before), dur(r["first"]), end, r["blocks"],
                      dur(r["secs"]), obb(r["coins_sat"]), r["schedule_blocks"], obb(r["schedule_coins_sat"])))
         return
-    rates = [parse_rate(r) for r in a.rates] or [3e9, 1e14, 1e15, 1e16, 1e17, 1e18]
+    rates = [parse_rate(r) for r in a.rates] or [412e6, 824e6, 1.648e9, 3.296e9, 16.48e9, 1e12, 1e14]
     marks = tuple(int(m) for m in a.marks.split(","))
     if launch_rate:
         print("launch bits 0x%08x (sized for %s)" % (launch_bits, human(launch_rate)))

@@ -3,8 +3,8 @@
  "constants": {
   "pow_limit_bits": 486604799,
   "regtest_pow_limit_bits": 545259519,
-  "launch_hashrate_hps": "1000000000000000000",
-  "launch_bits": 419470697,
+  "launch_hashrate_hps": "1648000000",
+  "launch_bits": 471219523,
   "block_version": 536870912,
   "bip320_mask": 536862720,
   "max_parents": 256,
@@ -405,8 +405,8 @@
    "work": "2"
   },
   {
-   "target_hex": "00000000000000009d6900000000000000000000000000000000000000000000",
-   "work": "30000392575492696099"
+   "target_hex": "00000000163d4300000000000000000000000000000000000000000000000000",
+   "work": "49440020609"
   },
   {
    "target_hex": "00000000000000000000000000000000001bfc39d6cc1535a433d0cf596c4435",
@@ -943,25 +943,25 @@
    "network": "mainnet",
    "parent_time": 1800000000,
    "height": 1,
-   "bits": 419470697
+   "bits": 471219523
   },
   {
    "network": "mainnet",
    "parent_time": 1800002970,
    "height": 100,
-   "bits": 419470697
+   "bits": 471219523
   },
   {
    "network": "mainnet",
    "parent_time": 1800007200,
    "height": 1,
-   "bits": 419510994
+   "bits": 472676998
   },
   {
    "network": "mainnet",
    "parent_time": 1799992800,
    "height": 1,
-   "bits": 407811200
+   "bits": 470490785
   },
   {
    "network": "mainnet",
@@ -973,193 +973,193 @@
    "network": "mainnet",
    "parent_time": 1800000000,
    "height": 5760,
-   "bits": 369139165
+   "bits": 420892100
   },
   {
    "network": "mainnet",
    "parent_time": 1800173370,
    "height": 5760,
-   "bits": 419473097
+   "bits": 471306345
   },
   {
    "network": "mainnet",
    "parent_time": 1802500044,
    "height": 83022,
-   "bits": 419530137
+   "bits": 473369396
   },
   {
    "network": "mainnet",
    "parent_time": 1802371809,
    "height": 79247,
-   "bits": 408687266
+   "bits": 470614558
   },
   {
    "network": "mainnet",
    "parent_time": 1802579807,
    "height": 86056,
-   "bits": 419464147
+   "bits": 470982641
   },
   {
    "network": "mainnet",
    "parent_time": 1801542528,
    "height": 50759,
-   "bits": 419701187
+   "bits": 486577521
   },
   {
    "network": "mainnet",
    "parent_time": 1801727620,
    "height": 57886,
-   "bits": 407020174
+   "bits": 470379027
   },
   {
    "network": "mainnet",
    "parent_time": 1802315864,
    "height": 77847,
-   "bits": 404229174
+   "bits": 469984707
   },
   {
    "network": "mainnet",
    "parent_time": 1800842747,
    "height": 28346,
-   "bits": 407615263
+   "bits": 470463103
   },
   {
    "network": "mainnet",
    "parent_time": 1802794985,
    "height": 92898,
-   "bits": 419518086
+   "bits": 472933506
   },
   {
    "network": "mainnet",
    "parent_time": 1802747636,
    "height": 91638,
-   "bits": 419465369
+   "bits": 471026819
   },
   {
    "network": "mainnet",
    "parent_time": 1802593567,
    "height": 87010,
-   "bits": 404719369
+   "bits": 470053963
   },
   {
    "network": "mainnet",
    "parent_time": 1802180444,
    "height": 73152,
-   "bits": 405311526
+   "bits": 470137625
   },
   {
    "network": "mainnet",
    "parent_time": 1800840968,
    "height": 28349,
-   "bits": 406797911
+   "bits": 470347625
   },
   {
    "network": "mainnet",
    "parent_time": 1800585565,
    "height": 19781,
-   "bits": 407505784
+   "bits": 470447635
   },
   {
    "network": "mainnet",
    "parent_time": 1802006115,
    "height": 66518,
-   "bits": 419542247
+   "bits": 473807377
   },
   {
    "network": "mainnet",
    "parent_time": 1801559954,
    "height": 51661,
-   "bits": 419537495
+   "bits": 473635511
   },
   {
    "network": "mainnet",
    "parent_time": 1800448455,
    "height": 15517,
-   "bits": 404656228
+   "bits": 470045043
   },
   {
    "network": "mainnet",
    "parent_time": 1801001590,
    "height": 33518,
-   "bits": 409725779
+   "bits": 470761282
   },
   {
    "network": "mainnet",
    "parent_time": 1802177684,
    "height": 73000,
-   "bits": 405814255
+   "bits": 470208652
   },
   {
    "network": "mainnet",
    "parent_time": 1802315353,
    "height": 77448,
-   "bits": 407403232
+   "bits": 470433146
   },
   {
    "network": "mainnet",
    "parent_time": 1802137690,
    "height": 70812,
-   "bits": 419576246
+   "bits": 475037077
   },
   {
    "network": "mainnet",
    "parent_time": 1802662472,
    "height": 88524,
-   "bits": 419507821
+   "bits": 472562243
   },
   {
    "network": "mainnet",
    "parent_time": 1801350958,
    "height": 45044,
-   "bits": 419469431
+   "bits": 471173765
   },
   {
    "network": "mainnet",
    "parent_time": 1801286816,
    "height": 42476,
-   "bits": 419565507
+   "bits": 474648645
   },
   {
    "network": "mainnet",
    "parent_time": 1802580046,
    "height": 85863,
-   "bits": 419490692
+   "bits": 471942722
   },
   {
    "network": "mainnet",
    "parent_time": 1801252495,
    "height": 41868,
-   "bits": 410006992
+   "bits": 470801012
   },
   {
    "network": "mainnet",
    "parent_time": 1802663259,
    "height": 88946,
-   "bits": 408972257
+   "bits": 470654822
   },
   {
    "network": "mainnet",
    "parent_time": 1800973519,
    "height": 31846,
-   "bits": 419662075
+   "bits": 478141372
   },
   {
    "network": "mainnet",
    "parent_time": 1802851364,
    "height": 95168,
-   "bits": 409914829
+   "bits": 470787991
   },
   {
    "network": "mainnet",
    "parent_time": 1801414763,
    "height": 47008,
-   "bits": 419492862
+   "bits": 472021227
   },
   {
    "network": "mainnet",
    "parent_time": 1801076704,
    "height": 36049,
-   "bits": 409191687
+   "bits": 470685824
   },
   {
    "network": "regtest",

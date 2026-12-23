@@ -158,11 +158,13 @@ stratum_v2: pool URL stratum2+tcp://<host>:3334/9b…Ef (authority key file …/
 
 ### 5.1 Network difficulty at launch
 
-- The genesis anchors ASERT at `bits = 0x19009d69`, the target for
-  **1 EH/s** of SHA-256d at 30 s blocks (`OBB_LAUNCH_BITS`,
-  `crates/gnb-crypto/src/core/pow_scheme.rs`).
-- In Bitcoin's difficulty unit this is about **6.98 × 10⁹**, about
-  3.0 × 10¹⁹ expected hashes per block.
+- The genesis anchors ASERT at `bits = 0x1c163d43`, the target for
+  **1,648 MH/s** of SHA-256d at 30 s blocks (`OBB_LAUNCH_BITS`,
+  `crates/gnb-crypto/src/core/pow_scheme.rs`): the hash rate measured on
+  the four mining hosts of the launch, CPUs. The genesis header itself is
+  at the pow limit.
+- In Bitcoin's difficulty unit this is **11.51**, about 4.94 × 10¹⁰
+  expected hashes per block.
 - The pow limit is Bitcoin's difficulty 1 (`0x1d00ffff`). The difficulty
   never goes below it.
 - After block 1, ASERT moves the difficulty toward the real hashrate:
@@ -233,26 +235,30 @@ first block gives the same values within a few percent.
 
 | Hashrate | Block 1 | Block 10 | Block 100 | Block 1,000 |
 | --- | --- | --- | --- | --- |
-| CPUs only (0.15 to 0.65 GH/s) | 12 to 13 h | 1.9 to 2 d | 2.4 to 2.6 d | 2.9 to 3.1 d |
-| 100 TH/s | 3.3 h | 13.8 h | 23 h | 35 h |
-| 1 PH/s | 1.5 h | 8 h | 17 h | 28 h |
-| 10 PH/s | 30 min | 3.4 h | 10 h | 21 h |
-| 100 PH/s | 3 min | 40 min | 4.2 h | 15 h |
-| 1 EH/s | 24 s | 5 min | 50 min | 8.3 h (on schedule) |
+| 412 MH/s (one launch host) | 76 s | 19 min | 2.5 h | 12.2 h |
+| 824 MH/s | 46 s | 10 min | 89 min | 10.3 h |
+| 1,648 MH/s (the launch bits) | 21 s | 5 min | 50 min | 8.3 h (on schedule) |
+| 3.3 GH/s | 12 s | 2 min | 27 min | 6.5 h |
+| 16.5 GH/s | 2 s | 30 s | 6 min | 2.9 h |
+| 1 TH/s | under 1 s | under 1 s | 6 s | 5 min |
+| 100 TH/s | under 1 s | under 1 s | under 1 s | 3 s |
 
 How to read it:
 
 - These are medians. Block 1 can come much earlier or later.
-- Below 1 EH/s, the following blocks also need relief until ASERT has moved
-  the target. Then blocks settle at 30 s.
+- Below 1,648 MH/s, the following blocks also need relief until ASERT has
+  moved the target. Then blocks settle at 30 s.
+- Above 1,648 MH/s, blocks come faster than 30 s until ASERT has followed:
+  the chain runs 240 blocks ahead of the schedule per doubling of the hash
+  rate. The model has no network delay, so for the last two rows the block
+  counts stand and the times are lower bounds. The slow start (§6) keeps
+  what those early blocks pay small.
 - If hashrate starts after the genesis timestamp, relief has already run
   for that long. `python3 lib/first_blocks.py 25P --start-delay <s>` gives
   the times for your case.
-- DESIGN-obenblock.md §4.2 says "at 1 PH/s, the first block comes after
-  about 6 h". That is when the target reaches the 1 PH/s level. The median
-  first block comes earlier.
 - The node's built-in CPU miner (`--mine`) is meant for regtest. On
-  mainnet it is a lottery of many hours (docs/OBENBLOCK-MINING.md §2).
+  mainnet its chance is its part of the network's hash rate
+  (docs/OBENBLOCK-MINING.md §2).
 
 ## 8. What not to expect
 
