@@ -183,7 +183,8 @@ rotation of step 8.
    before any host is contacted, with the names; `host/genesis-build.sh`
    and `gnb-mine-genesis` refuse the same on the build host. An entry is
    closed in the source, with its tests; the kit has no option that skips
-   the check. The rehearsal below runs either way.
+   the check. The rehearsal below runs either way. The list is empty since
+   2026-12-23: the step goes on to the confirmation.
 5. Rehearse the genesis step. It runs on a scratch copy at the documented
    rehearsal time and never touches `SRC_DIR`:
 

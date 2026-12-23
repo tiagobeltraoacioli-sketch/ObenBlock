@@ -466,15 +466,13 @@ pub struct GenesisBlocker {
 /// `OPEN_MAINNET_GENESIS_BLOCKERS` in `node/tests/obb_founder_vesting.rs`):
 /// emptying the list is a change a reviewer sees in a test. Regtest, a test
 /// network and a `--rehearsal` of the search are not concerned.
+///
+/// The list is EMPTY since 2026-12-23: the last two entries were closed on
+/// the owner's order to launch, and how each entry was closed is recorded
+/// in docs/OBENBLOCK-GENESIS.md, "Open blockers". Nothing here refuses the
+/// search of the mainnet genesis any more. (The closing bracket stays on
+/// its own line: the launch kit reads the list in this form.)
 pub const OBB_MAINNET_GENESIS_BLOCKERS: &[GenesisBlocker] = &[
-    GenesisBlocker {
-        name: "growth-cap-floor",
-        reason: "the growth-cap floor of the confirmations design is not in the rules",
-    },
-    GenesisBlocker {
-        name: "activation-mechanism",
-        reason: "the activation mechanism for later rule changes (OBIP-1) is not in the node",
-    },
 ];
 
 /// The open blockers of the genesis of `id`: [`OBB_MAINNET_GENESIS_BLOCKERS`]
@@ -510,19 +508,27 @@ pub fn mining_refusal(id: ChainId, rehearsal: bool) -> Option<String> {
          A rehearsal of the search takes --rehearsal",
         id.params().network_name, super::vesting::FOUNDER_KEY_PENDING,
     ));
-    let blockers = genesis_blockers(id);
-    let open = (!blockers.is_empty()).then(|| format!(
-        "the {} genesis is not mined while {} blocker(s) are open (OBB_MAINNET_GENESIS_BLOCKERS in \
-         crates/gnb-crypto/src/core/genesis.rs; docs/OBENBLOCK-GENESIS.md, \"Open blockers\"): {}. \
-         A rehearsal of the search takes --rehearsal",
-        id.params().network_name, blockers.len(),
-        blockers.iter().map(|b| format!("[{}] {}", b.name, b.reason)).collect::<Vec<_>>().join("; "),
-    ));
+    let open = open_blockers_refusal(id, genesis_blockers(id));
     match (key, open) {
         (None, None) => None,
         (Some(why), None) | (None, Some(why)) => Some(why),
         (Some(key), Some(open)) => Some(format!("{key}. Also: {open}")),
     }
+}
+
+/// The refusal for a list of open blockers of the genesis of `id`: `None`
+/// for an empty list, else one line that names every entry with its reason.
+/// [`mining_refusal`] gives it the list of the network; the list is an
+/// argument so that the refusal stays under test while the list in the
+/// source is empty.
+fn open_blockers_refusal(id: ChainId, blockers: &[GenesisBlocker]) -> Option<String> {
+    (!blockers.is_empty()).then(|| format!(
+        "the {} genesis is not mined while {} blocker(s) are open (OBB_MAINNET_GENESIS_BLOCKERS in \
+         crates/gnb-crypto/src/core/genesis.rs; docs/OBENBLOCK-GENESIS.md, \"Open blockers\"): {}. \
+         A rehearsal of the search takes --rehearsal",
+        id.params().network_name, blockers.len(),
+        blockers.iter().map(|b| format!("[{}] {}", b.name, b.reason)).collect::<Vec<_>>().join("; "),
+    ))
 }
 
 /// Audit round 6, M-1. The genesis text of `id` names the ledger this binary
@@ -661,19 +667,37 @@ mod tests {
     /// The successor latch (2026-12-22): the search of the ObenBlock mainnet
     /// genesis is refused while a blocker is open, the refusal names every
     /// entry, and nothing else is touched: a rehearsal, regtest and GnB.
+    ///
+    /// The list was emptied by the launch decision of 2026-12-23, with this
+    /// test and the two pins. The refusal is therefore shown on a list of
+    /// two entries given to the function `mining_refusal` asks, and the
+    /// state of the tree is pinned beside it: no entry, and no refusal
+    /// about blockers.
     #[test]
     fn the_mainnet_genesis_search_is_refused_while_blockers_are_open() {
-        let open = genesis_blockers(ChainId::ObenBlockMainnet);
-        assert_eq!(open, OBB_MAINNET_GENESIS_BLOCKERS);
-        assert!(!open.is_empty(), "the list is emptied by the launch decision, with this test and the two pins");
-        let why = mining_refusal(ChainId::ObenBlockMainnet, false).expect("the mainnet genesis search is refused");
-        for b in open {
+        let open = [
+            GenesisBlocker { name: "x-one", reason: "a first thing that is missing before the genesis" },
+            GenesisBlocker { name: "x-two", reason: "a second thing that is missing before the genesis" },
+        ];
+        let why = open_blockers_refusal(ChainId::ObenBlockMainnet, &open).expect("the mainnet genesis search is refused");
+        for b in &open {
             assert!(why.contains(&format!("[{}] {}", b.name, b.reason)), "{} is named with its reason: {why}", b.name);
         }
         assert!(why.contains(&format!("{} blocker(s) are open", open.len())), "{why}");
         assert!(why.contains("OBB_MAINNET_GENESIS_BLOCKERS") && why.contains("--rehearsal") && why.contains("mainnet"), "{why}");
-        // The key is set, so the refusal is about the blockers alone.
-        assert_eq!(why.contains(vesting::FOUNDER_KEY_PENDING), vesting::founder_key_pending(ChainId::ObenBlockMainnet));
+        // The refusal is about the blockers alone, and one entry is enough.
+        assert!(!why.contains(vesting::FOUNDER_KEY_PENDING), "{why}");
+        assert!(open_blockers_refusal(ChainId::ObenBlockMainnet, &open[..1]).is_some_and(|w| w.contains("1 blocker(s) are open")));
+        assert_eq!(open_blockers_refusal(ChainId::ObenBlockMainnet, &[]), None);
+        // The tree: the list of the mainnet is the constant, it is empty,
+        // and what `mining_refusal` says is about the founder key alone
+        // (nothing, with the key set).
+        let listed = genesis_blockers(ChainId::ObenBlockMainnet);
+        assert_eq!(listed, OBB_MAINNET_GENESIS_BLOCKERS);
+        assert!(listed.is_empty(), "an entry added to the list is added to this test and to the two pins");
+        let now = mining_refusal(ChainId::ObenBlockMainnet, false);
+        assert_eq!(now.is_some(), vesting::founder_key_pending(ChainId::ObenBlockMainnet));
+        assert!(now.is_none_or(|w| !w.contains("OBB_MAINNET_GENESIS_BLOCKERS")));
         // Not touched: a rehearsal of the search, and every other network.
         assert_eq!(mining_refusal(ChainId::ObenBlockMainnet, true), None);
         for id in ChainId::ALL {
@@ -697,7 +721,9 @@ mod tests {
     #[test]
     fn the_open_blockers_of_the_mainnet_genesis_are_these() {
         let names: Vec<&str> = OBB_MAINNET_GENESIS_BLOCKERS.iter().map(|b| b.name).collect();
-        assert_eq!(names, ["growth-cap-floor", "activation-mechanism"]);
+        // Empty since 2026-12-23 (the launch decision; docs/OBENBLOCK-GENESIS.md,
+        // "Open blockers", says how each entry was closed).
+        assert_eq!(names, [] as [&str; 0]);
         for (i, b) in OBB_MAINNET_GENESIS_BLOCKERS.iter().enumerate() {
             // A name is a short lower-case slug, used once.
             assert!(!b.name.is_empty() && b.name.len() <= 32

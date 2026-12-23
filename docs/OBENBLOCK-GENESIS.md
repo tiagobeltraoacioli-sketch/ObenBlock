@@ -179,12 +179,8 @@ the list is not empty:
 A rehearsal of the search (`--rehearsal`), regtest and any test network are
 not concerned. A node is refused as before by the launch placeholder alone.
 
-The open entries on 2026-12-23:
-
-| Name | What is missing |
-|---|---|
-| `growth-cap-floor` | the growth-cap floor of the confirmations design is not in the rules |
-| `activation-mechanism` | the activation mechanism for later rule changes (OBIP-1) is not in the node |
+No entry is open: the list is empty since 2026-12-23, and nothing refuses
+the search of the mainnet genesis any more.
 
 Closed:
 
@@ -203,8 +199,8 @@ Closed:
   designs were made; the first concluded that implementation should not
   start as written, the designs were revised, and the second accepted the
   revised mechanism on conditions. The genesis takes from them only the
-  small changes of this round: the fee base, the growth floor and the two
-  activation provisions.
+  small changes of this round: the fee base and the growth floor (the two
+  activation provisions were left out, see `activation-mechanism` below).
 - `handoff-rule`: the genesis changes nothing in the handoff of witness
   sets. Two conflicting votes by one key under one configuration are
   evidence, as before; a pair under the two configurations of a handoff is
@@ -218,6 +214,19 @@ Closed:
   (30 threads, a node and one witness share thread beside it), four mining
   hosts. Difficulty 11.51: a 30-second block at block 1. The genesis
   header itself stays at the pow limit.
+- `growth-cap-floor`: the genesis rule is the running minimum since block 0
+  at 1/64 of an epoch, and block 1 prices epoch 0 (commit ad053fc, with the
+  vectors of the design's author). The independent conformance review of
+  that commit was in progress when the owner ordered the launch on
+  2026-12-23, and the entry was closed on the owner's decision.
+- `activation-mechanism`: the activation mechanism is specified and
+  modelled, and is not in the node. The genesis carries no provision for
+  it: the two provisions built and reviewed on branch
+  `obenblock/hooks-20261223` (the firm vote signing the rule-set
+  identifier, and the bytes after the coinbase commitment left unread)
+  were left out when the owner ordered the launch on 2026-12-23. The
+  mechanism, the vote binding included, is the first proposal, and is
+  adopted by the nodes that install it (ruled 2026-12-22 and 2026-12-23).
 
 An entry is removed in the commit that closes it, together with its line in
 the tests that pin the list (`the_open_blockers_of_the_mainnet_genesis_are_these`
@@ -225,6 +234,8 @@ in `core/genesis.rs`, `OPEN_MAINNET_GENESIS_BLOCKERS` in
 `node/tests/obb_founder_vesting.rs`, `GenesisBlockers.NAMES` in the kit
 test) and its row here. Emptying the list is therefore a change in three
 tests, which a reviewer sees; the list is not a switch a release can flip.
+It was emptied on 2026-12-23, in the commit that closed the last two
+entries.
 
 ## Rules from height 0
 
