@@ -468,20 +468,8 @@ pub struct GenesisBlocker {
 /// network and a `--rehearsal` of the search are not concerned.
 pub const OBB_MAINNET_GENESIS_BLOCKERS: &[GenesisBlocker] = &[
     GenesisBlocker {
-        name: "base-fee-rule-r0",
-        reason: "the base fee rule R0 (the value sent to others is the net gain per script) is not in the rules",
-    },
-    GenesisBlocker {
-        name: "bridge-vault-set",
-        reason: "the bridge vault set and its exit fee rule are not in the rules, and the genesis does not commit to the set",
-    },
-    GenesisBlocker {
         name: "growth-cap-floor",
         reason: "the growth-cap floor of the confirmations design is not in the rules",
-    },
-    GenesisBlocker {
-        name: "handoff-rule",
-        reason: "the handoff rule of the confirmations design is not in the rules",
     },
     GenesisBlocker {
         name: "activation-mechanism",
@@ -490,14 +478,6 @@ pub const OBB_MAINNET_GENESIS_BLOCKERS: &[GenesisBlocker] = &[
     GenesisBlocker {
         name: "mainnet-launch-bits",
         reason: "the mainnet launch bits are still sized for 1 EH/s, not for the hashrate present at block zero",
-    },
-    GenesisBlocker {
-        name: "owner-keycheck",
-        reason: "the owner's offline keycheck of the founder keystore on the final binary is not recorded",
-    },
-    GenesisBlocker {
-        name: "second-design-review",
-        reason: "the second review pass of the designs is not done",
     },
 ];
 
@@ -721,16 +701,7 @@ mod tests {
     #[test]
     fn the_open_blockers_of_the_mainnet_genesis_are_these() {
         let names: Vec<&str> = OBB_MAINNET_GENESIS_BLOCKERS.iter().map(|b| b.name).collect();
-        assert_eq!(names, [
-            "base-fee-rule-r0",
-            "bridge-vault-set",
-            "growth-cap-floor",
-            "handoff-rule",
-            "activation-mechanism",
-            "mainnet-launch-bits",
-            "owner-keycheck",
-            "second-design-review",
-        ]);
+        assert_eq!(names, ["growth-cap-floor", "activation-mechanism", "mainnet-launch-bits"]);
         for (i, b) in OBB_MAINNET_GENESIS_BLOCKERS.iter().enumerate() {
             // A name is a short lower-case slug, used once.
             assert!(!b.name.is_empty() && b.name.len() <= 32

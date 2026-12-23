@@ -308,8 +308,7 @@ class GenesisBlockers(unittest.TestCase):
     blocker of the mainnet genesis, the genesis step stops on this machine,
     before any host is contacted, and the host script stops before the
     search. ssh, scp and rsync are stand-ins that record their arguments."""
-    NAMES = ["base-fee-rule-r0", "bridge-vault-set", "growth-cap-floor", "handoff-rule", "activation-mechanism",
-             "mainnet-launch-bits", "owner-keycheck", "second-design-review"]
+    NAMES = ["growth-cap-floor", "activation-mechanism", "mainnet-launch-bits"]
 
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp())
@@ -356,13 +355,13 @@ class GenesisBlockers(unittest.TestCase):
     def test_the_tree_lists_its_open_blockers(self):
         entries = genesis_blockers.blockers(REPO)
         self.assertEqual([n for n, _ in entries], self.NAMES)
-        self.assertEqual(genesis_blockers.status(REPO), "open 8: " + ", ".join(self.NAMES))
+        self.assertEqual(genesis_blockers.status(REPO), "open 3: " + ", ".join(self.NAMES))
         for name, reason in entries:
             self.assertTrue(20 <= len(reason) <= 160 and "\n" not in reason, name)
         # The same names, in the same order, as the two Rust tests pin.
         pin = re.search(r"const OPEN_MAINNET_GENESIS_BLOCKERS: \[&str; (\d+)\] = \[(.*?)\];",
                         rd(os.path.join(REPO, "node/tests/obb_founder_vesting.rs")), re.S)
-        self.assertEqual((int(pin.group(1)), re.findall(r'"([a-z0-9-]+)"', pin.group(2))), (8, self.NAMES))
+        self.assertEqual((int(pin.group(1)), re.findall(r'"([a-z0-9-]+)"', pin.group(2))), (3, self.NAMES))
         unit = re.search(r"fn the_open_blockers_of_the_mainnet_genesis_are_these\(\) \{.*?assert_eq!\(names, \[(.*?)\]\);",
                          rd(os.path.join(REPO, genesis_blockers.GENESIS_RS)), re.S)
         self.assertEqual(re.findall(r'"([a-z0-9-]+)"', unit.group(1)), self.NAMES)
@@ -395,10 +394,10 @@ class GenesisBlockers(unittest.TestCase):
             genesis_blockers.status(self.src)
         # One entry in the tree's own form is read.
         wr(self.rs(), good.replace(head, head + "\n    " + entry, 1))
-        self.assertEqual(genesis_blockers.status(self.src), "open 9: x-one, " + ", ".join(self.NAMES))
+        self.assertEqual(genesis_blockers.status(self.src), "open 4: x-one, " + ", ".join(self.NAMES))
         tool = os.path.join(KIT, "lib/genesis_blockers.py")
         run = lambda *a: subprocess.run([sys.executable, "-I", tool, *a], capture_output=True, text=True)  # noqa: E731
-        self.assertEqual(run("status", self.src).stdout.strip(), "open 9: x-one, " + ", ".join(self.NAMES))
+        self.assertEqual(run("status", self.src).stdout.strip(), "open 4: x-one, " + ", ".join(self.NAMES))
         missing = run("status", os.path.join(self.tmp, "nowhere"))
         self.assertEqual((missing.returncode, missing.stdout), (2, ""))
         self.assertIn("refused", missing.stderr)
@@ -410,7 +409,7 @@ class GenesisBlockers(unittest.TestCase):
         for args in ((), ("--yes",)):
             out = self.genesis_step(*args)
             self.assertEqual(out.returncode, 2, out.stderr)
-            self.assertIn("the mainnet genesis has open blockers in SRC_DIR (open 8: ", out.stderr)
+            self.assertIn("the mainnet genesis has open blockers in SRC_DIR (open 3: ", out.stderr)
             for name in self.NAMES:
                 self.assertIn(name, out.stderr)
             self.assertIn("'genesis --rehearsal' runs", out.stderr)

@@ -179,18 +179,40 @@ the list is not empty:
 A rehearsal of the search (`--rehearsal`), regtest and any test network are
 not concerned. A node is refused as before by the launch placeholder alone.
 
-The entries on 2026-12-22:
+The open entries on 2026-12-23:
 
 | Name | What is missing |
 |---|---|
-| `base-fee-rule-r0` | the base fee rule R0 (the value sent to others is the net gain per script) is not in the rules |
-| `bridge-vault-set` | the bridge vault set and its exit fee rule are not in the rules, and the genesis does not commit to the set |
 | `growth-cap-floor` | the growth-cap floor of the confirmations design is not in the rules |
-| `handoff-rule` | the handoff rule of the confirmations design is not in the rules |
 | `activation-mechanism` | the activation mechanism for later rule changes (OBIP-1) is not in the node |
 | `mainnet-launch-bits` | the mainnet launch bits are still sized for 1 EH/s, not for the hashrate present at block zero |
-| `owner-keycheck` | the owner's offline `keycheck` of the founder keystore on the final binary is not recorded |
-| `second-design-review` | the second review pass of the designs is not done |
+
+Closed:
+
+- `base-fee-rule-r0`: the rule is in the tree since a76b83c (the fee base is
+  the net gain per script, decided by one function) and its independent
+  review passed on 2026-12-23 with no finding of medium severity or above.
+- `owner-keycheck`: the keycheck was run offline by the holder of the
+  founder key on 2026-12-23 with a build of the tree of a76b83c, and the
+  stored key matches the address of the ledger.
+- `bridge-vault-set`: not part of the genesis. The genesis commits to no
+  bridge vault set and carries no exit fee rule; a vault after the genesis
+  is an ordinary policy script and pays the ordinary fee in both
+  directions; a vault set recognized by the rules, or another fee for it,
+  is a rule change through the activation count.
+- `second-design-review`: done on 2026-12-22. Two review passes of the
+  designs were made; the first concluded that implementation should not
+  start as written, the designs were revised, and the second accepted the
+  revised mechanism on conditions. The genesis takes from them only the
+  small changes of this round: the fee base, the growth floor and the two
+  activation provisions.
+- `handoff-rule`: the genesis changes nothing in the handoff of witness
+  sets. Two conflicting votes by one key under one configuration are
+  evidence, as before; a pair under the two configurations of a handoff is
+  not admissible evidence at the genesis. That, one handoff step per
+  finalization and a bound on the weight leaving at one handoff are
+  proposals for after the genesis; the limit is stated in
+  `docs/DESIGN-obenblock-poci.md`.
 
 An entry is removed in the commit that closes it, together with its line in
 the tests that pin the list (`the_open_blockers_of_the_mainnet_genesis_are_these`
