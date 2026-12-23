@@ -146,9 +146,9 @@ def ledger() -> dict:
 
 
 NETWORKS = {
-    # LAUNCH PLACEHOLDER: at launch add "timestamp", "version" and "nonce"
-    # (the constants gnb-mine-genesis printed) and run --write.
-    "mainnet": {"bits": o.POW_LIMIT_BITS},
+    # LAUNCHED: the constants gnb-mine-genesis printed at launch.
+    "mainnet": {"bits": o.POW_LIMIT_BITS,
+                "timestamp": 1798015800, "version": 0x20004000, "nonce": 3866692587},
     "regtest": {"bits": o.REGTEST_POW_LIMIT_BITS,
                 "timestamp": 1_792_281_600, "version": o.BLOCK_VERSION, "nonce": 4},
     # TEST NETWORK GENESIS PLACEHOLDER: as mainnet's, at that network's launch.

@@ -18,10 +18,10 @@ pin both.
 | chain id | `0x4F420001` | `0x4F420002` |
 | header bits | `0x1d00ffff` (pow limit, difficulty 1) | `0x207fffff` (pow limit) |
 | ASERT anchor | genesis height and time, launch bits `0x1c163d43` (1,648 MH/s, difficulty 11.51) | genesis height and time, `0x207fffff` |
-| timestamp | **set at launch** | 1,792,281,600 (2026-10-18 00:00 UTC) |
-| version | `0x20000000` + rolled BIP 320 bits, **set at launch** | `0x20000000` |
-| nonce | **set at launch** | 4 |
-| block id (display order) | **set at launch** | `5836da6a…9289b5d4` |
+| timestamp | 1798015800 | 1,792,281,600 (2026-10-18 00:00 UTC) |
+| version | `0x20004000` | `0x20000000` |
+| nonce | 3866692587 | 4 |
+| block id (display order) | `00000000ed33bedd2e02390db36fd902628fcb0a1e9acb601701aad5f19de4f3` | `5836da6a…9289b5d4` |
 
 A mainnet genesis was mined and launched on 2026-10-25 (timestamp
 1792968604, block id `000000004baf19fe…bbb8437b`). That chain was stopped on
