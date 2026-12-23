@@ -113,6 +113,12 @@ for p in $PEERS; do
 done
 case $EXPLORER in letsencrypt|none) ;; *) die "--explorer must be letsencrypt or none" ;; esac
 isnum --explorer-port "$EXPLORER_PORT"
+# Ports of another system on machines of this provider: never bound here.
+for port_arg in "--stratum-v1-port $V1_PORT" "--stratum-v2-port $V2_PORT" "--stratum-proxy-port $PROXY_PORT" "--explorer-port $EXPLORER_PORT"; do
+  case $((10#${port_arg##* })) in
+    19100|19200) die "${port_arg%% *} ${port_arg##* }: ports 19100 and 19200 belong to another system and are never bound by ObenBlock" ;;
+  esac
+done
 case $EXPLORER_AUTH in hmac|hmac+static) ;; *) die "--explorer-auth must be hmac or hmac+static" ;; esac
 case $DNS_SEED in none|default) ;; *) die "--dns-seed must be none or default" ;; esac
 [ -z "$EXPLORER_KEY" ] || [ -f "$EXPLORER_KEY" ] || die "--explorer-key $EXPLORER_KEY not found"

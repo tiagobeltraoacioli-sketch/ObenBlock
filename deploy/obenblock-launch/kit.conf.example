@@ -20,19 +20,38 @@ OWNER_ADDRESS_GNB="gnb1q52273b58c1032291d562f582c413bbf05efabcdd0df82055"
 # Empty: the genesis step uses the moment it runs (date -u +%s).
 LAUNCH_TS=""
 
-# The three mainnet hosts. KEY_HOSTS log in with SSH_KEY; PW_HOSTS log in
-# with the password on the 'senha:' line of PW_FILE (expect, ssh -tt; no key
-# is ever installed on them). Every host runs the same services; each
-# node's peers are the other two.
-HOSTS="136.244.93.186 209.250.236.240 152.236.5.112"
-KEY_HOSTS="136.244.93.186 209.250.236.240"
-PW_HOSTS="152.236.5.112"
+# The six mainnet hosts, all key hosts: they log in with SSH_KEY (a private
+# key on this machine, for example ~/.ssh/<key>). Every host runs a node
+# that accepts inbound peers on P2P port 18110 from anyone; the RPC (18210)
+# and the metrics (18310) listen on 127.0.0.1 on every host; each node's
+# fixed peers are the other five. The roles (lists further down):
+#
+#   45.77.142.123   build host, CPU miner, witness
+#   140.82.35.231   CPU miner, witness
+#   45.77.67.52     CPU miner, witness
+#   80.240.16.185   CPU miner, witness
+#   199.247.22.8    public front: explorer API, Stratum for outside miners;
+#                   no CPU miner, no witness key
+#   45.77.67.251    public front: the same
+#
+# Four witnesses of equal weight: finality needs three of them, so it
+# survives one of the four being down. No witness key sits on a host that
+# serves HTTP. PW_HOSTS (hosts that accept only a password, which expect
+# reads from PW_FILE) is empty on this layout.
+#
+# The kit refuses, in every step, a host or a port of another system
+# (lib/common.sh, KIT_REFUSED_HOST_DIGESTS and KIT_REFUSED_PORTS: ports
+# 19100 and 19200 are never bound, and a host with a listener on one of
+# them is left untouched).
+HOSTS="45.77.142.123 140.82.35.231 45.77.67.52 80.240.16.185 199.247.22.8 45.77.67.251"
+KEY_HOSTS="45.77.142.123 140.82.35.231 45.77.67.52 80.240.16.185 199.247.22.8 45.77.67.251"
+PW_HOSTS=""
 SSH_USER="ubuntu"
-SSH_KEY="$HOME/.ssh/edgevana_fleet_g4"
-PW_FILE="$HOME/Desktop/gnb-servidor-teste-152.txt"
+SSH_KEY="LAUNCH-PLACEHOLDER"
+PW_FILE=""
 
 # Where the genesis is mined and the release binaries are built (a KEY_HOST).
-BUILD_HOST="136.244.93.186"
+BUILD_HOST="45.77.142.123"
 BUILD_DIR="obenblock-launch"
 BUILD_JOBS="28"
 
@@ -53,7 +72,7 @@ STRATUM_V2_PORT="3334"
 
 # The CPU miner unit (obenblock-cpu-miner through the local V1 server):
 # "auto" = logical CPUs minus 2. MINER_LABEL_PREFIX + the host's dashed IP is
-# the worker label (cpu-136-244-93-186).
+# the worker label (cpu-45-77-142-123).
 MINER_THREADS="auto"
 MINER_LABEL_PREFIX="cpu"
 
@@ -65,7 +84,7 @@ MINER_LABEL_PREFIX="cpu"
 # that network's genesis.
 NETWORK="mainnet"
 
-# Roles per host. Left out, every host does everything (as before).
+# Roles per host. Left out, every host does everything.
 #   STRATUM_PUBLIC_HOSTS  the hosts whose Stratum ports are open to outside
 #                         miners. On the others the servers listen on
 #                         127.0.0.1 for the host's own CPU miner and no
@@ -75,21 +94,26 @@ NETWORK="mainnet"
 #   EXPLORER_HOSTS        the hosts that serve the public explorer API: the
 #                         only origins the site step writes, the only hosts
 #                         that get a certificate.
-# Example, six hosts with one front host (the last): five witness hosts with
-# Stratum closed, the front host with Stratum and the explorer and no miner:
-#   STRATUM_PUBLIC_HOSTS="45.77.67.251"
-#   MINER_OFF_HOSTS="45.77.67.251"
-#   EXPLORER_HOSTS="45.77.67.251"
+#   WITNESS_OFF_HOSTS     the hosts that hold no witness key and run no
+#                         witness duty.
+# The mainnet layout: four mining witness hosts with Stratum closed, two
+# public front hosts with Stratum and the explorer and neither a miner nor a
+# witness key.
+STRATUM_PUBLIC_HOSTS="199.247.22.8 45.77.67.251"
+MINER_OFF_HOSTS="199.247.22.8 45.77.67.251"
+EXPLORER_HOSTS="199.247.22.8 45.77.67.251"
+WITNESS_OFF_HOSTS="199.247.22.8 45.77.67.251"
 
 # The node's own --mine as well (off: the miner unit is ~8x faster per
 # thread, AVX-512/AVX2 kernels, and mines the same stratum path as the
 # ASICs; both on would only compete for the same cores).
 NODE_MINE="off"
 
-# PoWit witness duty on every host (PoCI finality: the configuration that
-# enters into force at launch_height 3,600 is the share work of witness keys
-# in the first 4 epochs; with no witness there is no finality). A KES key is
-# generated on each host at deploy and never leaves it.
+# PoWit witness duty on every host that is not in WITNESS_OFF_HOSTS (PoCI
+# finality: the configuration that enters into force at launch_height 3,600
+# is the share work of witness keys in the first 4 epochs; with no witness
+# there is no finality). A KES key is generated on each witness host at
+# deploy and never leaves it.
 WITNESS="on"
 WITNESS_SHARE_THREADS="1"
 
@@ -110,7 +134,7 @@ STRATUM_PROXY_PORT="3335"
 # list https://<name>:2087 (the site step writes it).
 EXPLORER_TLS="letsencrypt"
 EXPLORER_PORT="2087"
-EXPLORER_NAMES="136.244.93.186=node1.obenblock.xyz 209.250.236.240=node2.obenblock.xyz 152.236.5.112=node3.obenblock.xyz"
+EXPLORER_NAMES="199.247.22.8=node1.obenblock.xyz 45.77.67.251=node2.obenblock.xyz"
 EXPLORER_ZONE="obenblock.xyz"
 # Also put the host's sslip.io name on its certificate (the Worker's
 # OBB_FALLBACK_ORIGINS during the move to the in-zone names).

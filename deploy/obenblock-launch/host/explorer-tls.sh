@@ -5,7 +5,7 @@
 #
 # <hostname> is the origin the obenblock.xyz Worker calls: a DNS-only A
 # record in the owner's zone (node1.obenblock.xyz, preferred) or the host's
-# sslip.io name (136-244-93-186.sslip.io, fallback). Workers cannot fetch
+# sslip.io name (192-0-2-1.sslip.io, fallback). Workers cannot fetch
 # bare IPs. Second names (the sslip.io name while the Worker still has it in
 # OBB_FALLBACK_ORIGINS) go on the same certificate. Every name must already
 # resolve to an address of this host.

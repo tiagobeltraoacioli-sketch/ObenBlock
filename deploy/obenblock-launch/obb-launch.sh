@@ -113,12 +113,13 @@ step_preflight() {
   if [ "$NETWORK" = testnet ]; then
     kit_log "test network genesis in source: $(kit_testnet_genesis "$SRC_DIR")"
   fi
-  kit_log "roles: Stratum open on [${STRATUM_PUBLIC_HOSTS:-none}]; CPU miner off on [${MINER_OFF_HOSTS:-none}]; explorer on [${EXPLORER_HOSTS:-none}]"
+  kit_log "roles: Stratum open on [${STRATUM_PUBLIC_HOSTS:-none}]; CPU miner off on [${MINER_OFF_HOSTS:-none}]; explorer on [${EXPLORER_HOSTS:-none}]; witness off on [${WITNESS_OFF_HOSTS:-none}]"
   kit_log "owner: $OWNER_ADDRESS${OWNER_ADDRESS_GNB:+ (GnB form $OWNER_ADDRESS_GNB)}"
   [ -f "$SSH_KEY" ] || kit_die "SSH key $SSH_KEY not found"
+  local other="" seen
   for h in $HOSTS; do
     kit_log "== $h"
-    kit_run "$h" 'echo "host=$(hostname) nproc=$(nproc) mem_gb=$(free -g | awk "/^Mem:/{print \$2}") disk_free=$(df -h / | awk "NR==2{print \$4}")"
+    seen=$(kit_run "$h" 'echo "host=$(hostname) nproc=$(nproc) mem_gb=$(free -g | awk "/^Mem:/{print \$2}") disk_free=$(df -h / | awk "NR==2{print \$4}")"
 echo "cpu: $(lscpu | sed -n "s/^Model name: *//p") avx2=$(grep -c -m1 " avx2 " /proc/cpuinfo) avx512f=$(grep -c -m1 " avx512f " /proc/cpuinfo) sha_ni=$(grep -c -m1 " sha_ni " /proc/cpuinfo)"
 sudo -n true 2>/dev/null && echo "sudo=passwordless" || { sudo -v && echo "sudo=password-ok"; }
 echo "gnb-node=$(systemctl is-active gnb-node 2>/dev/null) enabled=$(systemctl is-enabled gnb-node 2>/dev/null)"
@@ -126,10 +127,14 @@ echo "bloch-active-units=$(systemctl list-units --type=service --state=active --
 echo "obenblock-node=$(systemctl is-active obenblock-node 2>/dev/null)"
 echo "gnb-processes=$(pgrep -c -x gnb || true) obenblock-processes=$(pgrep -c -x obenblock || true)"
 for p in 80 '"$KIT_P2P_PORT $KIT_RPC_PORT $KIT_METRICS_PORT"' 3333 3334 3335 2087; do o=$(sudo ss -ltnpH "sport = :$p" | head -1); [ -n "$o" ] && echo "port $p in use: $o"; done
+for p in '"$KIT_REFUSED_PORTS"'; do o=$(sudo ss -ltnH "sport = :$p" | head -1); [ -n "$o" ] && echo "OTHER-SYSTEM port $p has a listener: $o"; done
 echo "ufw: $(sudo ufw status | head -1)"
 command -v python3 >/dev/null && echo "python3=$(python3 --version 2>&1)" || echo "python3=MISSING"
-ls -d /opt/obenblock /var/lib/obenblock /etc/obenblock 2>/dev/null | sed "s/^/existing: /" || true' | tr -d '\r'
+ls -d /opt/obenblock /var/lib/obenblock /etc/obenblock 2>/dev/null | sed "s/^/existing: /" || true' | tr -d '\r')
+    printf '%s\n' "$seen"
+    case $seen in *"OTHER-SYSTEM port"*) other="${other:+$other }$h" ;; esac
   done
+  [ -z "$other" ] || kit_die "refused: another system listens on port 19100 or 19200 on [$other]. This kit installs nothing on such a host; take it out of HOSTS"
   kit_log "preflight done (read-only)"
 }
 
@@ -374,7 +379,7 @@ step_deploy() {
     kit_run "$h" "rm -rf /tmp/obenblock-kit && mkdir -m 700 /tmp/obenblock-kit"
     kit_put "$h" "$tarball" "/tmp/obenblock-kit/"
     kit_put "$h" "$key" "/tmp/obenblock-kit/explorer-api.key"
-    kit_run "$h" "cd /tmp/obenblock-kit && ${precheck}tar -xzf $name.tar.gz && sudo bash $name/host/install.sh --release /tmp/obenblock-kit/$name --owner $OWNER_ADDRESS --peers '$(kit_peers_for "$h")' --miner-label $(kit_miner_label "$h") --miner-threads $MINER_THREADS --stratum-v1-port $STRATUM_V1_PORT --stratum-v2-port $STRATUM_V2_PORT --witness $WITNESS --share-threads $WITNESS_SHARE_THREADS --node-mine $NODE_MINE --stratum-proxy $STRATUM_PROXY --stratum-proxy-port $STRATUM_PROXY_PORT --network $NETWORK --stratum-public $(kit_stratum_public "$h") --miner $(kit_miner "$h") --explorer $(kit_explorer_for "$h") --explorer-port $EXPLORER_PORT --explorer-key /tmp/obenblock-kit/explorer-api.key --explorer-auth ${EXPLORER_AUTH:-hmac+static} --dns-seed $DNS_SEED; rc=\$?; rm -f /tmp/obenblock-kit/explorer-api.key; exit \$rc" | tr -d '\r'
+    kit_run "$h" "$(kit_remote_other_system_guard)cd /tmp/obenblock-kit && ${precheck}tar -xzf $name.tar.gz && sudo bash $name/host/install.sh --release /tmp/obenblock-kit/$name --owner $OWNER_ADDRESS --peers '$(kit_peers_for "$h")' --miner-label $(kit_miner_label "$h") --miner-threads $MINER_THREADS --stratum-v1-port $STRATUM_V1_PORT --stratum-v2-port $STRATUM_V2_PORT --witness $(kit_witness "$h") --share-threads $WITNESS_SHARE_THREADS --node-mine $NODE_MINE --stratum-proxy $STRATUM_PROXY --stratum-proxy-port $STRATUM_PROXY_PORT --network $NETWORK --stratum-public $(kit_stratum_public "$h") --miner $(kit_miner "$h") --explorer $(kit_explorer_for "$h") --explorer-port $EXPLORER_PORT --explorer-key /tmp/obenblock-kit/explorer-api.key --explorer-auth ${EXPLORER_AUTH:-hmac+static} --dns-seed $DNS_SEED; rc=\$?; rm -f /tmp/obenblock-kit/explorer-api.key; exit \$rc" | tr -d '\r'
     # An upgrade or a new env file takes effect only on a restart: the units
     # that run are restarted on the new release, node first (one host at a
     # time, so the other two keep the network up). Before the launch nothing
@@ -470,9 +475,13 @@ step_verify() {
   # With a host whose Stratum is closed, it is told which hosts are open
   # (the others must listen on 127.0.0.1 only).
   [ "$STRATUM_PUBLIC_HOSTS" = "$HOSTS" ] || stratum_hosts=$(printf '%s' "$STRATUM_PUBLIC_HOSTS" | tr ' ' ',')
+  # With a host that holds no witness key, it is told which hosts run the
+  # duty (the others must run none).
+  local witness_hosts=""
+  [ -z "$WITNESS_OFF_HOSTS" ] || witness_hosts=$(kit_witness_hosts)
   python3 -I "$KIT_DIR/lib/verify_summary.py" --network "$NETWORK" ${genesis_raw:+--genesis "$genesis_raw"} \
     ${miner_hosts:+--miner-hosts "$miner_hosts"} ${stratum_hosts:+--stratum-public-hosts "$stratum_hosts"} \
-    --miner-threads "$MINER_THREADS" --node-mine "$NODE_MINE" --witness "$WITNESS" "${files[@]}" \
+    --miner-threads "$MINER_THREADS" --node-mine "$NODE_MINE" --witness "$WITNESS" ${witness_hosts:+--witness-hosts "$witness_hosts"} "${files[@]}" \
     > "$STATE_DIR/logs/verify-last.txt" || rc=$?
   cat "$STATE_DIR/logs/verify-last.txt"
   # The V2 authority keys the nodes report, kept for the runbook and the site step.

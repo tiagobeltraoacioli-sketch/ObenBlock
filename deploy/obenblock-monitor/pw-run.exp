@@ -1,5 +1,5 @@
 #!/usr/bin/expect -f
-# Password login for the monitor on hosts that refuse keys (152.236.5.112).
+# Password login for the monitor on hosts that refuse keys.
 #
 #   pw-run.exp <user@host> <password-file> <command>
 #

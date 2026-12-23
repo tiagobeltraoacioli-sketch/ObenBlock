@@ -28,7 +28,7 @@
  "proc_name": "obenblock",
  "processes": [
   {
-   "args": "/opt/obenblock/current/obenblock --chain obenblock --data-dir /var/lib/obenblock --carryover-snapshot /etc/obenblock/carryover.bin --listen /ip4/0.0.0.0/tcp/18110 --rpc-port 18210 --archive --mine --miner-address LAUNCH-PLACEHOLDER-obb1-address --mine-threads 27 --no-default-dns-seed --peer /ip4/209.250.236.240/tcp/18110",
+   "args": "/opt/obenblock/current/obenblock --chain obenblock --data-dir /var/lib/obenblock --carryover-snapshot /etc/obenblock/carryover.bin --listen /ip4/0.0.0.0/tcp/18110 --rpc-port 18210 --archive --mine --miner-address LAUNCH-PLACEHOLDER-obb1-address --mine-threads 27 --no-default-dns-seed --peer /ip4/192.0.2.3/tcp/18110",
    "etime": "1-02:03:04",
    "etimes": 93784,
    "pcpu": 187.5,
@@ -216,13 +216,13 @@
    "peer_count": 2,
    "peers": [
     {
-     "address": "/ip4/209.250.236.240/tcp/18110/p2p/12D3KooWSyntheticPeerB",
-     "ip": "209.250.236.240",
+     "address": "/ip4/192.0.2.3/tcp/18110/p2p/12D3KooWSyntheticPeerB",
+     "ip": "192.0.2.3",
      "peer_id": "12D3KooWSyntheticPeerB"
     },
     {
-     "address": "/ip4/152.236.5.112/tcp/18110/p2p/12D3KooWSyntheticPeerC",
-     "ip": "152.236.5.112",
+     "address": "/ip4/192.0.2.2/tcp/18110/p2p/12D3KooWSyntheticPeerC",
+     "ip": "192.0.2.2",
      "peer_id": "12D3KooWSyntheticPeerC"
     }
    ]

@@ -136,7 +136,7 @@ head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$W/explorer-api.key"
 chmod 600 "$W/explorer-api.key"
 t0=$(date +%s)
 bash "$REL/host/install.sh" --release "$REL" --owner "$OWNER" \
-  --peers "/ip4/209.250.236.240/tcp/18110 /ip4/152.236.5.112/tcp/18110" --miner-label cpu-136-244-93-186 \
+  --peers "/ip4/192.0.2.3/tcp/18110 /ip4/192.0.2.2/tcp/18110" --miner-label cpu-192-0-2-1 \
   --witness on --explorer letsencrypt --explorer-port 2087 --explorer-key "$W/explorer-api.key" --root "$W/stage"
 echo "install (with witnesskeygen) took $(( $(date +%s) - t0 )) s"
 (cd "$W/stage" && find . -type f -o -type l | LC_ALL=C sort | grep -v '/releases/.*/' ) | sed 's/^/  /'
@@ -150,7 +150,7 @@ echo "-- witness drop-in: $(tr '\n' ' ' < "$W/stage/etc/systemd/system/obenblock
 echo "-- the CPU miner command line (on a 32-thread host: 30 threads):"
 (set -a; . "$W/stage/etc/obenblock/miner.env"; set +a; OBB_LAUNCH_PRINT=1 OBB_RELEASE_DIR=$REL sh "$REL/obenblock-miner-launch") | sed 's/^/  /'
 grep -q '^OBB_PAYOUT_ADDRESS='"$OWNER"'$' "$W/stage/etc/obenblock/obenblock.env"
-grep -q "^OBB_MINER_USER=$OWNER.cpu-136-244-93-186$" "$W/stage/etc/obenblock/miner.env"
+grep -q "^OBB_MINER_USER=$OWNER.cpu-192-0-2-1$" "$W/stage/etc/obenblock/miner.env"
 if command -v systemd-analyze >/dev/null; then
   for u in "$W"/stage/etc/systemd/system/*.service; do
     printf '  %s: ' "$(basename "$u")"
@@ -307,8 +307,8 @@ k1=$(python3 -c "import json; print(json.load(open('$W/regtest-n1/stratum-v2-aut
 k2=$(python3 -c "import json; print(json.load(open('$W/regtest-n2/stratum-v2-authority.json'))['public_b58'])")
 k3=$(python3 -c "import json; print(json.load(open('$W/regtest-n3/stratum-v2-authority.json'))['public_b58'])")
 python3 -I "$KIT/lib/site_launch.py" --site "$W/site" --genesis-hash "$GENESIS_HASH" --launch-ts "$GENESIS_TIMESTAMP" \
-  --seeds "136.244.93.186 209.250.236.240 152.236.5.112" \
-  --stratum "136.244.93.186=$k1 209.250.236.240=$k2 152.236.5.112=$k3" \
+  --seeds "192.0.2.1 192.0.2.3 192.0.2.2" \
+  --stratum "192.0.2.1=$k1 192.0.2.3=$k2 192.0.2.2=$k3" \
   --release "$(basename "$REL" | sed 's/^obenblock-release-//')" --release-sha256 "$(awk '{print $1}' "$REL.tar.gz.sha256")" \
   --out "$W/site/launch.json"
 sed 's/^/  /' "$W/site/launch.json"

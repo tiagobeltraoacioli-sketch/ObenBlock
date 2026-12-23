@@ -1,6 +1,6 @@
 # ObenBlock mainnet launch runbook
 
-This runbook launches ObenBlock mainnet on three servers. Every step runs
+This runbook launches ObenBlock mainnet on six servers. Every step runs
 from the Mac, through `obb-launch.sh` in this folder. Each step prints what
 it did; the checks to make before you go on are listed after each step.
 
@@ -25,9 +25,24 @@ launch:
 
 | Host | Login | Role |
 | --- | --- | --- |
-| 136.244.93.186 | key `~/.ssh/edgevana_fleet_g4`, user `ubuntu` | build host; node, witness, Stratum V1/V2, CPU miner, explorer API |
-| 209.250.236.240 | key `~/.ssh/edgevana_fleet_g4`, user `ubuntu` | node, witness, Stratum V1/V2, CPU miner, explorer API |
-| 152.236.5.112 | password only (`senha:` line of `~/Desktop/gnb-servidor-teste-152.txt`), user `ubuntu` | node, witness, Stratum V1/V2, CPU miner, explorer API |
+| 45.77.142.123 | key `~/.ssh/<key>`, user `ubuntu` | build host; node, witness, CPU miner; Stratum on 127.0.0.1 |
+| 140.82.35.231 | key `~/.ssh/<key>`, user `ubuntu` | node, witness, CPU miner; Stratum on 127.0.0.1 |
+| 45.77.67.52 | key `~/.ssh/<key>`, user `ubuntu` | node, witness, CPU miner; Stratum on 127.0.0.1 |
+| 80.240.16.185 | key `~/.ssh/<key>`, user `ubuntu` | node, witness, CPU miner; Stratum on 127.0.0.1 |
+| 199.247.22.8 | key `~/.ssh/<key>`, user `ubuntu` | public front: node, explorer API, Stratum V1/V2 for outside miners; no CPU miner, no witness key |
+| 45.77.67.251 | key `~/.ssh/<key>`, user `ubuntu` | public front: the same |
+
+All six accept inbound peers on P2P port 18110 from anyone and are written
+as seed nodes by the `site` step. The RPC (18210) and the metrics (18310)
+listen on 127.0.0.1 on all six; the explorer API on the two front hosts is
+the only HTTP service reachable from outside (port 2087, Cloudflare's
+ranges only). Four witnesses of equal weight: finality needs three of them.
+
+The kit refuses, in every step and before any host is contacted, a
+`kit.conf` that names a host of another production system (a refusal list
+kept as digests in `lib/common.sh`) or sets one of its ports to 19100 or
+19200. `preflight` and `deploy` also stop when a host has a listener on one
+of those two ports: another system runs there, and nothing is installed.
 
 On every host:
 
@@ -67,18 +82,19 @@ release that has no `genesis_testnet=` line. So nothing can be deployed on
 the test network until its genesis is mined and the release step records it;
 the kit is ready up to that point and no further.
 
-Three lists give a host less than everything (left out: every host does
-everything, as before):
+Four lists give a host less than everything (left out: every host does
+everything):
 
 | List | Effect on the hosts named | On the others |
 | --- | --- | --- |
 | `STRATUM_PUBLIC_HOSTS` | Stratum 3333 / 3334 open in the firewall; published by the `site` step | the servers listen on 127.0.0.1 for the host's own CPU miner; no Stratum port is opened, and rules of an earlier install are removed |
 | `MINER_OFF_HOSTS` | `obenblock-cpu-miner` installed, disabled and stopped; `verify` expects no miner there | the miner runs |
 | `EXPLORER_HOSTS` | explorer API installed, certificate issued, written as an origin by the `site` step | no explorer API, no certificate, not an origin |
+| `WITNESS_OFF_HOSTS` | no witness key is generated, the node runs without the witness duty; `verify` fails if it runs one | one witness key per host, generated at deploy |
 
 A host named in a list and missing from `HOSTS` stops the kit before any
-host is contacted. The six-host layout (five witness hosts, one front host)
-is the example in `kit.conf.example`.
+host is contacted. The mainnet layout (four mining witness hosts, two public
+front hosts) is the example in `kit.conf.example`.
 
 ## The command sequence
 
@@ -109,9 +125,8 @@ rotation of step 8.
 
 ## 0. Prepare (the day before)
 
-1. The launch checkout is the worktree of `obenblock/mainnet-launch`
-   (`/Users/tiagobulhoes/worktrees/obenblock-mainnet`). Merge this kit's
-   branch into it if it is not merged yet. Note the commit.
+1. The launch checkout is a clean worktree of the launch branch on this
+   machine. Note the commit.
 2. Fill `kit.conf` (copy it from `kit.conf.example`):
    - `OWNER_ADDRESS`: already the owner's key in `obb1` form (both forms
      are recorded there);
@@ -184,7 +199,8 @@ rotation of step 8.
    ```
 
    Check for each host:
-   - `sudo=passwordless` on 136 and 209, `sudo=password-ok` on 152;
+   - `sudo=passwordless` on every host;
+   - no `OTHER-SYSTEM port` line (the step stops if there is one);
    - `gnb-node=inactive` (GnB is stopped on these hosts);
    - no `port … in use` line for 18110, 18210, 18310, 3333, 3334, 2087
      (3335 only matters with the proxy);
@@ -205,7 +221,7 @@ rotation of step 8.
 
 Type `MINE` when asked. The step:
 
-1. copies `SRC_DIR` to `136:~/obenblock-launch/src` (without `.git`,
+1. copies `SRC_DIR` to `~/obenblock-launch/src` on `BUILD_HOST` (without `.git`,
    `target/`, this kit's `state/` and `kit.conf`: no secret leaves the Mac);
 2. builds `gnb-mine-genesis` and mines the 80-byte SHA-256d header at
    `LAUNCH_TS` (ObenBlock mode: Bitcoin's root over the coinbase txid, the
@@ -365,8 +381,8 @@ authority key** (`/var/lib/obenblock/stratum-v2-authority.json`). The step
 prints, per host:
 
 ```
-STRATUM V1 on 136.244.93.186: stratum+tcp://136.244.93.186:3333
-STRATUM V2 on 136.244.93.186: stratum2+tcp://136.244.93.186:3334/<authority key>
+STRATUM V1 on 199.247.22.8: stratum+tcp://199.247.22.8:3333
+STRATUM V2 on 199.247.22.8: stratum2+tcp://199.247.22.8:3334/<authority key>
 ```
 
 and keeps the keys in `state/stratum-v2-<host>.key`. These URLs go into
@@ -596,10 +612,10 @@ provisional.
 - The node's `stratum_e2e` test `v1_submit_hashes_first_forwards_blocks_over_the_rate_and_dedups_on_the_header`
   failed twice inside the rehearsal on the loaded build host and passed
   when run alone (timing-sensitive).
-- **Three equal witnesses: one host down halts finality.** Strict PoCI
+- **Four equal witnesses: two hosts down halt finality.** Strict PoCI
   needs more than two thirds of the configuration in force (§3 of
-  `docs/DESIGN-obenblock-poci.md`): with three keys of equal weight that is
-  all three (2/3 is not enough). If one host is offline, blocks go on but
+  `docs/DESIGN-obenblock-poci.md`): with four keys of equal weight that is
+  three of them (two are 1/2). If two witness hosts are offline, blocks go on but
   nothing is finalized until it returns: wallets and exchanges wait, and
   the absent key is not pruned (a stall is not absence, §4.1). The rule is
   not changed. Operational guidance:

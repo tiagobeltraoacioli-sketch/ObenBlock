@@ -1,6 +1,6 @@
 # ObenBlock mainnet launch kit
 
-This kit launches ObenBlock mainnet on three servers, step by step from
+This kit launches ObenBlock mainnet on six servers, step by step from
 the Mac. The procedure is in [LAUNCH-RUNBOOK.md](LAUNCH-RUNBOOK.md).
 
 ```
@@ -21,7 +21,7 @@ cp kit.conf.example kit.conf
 ./obb-launch.sh explorer-auth hmac
 ```
 
-Each host runs the node (peers = the other two, P2P 18110, RPC 18210 on
+Each host runs the node (peers = the other five, P2P 18110, RPC 18210 on
 loopback with an API key, built-in Stratum V1 3333 and V2 3334, PoWit
 witness), `obenblock-cpu-miner` through the local V1 server (logical CPUs −
 2 threads, payout = the owner's address) and the explorer API (TLS on 2087

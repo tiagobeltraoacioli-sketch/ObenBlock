@@ -482,7 +482,7 @@ class Launchers(unittest.TestCase):
         return subprocess.run(["sh", os.path.join(KIT, script)], env=base, capture_output=True, text=True)
 
     def mainnet_env(self, **over):
-        env = {"OBB_PAYOUT_ADDRESS": OWNER, "OBB_PEERS": "/ip4/209.250.236.240/tcp/18110 /ip4/152.236.5.112/tcp/18110",
+        env = {"OBB_PAYOUT_ADDRESS": OWNER, "OBB_PEERS": "/ip4/192.0.2.3/tcp/18110 /ip4/192.0.2.2/tcp/18110",
                "OBB_RPC_KEY_FILE": "/etc/obenblock/rpc.key", "OBB_STRATUM": "on", "OBB_STRATUM_V1_PORT": "3333",
                "OBB_STRATUM_V2": "on", "OBB_STRATUM_V2_PORT": "3334",
                "OBB_STRATUM_V2_KEY": "/var/lib/obenblock/stratum-v2-authority.json", "OBB_NODE_MINE": "off",
@@ -533,7 +533,7 @@ class Launchers(unittest.TestCase):
         self.assertIn(f"--witness-key {__file__} --witness-password-file /etc/obenblock/witness.pw --witness-payout {OWNER} --share-threads 1", joined)
         self.assertIn("--metrics --metrics-addr 127.0.0.1 --metrics-port 18310", joined)
         self.assertNotIn("--mine", args, "the CPU miner unit mines, not the node")
-        self.assertIn("--peer /ip4/209.250.236.240/tcp/18110 --peer /ip4/152.236.5.112/tcp/18110", joined)
+        self.assertIn("--peer /ip4/192.0.2.3/tcp/18110 --peer /ip4/192.0.2.2/tcp/18110", joined)
         self.assertIn("--no-default-dns-seed", args)
         self.assertNotIn("--rpc-public", args)
 
@@ -579,11 +579,11 @@ class Launchers(unittest.TestCase):
         return self.launch("host/obenblock-miner-launch", OBB_RELEASE_DIR=tmp, **env)
 
     def test_miner_launcher(self):
-        p = self.miner(OBB_MINER_URL="stratum+tcp://127.0.0.1:3333", OBB_MINER_USER=f"{OWNER}.cpu-136-244-93-186",
+        p = self.miner(OBB_MINER_URL="stratum+tcp://127.0.0.1:3333", OBB_MINER_USER=f"{OWNER}.cpu-192-0-2-1",
                        OBB_MINER_THREADS="auto")
         self.assertEqual(p.returncode, 0, p.stderr)
         t = max(1, os.cpu_count() - 2)
-        self.assertTrue(p.stdout.endswith(f"-o stratum+tcp://127.0.0.1:3333 -u {OWNER}.cpu-136-244-93-186 -p d={t * 0.03:.4f} "
+        self.assertTrue(p.stdout.endswith(f"-o stratum+tcp://127.0.0.1:3333 -u {OWNER}.cpu-192-0-2-1 -p d={t * 0.03:.4f} "
                                           f"-t {t}\n"), p.stdout)
         p = self.miner(OBB_MINER_USER=f"{OWNER}.x", OBB_MINER_THREADS="3", OBB_MINER_KERNEL="avx512", OBB_MINER_START_DIFF="2.5")
         self.assertIn("-p d=2.5 -t 3 --kernel avx512", p.stdout)
@@ -649,8 +649,8 @@ class InstallStaged(unittest.TestCase):
 
     def install(self, rel, stage, *extra, owner=OWNER):
         return subprocess.run(["bash", os.path.join(KIT, "host/install.sh"), "--release", rel, "--owner", owner,
-                               "--peers", "/ip4/209.250.236.240/tcp/18110 /ip4/152.236.5.112/tcp/18110",
-                               "--miner-label", "cpu-136-244-93-186", "--root", stage, *extra],
+                               "--peers", "/ip4/192.0.2.3/tcp/18110 /ip4/192.0.2.2/tcp/18110",
+                               "--miner-label", "cpu-192-0-2-1", "--root", stage, *extra],
                               capture_output=True, text=True)
 
     def test_testnet_needs_its_own_genesis_and_a_test_address(self):
@@ -759,7 +759,7 @@ class InstallStaged(unittest.TestCase):
             self.assertIn("witness id 00aa11bb", p.stdout)
             etc = os.path.join(stage, "etc/obenblock")
             env = rd(os.path.join(etc, "obenblock.env"))
-            for line in (f"OBB_PAYOUT_ADDRESS={OWNER}", 'OBB_PEERS="/ip4/209.250.236.240/tcp/18110 /ip4/152.236.5.112/tcp/18110"',
+            for line in (f"OBB_PAYOUT_ADDRESS={OWNER}", 'OBB_PEERS="/ip4/192.0.2.3/tcp/18110 /ip4/192.0.2.2/tcp/18110"',
                          "OBB_NETWORK=mainnet", "OBB_STRATUM=on", "OBB_STRATUM_V1_PORT=3333", "OBB_STRATUM_V2=on",
                          "OBB_STRATUM_V2_PORT=3334", "OBB_NODE_MINE=off", "OBB_WITNESS=on",
                          "OBB_WITNESS_KEY=/var/lib/obenblock/witness/witness-key.json",
@@ -772,7 +772,7 @@ class InstallStaged(unittest.TestCase):
                           rd(os.path.join(stage, "etc/systemd/system/obenblock-node.service.d/witness.conf")))
             miner = rd(os.path.join(etc, "miner.env"))
             self.assertIn("OBB_MINER_URL=stratum+tcp://127.0.0.1:3333\n", miner)
-            self.assertIn(f"OBB_MINER_USER={OWNER}.cpu-136-244-93-186\n", miner)
+            self.assertIn(f"OBB_MINER_USER={OWNER}.cpu-192-0-2-1\n", miner)
             self.assertIn("OBB_MINER_THREADS=auto\n", miner)
             self.assertEqual(os.stat(os.path.join(etc, "rpc.key")).st_mode & 0o777, 0o640)
             self.assertRegex(rd(os.path.join(etc, "rpc.key")), r"^[0-9a-f]{64}$")
@@ -940,15 +940,15 @@ class Scripts(unittest.TestCase):
                 if f.endswith((".sh", ".py", ".md", ".service", ".exp", ".example")) or f in ("obenblock-launch", "obenblock-miner-launch", "obenblock-stratum-launch"):
                     path = os.path.join(root, f)
                     for i, line in enumerate(rd(path).splitlines(), 1):
-                        if "senha:" in line or "gnb-servidor-teste-152.txt" in line:
-                            continue  # the password file's own name and field
+                        if "senha:" in line:
+                            continue  # the field of a password file (lib/pw-ssh.exp)
                         self.assertIsNone(pt.search(line), f"{path}:{i}: {line.strip()}")
 
 
 class Verify(unittest.TestCase):
-    HOSTS = ["136.244.93.186", "209.250.236.240", "152.236.5.112"]
+    HOSTS = ["192.0.2.1", "192.0.2.3", "192.0.2.2"]
 
-    def status(self, me="136.244.93.186", tip=4000, **over):
+    def status(self, me="192.0.2.1", tip=4000, **over):
         others = [h for h in self.HOSTS if h != me]
         st = {"nproc": 32, "release_dir": "/opt/obenblock/releases/r1",
               "units": {u: {"active": "active", "enabled": "enabled"}
@@ -989,12 +989,13 @@ class Verify(unittest.TestCase):
             shutil.rmtree(tmp)
 
     def three(self, **over_by_host):
-        return [(h, self.status(h, **over_by_host.get(h.split(".")[0], {}))) for h in self.HOSTS]
+        # Keyed by the last octet of the documentation addresses.
+        return [(h, self.status(h, **over_by_host.get(h.split(".")[-1], {}))) for h in self.HOSTS]
 
     def test_ok(self):
         p = self.run_verify(self.three(), "--genesis", "aa" * 32)
         self.assertEqual(p.returncode, 0, p.stdout)
-        self.assertIn("STRATUM 136.244.93.186 v1=0.0.0.0:3333 v2=0.0.0.0:3334 key=9bXk", p.stdout)
+        self.assertIn("STRATUM 192.0.2.1 v1=0.0.0.0:3333 v2=0.0.0.0:3334 key=9bXk", p.stdout)
 
     def assert_fails(self, statuses, text, *extra):
         p = self.run_verify(statuses, *extra)
@@ -1003,22 +1004,22 @@ class Verify(unittest.TestCase):
 
     def test_split_and_sync(self):
         forked = {str(h): f"{h + 7:064x}" for h in range(3971, 4001)}
-        self.assert_fails(self.three(**{"152": {"hashes": forked}}), "CHAIN SPLIT: block ids at height 4000")
-        self.assert_fails(self.three(**{"152": {"finality": {"pin_height": 3900, "pin_hash": "e" * 64}}}),
+        self.assert_fails(self.three(**{"2": {"hashes": forked}}), "CHAIN SPLIT: block ids at height 4000")
+        self.assert_fails(self.three(**{"2": {"finality": {"pin_height": 3900, "pin_hash": "e" * 64}}}),
                           "different finalized checkpoints at height 3900")
-        self.assert_fails(self.three(**{"152": {"tip": 3950}}),
+        self.assert_fails(self.three(**{"2": {"tip": 3950}}),
                           "tips more than 29 blocks apart")
-        self.assert_fails(self.three(**{"209": {"peer_list": ["/ip4/203.0.113.7/tcp/18110", "/ip4/198.51.100.2/tcp/18110"]}}),
-                          "136.244.93.186 is not among its peers")
-        self.assert_fails(self.three(**{"136": {"network": {"chain_id": "0x4f420001", "peers": 2, "syncing": True}}}),
+        self.assert_fails(self.three(**{"3": {"peer_list": ["/ip4/203.0.113.7/tcp/18110", "/ip4/198.51.100.2/tcp/18110"]}}),
+                          "192.0.2.1 is not among its peers")
+        self.assert_fails(self.three(**{"1": {"network": {"chain_id": "0x4f420001", "peers": 2, "syncing": True}}}),
                           "syncing=True")
 
     def test_process_and_release(self):
         two = self.status(node_processes=[{"pid": 1, "exe": "/opt/obenblock/releases/r1/obenblock"}] * 2)
-        self.assert_fails([("136.244.93.186", two)], "2 node processes", "--no-peer-check")
+        self.assert_fails([("192.0.2.1", two)], "2 node processes", "--no-peer-check")
         old = self.status(node_processes=[dict(json.loads(self.status().split("OBB-STATUS ")[1])["node_processes"][0],
                                                exe="/opt/obenblock/releases/r0/obenblock")])
-        self.assert_fails([("136.244.93.186", old)], "not the installed release", "--no-peer-check")
+        self.assert_fails([("192.0.2.1", old)], "not the installed release", "--no-peer-check")
         self.assert_fails([("h", self.status(miner_processes=[]))], "0 obenblock-cpu-miner processes", "--no-peer-check")
         self.assert_fails([("h", self.status(miner_processes=[{"pid": 2, "threads": "8"}]))], "threads 8, expected 30",
                           "--no-peer-check")
@@ -1048,6 +1049,19 @@ class Verify(unittest.TestCase):
         boots = dict(off, **{"obenblock-cpu-miner": {"active": "inactive", "enabled": "enabled"}})
         self.assert_fails([("n2", self.status(miner_processes=[], units=boots))],
                           "obenblock-cpu-miner is enabled at boot, expected off on this host", "--no-peer-check", "--miner-hosts", "n1,")
+        # A host that holds no witness key by the layout (WITNESS_OFF_HOSTS):
+        # a node without the duty there is right, a node with it is a failure,
+        # and its witness state is not asked for.
+        no_duty = json.loads(self.status().split("OBB-STATUS ", 1)[1])["node_processes"]
+        no_duty[0]["witness"] = False
+        no_key = self.status(witness=[], node_processes=no_duty)
+        p = self.run_verify([("n2", no_key)], "--no-peer-check", "--witness-hosts", "n1,")
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assert_fails([("n2", no_key)], "the node runs without the PoWit witness duty", "--no-peer-check")
+        self.assert_fails([("n2", self.status())], "the layout says this host holds no witness key",
+                          "--no-peer-check", "--witness-hosts", "n1,")
+        p = self.run_verify([("n1", self.status())], "--no-peer-check", "--witness-hosts", "n1,")
+        self.assertEqual(p.returncode, 0, p.stdout)
         runs = dict(off, **{"obenblock-cpu-miner": {"active": "active", "enabled": "disabled"}})
         self.assert_fails([("n2", self.status(miner_processes=[], units=runs))],
                           "obenblock-cpu-miner is active, expected off on this host", "--no-peer-check", "--miner-hosts", "n1,")
@@ -1096,7 +1110,7 @@ class Verify(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout)
 
     def test_warnings(self):
-        p = self.run_verify([(h, s) for h, s in self.three(**{"136": {"gnb_node": {"active": "active"}, "tip_later": 4000}})])
+        p = self.run_verify([(h, s) for h, s in self.three(**{"1": {"gnb_node": {"active": "active"}, "tip_later": 4000}})])
         self.assertEqual(p.returncode, 0, "a running GnB node and a still tip are warnings: " + p.stdout)
         self.assertIn("GnB gnb-node is active", p.stdout)
         self.assertIn("the tip did not move", p.stdout)
@@ -1121,12 +1135,12 @@ class SiteLaunch(unittest.TestCase):
         values = json.loads(rd(out))
         self.assertEqual(set(values), keys)
         self.assertEqual(values["GENESIS_HASH"], REHEARSAL["display"])
-        self.assertIn("stratum+tcp://136.244.93.186:3333", values["STRATUM_ENDPOINT"])
-        self.assertIn(f"stratum2+tcp://152.236.5.112:3334/{key}", values["STRATUM_ENDPOINT"])
-        self.assertIn("209.250.236.240:18110", values["SEED_NODES"])
+        self.assertIn("stratum+tcp://192.0.2.1:3333", values["STRATUM_ENDPOINT"])
+        self.assertIn(f"stratum2+tcp://192.0.2.2:3334/{key}", values["STRATUM_ENDPOINT"])
+        self.assertIn("192.0.2.3:18110", values["SEED_NODES"])
         self.assertIn("2026-10-18 00:00:00 UTC", values["LAUNCH_TIME"])
         bad = subprocess.run([sys.executable, os.path.join(KIT, "lib/site_launch.py"), "--site", os.path.join(REPO, "site"),
-                              "--genesis-hash", REHEARSAL["display"], "--launch-ts", "1", "--seeds", "136.244.93.186",
+                              "--genesis-hash", REHEARSAL["display"], "--launch-ts", "1", "--seeds", "192.0.2.1",
                               "--stratum", "", "--release", "x", "--release-sha256", "cd" * 32], capture_output=True, text=True)
         self.assertNotEqual(bad.returncode, 0, "a missing V2 key is refused")
 
@@ -1249,7 +1263,11 @@ class ReleaseSignatures(unittest.TestCase):
         that a change to it must be made twice."""
         peers = " ".join(f"/ip4/{h}/tcp/18110" for h in self.HOSTS if h != host)
         n = self.NAME
-        return (f"cd /tmp/obenblock-kit && {precheck}tar -xzf {n}.tar.gz && sudo bash {n}/host/install.sh "
+        # Before anything else on the host: a listener on a port of another
+        # system stops the install (exit 43), and nothing is unpacked.
+        guard = "".join(f"if sudo ss -ltnH 'sport = :{p}' 2>/dev/null | grep -q .; then "
+                        f"echo 'OTHER-SYSTEM port {p} has a listener on this host' >&2; exit 43; fi; " for p in (19100, 19200))
+        return (f"{guard}cd /tmp/obenblock-kit && {precheck}tar -xzf {n}.tar.gz && sudo bash {n}/host/install.sh "
                 f"--release /tmp/obenblock-kit/{n} --owner {OWNER} --peers '{peers}' "
                 f"--miner-label cpu-{host.replace('.', '-')} --miner-threads auto --stratum-v1-port 3333 "
                 "--stratum-v2-port 3334 --witness on --share-threads 1 --node-mine off --stratum-proxy off "
@@ -1539,7 +1557,9 @@ class HostRoles(unittest.TestCase):
             conf = self.conf(*lines)
             script = ('KIT_DIR="%s"; . "$KIT_DIR/lib/common.sh"; kit_load_conf; '
                       'for h in $HOSTS; do printf "%%s %%s %%s %%s\\n" "$h" "$(kit_stratum_public "$h")" "$(kit_miner "$h")" "$(kit_explorer_for "$h")"; done; '
-                      'printf "miners=%%s\\n" "$(kit_miner_hosts)"') % KIT
+                      'printf "miners=%%s\\n" "$(kit_miner_hosts)"; '
+                      'for h in $HOSTS; do printf "witness %%s %%s\\n" "$h" "$(kit_witness "$h")"; done; '
+                      'printf "witnesses=%%s\\n" "$(kit_witness_hosts)"') % KIT
             p = subprocess.run(["bash", "-c", script], env={"PATH": os.environ["PATH"], "KIT_CONF": conf, "HOME": self.tmp},
                                capture_output=True, text=True)
             self.assertEqual(p.returncode, 0, p.stderr)
@@ -1551,9 +1571,21 @@ class HostRoles(unittest.TestCase):
         self.assertEqual(out[:5], [f"{h} off on none" for h in self.HOSTS[:5]])
         self.assertEqual(out[5], "10.0.0.6 on off letsencrypt")
         self.assertEqual(out[6], "miners=" + ",".join(self.HOSTS[:5]))
+        # The witness duty: every host unless WITNESS_OFF_HOSTS names it, and
+        # nowhere with WITNESS="off".
+        self.assertEqual(out[7:13], [f"witness {h} on" for h in self.HOSTS])
+        self.assertEqual(out[13], "witnesses=" + ",".join(self.HOSTS))
+        out = helpers(*self.ROLES, 'WITNESS_OFF_HOSTS="10.0.0.5 10.0.0.6"')
+        self.assertEqual(out[7:13], [f"witness {h} {'off' if h in ('10.0.0.5', '10.0.0.6') else 'on'}" for h in self.HOSTS])
+        self.assertEqual(out[13], "witnesses=" + ",".join(self.HOSTS[:4]))
+        out = helpers('WITNESS="off"')
+        self.assertEqual(out[7:13], [f"witness {h} off" for h in self.HOSTS])
         sh = rd(os.path.join(KIT, "obb-launch.sh"))
         self.assertIn('[ -z "$MINER_OFF_HOSTS" ] || miner_hosts=$(kit_miner_hosts)', sh)
         self.assertIn('${miner_hosts:+--miner-hosts "$miner_hosts"} ${stratum_hosts:+--stratum-public-hosts "$stratum_hosts"}', sh)
+        self.assertIn('[ -z "$WITNESS_OFF_HOSTS" ] || witness_hosts=$(kit_witness_hosts)', sh)
+        self.assertIn('--witness "$WITNESS" ${witness_hosts:+--witness-hosts "$witness_hosts"}', sh)
+        self.assertIn('--witness $(kit_witness "$h") --share-threads', sh)
         self.assertIn('--rpc-port $KIT_RPC_PORT --metrics-port $KIT_METRICS_PORT', sh)
         self.assertIn('verify_summary.py" --network "$NETWORK"', sh)
 
@@ -1564,7 +1596,8 @@ class HostRoles(unittest.TestCase):
                 ([], REG_OWNER, "is not a valid ObenBlock mainnet address"),
                 (['MINER_OFF_HOSTS="10.9.9.9"'], OWNER, "is not in HOSTS"),
                 (['EXPLORER_HOSTS="10.0.0.6 10.9.9.9"'], OWNER, "is not in HOSTS"),
-                (['STRATUM_PUBLIC_HOSTS="example.org"'], OWNER, "is not in HOSTS")):
+                (['STRATUM_PUBLIC_HOSTS="example.org"'], OWNER, "is not in HOSTS"),
+                (['WITNESS_OFF_HOSTS="10.0.0.6 10.9.9.9"'], OWNER, "is not in HOSTS")):
             p = self.kit(self.conf(*lines, owner=owner), "deploy")
             self.assertEqual(p.returncode, 2, (lines, p.stderr))
             self.assertIn(says, p.stderr)
@@ -1585,11 +1618,11 @@ class HostRoles(unittest.TestCase):
         src = rd(os.path.join(REPO, "crates/gnb-crypto/src/core/genesis.rs"))
         self.assertIn("pub const OBB_TESTNET_GENESIS_TIMESTAMP: u64 = 0;\n", src, "the test network genesis is not mined")
 
-    def site(self, *lines, owner=OWNER):
+    def site(self, *lines, owner=OWNER, conf=None):
         wr(os.path.join(self.state, "genesis-rehearsal.env"),
            f'GENESIS_HASH={REHEARSAL["display"]}\nGENESIS_HASH_RAW={bytes.fromhex(REHEARSAL["display"])[::-1].hex()}\n'
            f'GENESIS_TIMESTAMP={REHEARSAL["timestamp"]}\n')
-        p = self.kit(self.conf(*lines, owner=owner), "site", "--rehearsal")
+        p = self.kit(conf or self.conf(*lines, owner=owner), "site", "--rehearsal")
         self.assertEqual(p.returncode, 0, p.stderr)
         out = os.path.join(self.state, "site-rehearsal")
         return rd(os.path.join(out, "wrangler.toml")), json.loads(rd(os.path.join(out, "launch.json"))), p
@@ -1631,6 +1664,165 @@ class HostRoles(unittest.TestCase):
             q = self.kit(self.conf(line), "site", "--rehearsal")
             self.assertEqual(q.returncode, 2, q.stderr)
             self.assertIn(says, q.stderr)
+
+
+    # ── The mainnet layout of the example configuration ──────────────────
+
+    LAUNCH_HOSTS = ["45.77.142.123", "140.82.35.231", "45.77.67.52", "80.240.16.185", "199.247.22.8", "45.77.67.251"]
+    FRONTS = ["199.247.22.8", "45.77.67.251"]
+
+    def example(self, name):
+        m = re.search(r'^%s="([^"]*)"$' % name, rd(os.path.join(KIT, "kit.conf.example")), re.M)
+        self.assertIsNotNone(m, name)
+        return m.group(1)
+
+    def test_the_example_is_the_six_host_mainnet_layout(self):
+        self.assertEqual(self.example("HOSTS").split(), self.LAUNCH_HOSTS)
+        self.assertEqual(self.example("KEY_HOSTS").split(), self.LAUNCH_HOSTS)
+        self.assertEqual((self.example("PW_HOSTS"), self.example("PW_FILE"), self.example("NETWORK")), ("", "", "mainnet"))
+        self.assertEqual(self.example("BUILD_HOST"), self.LAUNCH_HOSTS[0])
+        self.assertEqual(self.example("SSH_KEY"), "LAUNCH-PLACEHOLDER")
+        for name in ("STRATUM_PUBLIC_HOSTS", "MINER_OFF_HOSTS", "EXPLORER_HOSTS", "WITNESS_OFF_HOSTS"):
+            self.assertEqual(self.example(name).split(), self.FRONTS, name)
+        self.assertEqual([e.split("=")[0] for e in self.example("EXPLORER_NAMES").split()], self.FRONTS)
+        self.assertEqual(self.example("WITNESS"), "on")
+        # The deploy step with the example's own lines (hosts and roles).
+        roles = [f'{n}="{self.example(n)}"' for n in ("STRATUM_PUBLIC_HOSTS", "MINER_OFF_HOSTS", "EXPLORER_HOSTS",
+                                                      "WITNESS_OFF_HOSTS", "EXPLORER_NAMES", "BUILD_HOST")]
+        conf = self.conf(*roles)
+        wr(conf, rd(conf).replace(f'HOSTS="{" ".join(self.HOSTS)}"', f'HOSTS="{self.example("HOSTS")}"'))
+        p = self.kit(conf, "deploy")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        got = self.installs()
+        self.assertEqual(sorted(got), sorted(self.LAUNCH_HOSTS))
+        for h, o in got.items():
+            front = h in self.FRONTS
+            self.assertEqual(o["--network"], "mainnet", h)
+            # Four hosts mine and hold a witness key, Stratum on 127.0.0.1.
+            # Two fronts: Stratum and the explorer open, no miner, no key.
+            self.assertEqual((o["--witness"], o["--miner"], o["--stratum-public"], o["--explorer"]),
+                             ("off", "off", "on", "letsencrypt") if front else ("on", "on", "off", "none"), h)
+            # Every node dials the other five on the P2P port.
+            self.assertEqual(o["--peers"].split(), [f"/ip4/{x}/tcp/18110" for x in self.LAUNCH_HOSTS if x != h])
+        # Every host is a seed node; the two fronts are the only origins and
+        # the only published Stratum hosts.
+        toml, values, _ = self.site(conf=conf)
+        for h in self.LAUNCH_HOSTS:
+            self.assertIn(h + ":18110", values["SEED_NODES"])
+            self.assertEqual(h + ":3333" in values["STRATUM_ENDPOINT"], h in self.FRONTS, h)
+        self.assertEqual(self.var(toml, "OBB_ORIGINS"), "https://node1.obenblock.xyz:2087,https://node2.obenblock.xyz:2087")
+        # Nothing of a node's RPC or metrics is opened by the installer: the
+        # firewall rules it writes are P2P, Stratum (public hosts) and the
+        # explorer port for Cloudflare's ranges.
+        install = rd(os.path.join(KIT, "host/install.sh"))
+        self.assertEqual(re.findall(r'ufw allow (?:proto tcp from "\$cidr" to any port )?"?\$([A-Z0-9_]+)', install),
+                         ["P2P", "V1_PORT", "V2_PORT", "PROXY_PORT", "EXPLORER_PORT"])
+        launcher = rd(os.path.join(KIT, "host/obenblock-launch"))
+        self.assertNotIn("--rpc-public", launcher.replace("--rpc-public is never set", ""))
+        self.assertIn("--metrics --metrics-addr 127.0.0.1", launcher)
+
+    # ── Other systems: their hosts and their ports ───────────────────────
+
+    @staticmethod
+    def quad(*octets):
+        return ".".join(str(o) for o in octets)
+
+    def other_hosts(self):
+        """Hosts of other production systems, built here so that this file
+        does not name them either."""
+        return [self.quad(136, 244, 93, 186), self.quad(199, 247, 22, 164), self.quad(139, 180, 173, 231),
+                self.quad(139, 180, 166, 5)]
+
+    def test_a_host_of_another_system_is_refused_in_every_setting(self):
+        says = "is a host of another production system and is never touched by this kit"
+        for bad in self.other_hosts():
+            padded = ".".join(o.zfill(3) for o in bad.split("."))
+            for lines in ([f'BUILD_HOST="{bad}"'], [f'PW_HOSTS="{bad}"'], [f'EXPLORER_NAMES="{bad}=api.obenblock.xyz"'],
+                          [f'KEY_HOSTS="10.0.0.1 {bad}"'], [f'BUILD_HOST="{padded}"'], [f'BUILD_HOST="ubuntu@{bad}"']):
+                for step in ("preflight", "deploy", "start", "verify", "status"):
+                    p = self.kit(self.conf(*lines), step)
+                    self.assertEqual(p.returncode, 2, (lines, step, p.stderr))
+                    self.assertIn(says, p.stderr, (lines, step))
+                    self.assertFalse(os.path.exists(self.remote_log), "no host is contacted")
+            # As one of HOSTS (the last line of a configuration wins).
+            for hosts in (f"{bad} 10.0.0.2", f"10.0.0.1 10.0.0.2 {bad}", padded):
+                p = self.kit(self.conf(f'HOSTS="{hosts}"', f'KEY_HOSTS="{hosts}"'), "deploy")
+                self.assertEqual(p.returncode, 2, (hosts, p.stderr))
+                self.assertIn(says, p.stderr)
+                self.assertFalse(os.path.exists(self.remote_log), "no host is contacted")
+        # The list is exactly these four, kept as digests.
+        common = rd(os.path.join(KIT, "lib/common.sh"))
+        m = re.search(r'^KIT_REFUSED_HOST_DIGESTS="([0-9a-f ]+)"$', common, re.M)
+        self.assertEqual(sorted(m.group(1).split()), sorted(hashlib.sha256(h.encode()).hexdigest() for h in self.other_hosts()))
+        # A neighbour of a refused address is an ordinary host.
+        p = self.kit(self.conf(f'BUILD_HOST="{self.quad(136, 244, 93, 187)}"'), "deploy")
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_ports_of_another_system_are_never_bound(self):
+        for port in ("19100", "19200", "019100"):
+            for name in ("STRATUM_V1_PORT", "STRATUM_V2_PORT", "STRATUM_PROXY_PORT", "EXPLORER_PORT"):
+                for step in ("preflight", "deploy"):
+                    p = self.kit(self.conf(f'{name}="{port}"'), step)
+                    self.assertEqual(p.returncode, 2, (name, port, step, p.stderr))
+                    self.assertIn(f"refused: {name}={int(port)}. Ports 19100 and 19200 belong to another system", p.stderr)
+                    self.assertFalse(os.path.exists(self.remote_log), "no host is contacted")
+        p = self.kit(self.conf('EXPLORER_PORT="2087; id"'), "deploy")
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("EXPLORER_PORT in kit.conf must be a port number", p.stderr)
+        # The neighbours are ordinary ports.
+        p = self.kit(self.conf('STRATUM_V1_PORT="19101"', 'STRATUM_V2_PORT="19199"'), "deploy")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        # The kit's own fixed ports are none of them, on either network.
+        common = rd(os.path.join(KIT, "lib/common.sh"))
+        self.assertIn('KIT_REFUSED_PORTS="19100 19200"', common)
+        self.assertNotIn("19100", re.sub(r"(?m)^\s*#.*$|KIT_REFUSED_PORTS=.*$|Ports 19100 and 19200.*$", "", common))
+        # Before anything is installed, a host with a listener on one of
+        # them is left as it is: the guard is the first thing deploy runs.
+        os.remove(self.remote_log)
+        p = self.kit(self.conf(), "deploy")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        cmds = [json.loads(line)[-1] for line in rd(self.remote_log).splitlines() if "host/install.sh" in line]
+        self.assertEqual(len(cmds), 6)
+        for cmd in cmds:
+            for port in ("19100", "19200"):
+                guard = f"if sudo ss -ltnH 'sport = :{port}' 2>/dev/null | grep -q .; then echo 'OTHER-SYSTEM port {port} has a listener on this host' >&2; exit 43; fi; "
+                self.assertIn(guard, cmd)
+                self.assertLess(cmd.index(guard), cmd.index("tar -xzf"))
+        sh = rd(os.path.join(KIT, "obb-launch.sh"))
+        self.assertIn('[ -z "$other" ] || kit_die "refused: another system listens on port 19100 or 19200 on [$other]', sh)
+
+    def test_the_installer_refuses_the_ports_itself(self):
+        # host/install.sh is also run by hand: the same refusal on the host.
+        rel = os.path.join(self.tmp, "rel")
+        os.mkdir(rel)
+        wr(os.path.join(rel, "RELEASE"), "id=r1\ngenesis=" + "ab" * 32 + "\n")
+        for opt in ("--stratum-v1-port", "--stratum-v2-port", "--stratum-proxy-port", "--explorer-port"):
+            for port in ("19100", "19200", "019200"):
+                p = subprocess.run(["bash", os.path.join(KIT, "host/install.sh"), "--release", rel, "--owner", OWNER,
+                                    "--peers", "/ip4/192.0.2.3/tcp/18110", "--miner-label", "cpu-192-0-2-1",
+                                    "--root", os.path.join(self.tmp, "stage"), opt, port], capture_output=True, text=True)
+                self.assertNotEqual(p.returncode, 0, (opt, port))
+                self.assertIn("ports 19100 and 19200 belong to another system and are never bound by ObenBlock", p.stderr + p.stdout)
+                self.assertFalse(os.path.exists(os.path.join(self.tmp, "stage")), "nothing is staged")
+
+    def test_no_other_system_and_no_local_path_is_named_under_deploy(self):
+        retired = [self.quad(209, 250, 236, 240), self.quad(152, 236, 5, 112)]
+        banned = []
+        for h in self.other_hosts() + retired:
+            banned += [h, h.replace(".", "-")]
+        banned.append("/" + "Users" + "/")
+        files = [os.path.join(REPO, "docs/LAUNCH.md")]
+        for root, dirs, names in os.walk(os.path.join(REPO, "deploy")):
+            # The operator's own state and configuration are never shipped
+            # (KIT_SRC_EXCLUDES) and are not part of the tree.
+            dirs[:] = [d for d in dirs if d not in ("state", "__pycache__")]
+            files += [os.path.join(root, n) for n in names if n != "kit.conf"]
+        self.assertGreater(len(files), 60)
+        for path in files:
+            with open(path, "rb") as fh:
+                data = fh.read()
+            for b in banned:
+                self.assertNotIn(b.encode(), data, f"{os.path.relpath(path, REPO)} names {b[:4]}...")
 
 
 class TimingModel(unittest.TestCase):

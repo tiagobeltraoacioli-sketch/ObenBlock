@@ -129,7 +129,7 @@ class ProbeParsers(unittest.TestCase):
         self.assertIn("error", r)
 
     def test_parse_probe_output_through_an_expect_pty(self):
-        out = "ubuntu@152.236.5.112's password: \r\nOBB-PROBE " + json.dumps(BASE) + "\r\n"
+        out = "ubuntu@192.0.2.2's password: \r\nOBB-PROBE " + json.dumps(BASE) + "\r\n"
         self.assertEqual(obbmon.parse_probe_output(out)["host"], "obb-mainnet-136")
         self.assertEqual(obbmon.parse_probe_output(json.dumps(BASE))["rpc_port"], 18210)
         self.assertIsNone(obbmon.parse_probe_output("Permission denied (password)."))

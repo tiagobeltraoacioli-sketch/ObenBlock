@@ -50,9 +50,8 @@ bare IP address: each host is named inside the owner's zone by a DNS-only
 
 | Host | DNS record (DNS only) | Origin for `OBB_ORIGINS` | Fallback (`OBB_FALLBACK_ORIGINS`) |
 | --- | --- | --- | --- |
-| 136.244.93.186 | `node1.obenblock.xyz A 136.244.93.186` | `https://node1.obenblock.xyz:2087` | `https://136-244-93-186.sslip.io:2087` |
-| 209.250.236.240 | `node2.obenblock.xyz A 209.250.236.240` | `https://node2.obenblock.xyz:2087` | `https://209-250-236-240.sslip.io:2087` |
-| 152.236.5.112 | `node3.obenblock.xyz A 152.236.5.112` | `https://node3.obenblock.xyz:2087` | `https://152-236-5-112.sslip.io:2087` |
+| 199.247.22.8 | `node1.obenblock.xyz A 199.247.22.8` | `https://node1.obenblock.xyz:2087` | `https://199-247-22-8.sslip.io:2087` |
+| 45.77.67.251 | `node2.obenblock.xyz A 45.77.67.251` | `https://node2.obenblock.xyz:2087` | `https://45-77-67-251.sslip.io:2087` |
 
 Also add `obenblock.xyz CAA 0 issue "letsencrypt.org"` (optionally with
 `; accounturi=<the hosts' ACME account URI>`), so no other CA issues for the

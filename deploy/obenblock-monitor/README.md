@@ -1,7 +1,8 @@
 # ObenBlock mainnet monitor
 
-A small, read-only monitor for the three ObenBlock mainnet hosts
-(136.244.93.186, 209.250.236.240, 152.236.5.112). It runs from the
+A small, read-only monitor for the hosts of an ObenBlock network (the
+examples use the documentation addresses 192.0.2.1 to 192.0.2.3; name your
+hosts with `--hosts`). It runs from the
 operator's Mac, logs in over SSH, runs a probe on each host, and prints one
 block per host plus a cross-host check. Nothing is installed on the hosts
 and nothing on them is changed.
@@ -10,7 +11,7 @@ and nothing on them is changed.
 | --- | --- |
 | `obbmon.py` | Runs on the Mac. Ships the probe, summarizes each host, runs the cross-host checks, prints the report or JSON. Also has the `offline` and `local` modes. |
 | `probe.py` | Runs on a host. Reads only, uses the standard library only, and prints one `OBB-PROBE {json}` line. |
-| `pw-run.exp` | Expect wrapper for the host that only accepts a password (152). It reads the `senha:` line of the password file and never prints the password. |
+| `pw-run.exp` | Expect wrapper for a host that only accepts a password. It reads the `senha:` line of the password file and never prints the password. |
 | `prometheus/` | Optional scrape config and alert rules, used through SSH tunnels. |
 | `systemd/` | Optional oneshot service and timer that write a JSON status file on a host. **No script installs them.** |
 | `test_obbmon.py`, `testdata/` | Tests for the parsing and the checks. They run against captured sample RPC outputs. |
@@ -27,10 +28,11 @@ python3 -I obbmon.py status
 python3 -I obbmon.py status --json
 ```
 
-The defaults match `deploy/obenblock-launch/kit.conf.example`: user `ubuntu`,
-key `~/.ssh/edgevana_fleet_g4` for 136 and 209, and a password login for 152
-from the `senha:` line of `~/Desktop/gnb-servidor-teste-152.txt`. To override
-them, use `--hosts`, `--pw-hosts`, `--user`, `--ssh-key` and `--pw-file`.
+The defaults are placeholders: user `ubuntu`, key `~/.ssh/id_ed25519`, the
+documentation addresses as hosts. Name the hosts of your network with
+`--hosts`, the key with `--ssh-key`, the user with `--user`; a host that only
+accepts a password goes in `--pw-hosts`, with `--pw-file` (a file whose
+`senha:` line holds the password).
 SSH runs with `BatchMode=yes`, so a key host that would prompt fails instead
 of hanging. Host keys must already be in `~/.ssh/known_hosts`. The monitor
 never adds them.
@@ -50,7 +52,7 @@ it somewhere else, or `--no-state` to turn it off. With
 mode can analyse those files again later:
 
 ```
-python3 -I obbmon.py offline 136=DIR/136.244.93.186.json 209=DIR/209.250.236.240.json 152=DIR/152.236.5.112.json
+python3 -I obbmon.py offline a=DIR/192.0.2.1.json b=DIR/192.0.2.2.json c=DIR/192.0.2.3.json
 ```
 
 You can tune the thresholds with `--stall-secs` (default 900, which is 30
@@ -128,18 +130,18 @@ The monitor only reports. Every remedy, such as `setfinalitycheckpoint`,
 `prometheus/prometheus.yml` scrapes the node and the stratum proxy through
 SSH tunnels from the Mac, and `prometheus/obenblock-alerts.yml` holds the
 alert rules. Open the tunnels before starting Prometheus, one terminal per
-host. Host 152 asks for its password at the prompt.
+host. A password host asks for its password at the prompt.
 
 ```
-ssh -N -i ~/.ssh/edgevana_fleet_g4 -L 19310:127.0.0.1:18310 -L 19333:127.0.0.1:9333 ubuntu@136.244.93.186
-```
-
-```
-ssh -N -i ~/.ssh/edgevana_fleet_g4 -L 29310:127.0.0.1:18310 -L 29333:127.0.0.1:9333 ubuntu@209.250.236.240
+ssh -N -i ~/.ssh/<key> -L 19310:127.0.0.1:18310 -L 19333:127.0.0.1:9333 ubuntu@192.0.2.1
 ```
 
 ```
-ssh -N -L 39310:127.0.0.1:18310 -L 39333:127.0.0.1:9333 ubuntu@152.236.5.112
+ssh -N -i ~/.ssh/<key> -L 29310:127.0.0.1:18310 -L 29333:127.0.0.1:9333 ubuntu@192.0.2.3
+```
+
+```
+ssh -N -L 39310:127.0.0.1:18310 -L 39333:127.0.0.1:9333 ubuntu@192.0.2.2
 ```
 
 ```

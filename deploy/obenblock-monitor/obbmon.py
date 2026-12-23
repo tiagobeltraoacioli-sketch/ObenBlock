@@ -30,12 +30,13 @@ import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# Defaults of deploy/obenblock-launch/kit.conf.example (the three hosts).
-KEY_HOSTS = ("136.244.93.186", "209.250.236.240")
-PW_HOSTS = ("152.236.5.112",)
+# Placeholder defaults (documentation addresses, RFC 5737): name the hosts
+# of your network with --hosts and --pw-hosts, the key with --ssh-key.
+KEY_HOSTS = ("192.0.2.1", "192.0.2.3")
+PW_HOSTS = ("192.0.2.2",)
 SSH_USER = "ubuntu"
-SSH_KEY = "~/.ssh/edgevana_fleet_g4"
-PW_FILE = "~/Desktop/gnb-servidor-teste-152.txt"
+SSH_KEY = "~/.ssh/id_ed25519"
+PW_FILE = "~/.config/obenblock-monitor/password"
 
 TARGET_BLOCK_SECS = 30          # TARGET_BLOCK_TIME_SECS (crates/gnb-crypto)
 DEFAULTS = {

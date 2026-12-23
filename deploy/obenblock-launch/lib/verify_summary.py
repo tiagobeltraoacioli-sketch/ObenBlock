@@ -3,7 +3,7 @@
 
     verify_summary.py [--network mainnet|regtest|testnet] [--genesis <raw hex>]
                       [--miner-threads auto|N] [--node-mine off|on]
-                      [--witness on|off] [--no-units]
+                      [--witness on|off] [--witness-hosts <label,...>] [--no-units]
                       [--miner-hosts <label,...>] [--paced-miner]
                      [--stratum-public-hosts <label,...>]
                       [--min-finalized <height>]
@@ -97,6 +97,9 @@ def main(argv):
     ap.add_argument("--no-units", action="store_true")
     ap.add_argument("--miner-hosts", default="",
                     help="comma-separated labels of the hosts that run the CPU miner (default: every host)")
+    ap.add_argument("--witness-hosts", default="",
+                    help="comma-separated labels of the hosts that run the witness duty (default: every host, "
+                         "when --witness is on); a node that runs it on another host is a failure")
     ap.add_argument("--stratum-public-hosts", default="",
                     help="comma-separated labels of the hosts whose Stratum is open to outside miners "
                          "(default: not checked); on the others it must listen on 127.0.0.1 only")
@@ -123,6 +126,7 @@ def main(argv):
             fails.append(f"{label}: {len(procs)} node processes running, expected exactly 1")
         units = st.get("units", {})
         miner_here = not a.miner_hosts or label in a.miner_hosts.split(",")
+        witness_here = a.witness == "on" and (not a.witness_hosts or label in a.witness_hosts.split(","))
         stratum_open = not a.stratum_public_hosts or label in a.stratum_public_hosts.split(",")
         if not a.no_units:
             for unit, must in (("obenblock-node", True), ("obenblock-cpu-miner", True), ("obenblock-explorer-api", False)):
@@ -167,8 +171,11 @@ def main(argv):
                 fails.append(f"{label}: the node runs --mine as well as the CPU miner (the plan: miner unit only)")
             if not p.get("mine") and a.node_mine == "on":
                 fails.append(f"{label}: the node runs without --mine")
-            if a.witness == "on" and not p.get("witness"):
+            if witness_here and not p.get("witness"):
                 fails.append(f"{label}: the node runs without the PoWit witness duty (--witness-key)")
+            if not witness_here and p.get("witness"):
+                fails.append(f"{label}: the node runs the PoWit witness duty (--witness-key), "
+                             f"and the layout says this host holds no witness key")
             if p.get("rpc_public"):
                 fails.append(f"{label}: the node runs with --rpc-public")
             if not p.get("rpc_key"):
@@ -256,7 +263,8 @@ def main(argv):
             fails.append(f"{label}: finalized height {fin.get('pin_height')}, expected at least {a.min_finalized}")
         if st.get("tip_later") is not None and st.get("tip_later") == tip_h:
             warns.append(f"{label}: the tip did not move in {st.get('sample_secs')} s (normal while CPUs mine at the launch difficulty)")
-        check_witness(label, st, a, fails, warns)
+        if witness_here:
+            check_witness(label, st, a, fails, warns)
         rows.append((label, len(procs), m_threads, net.get("peers"), tip_h, fin.get("pin_height"),
                      st.get("hashrate"), (g or "")[:16]))
 
